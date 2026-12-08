@@ -1,8 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
+  ScrollView,
   StyleSheet,
   Keyboard,
   ActivityIndicator,
@@ -11,10 +11,10 @@ import {
   Easing,
   Linking,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Download,
   Trash2,
-  AlertTriangle,
   FileSpreadsheet,
   FileText,
   FolderOpen,
@@ -29,6 +29,10 @@ import {
   Minus,
   Plus,
   FlaskConical,
+  ChevronRight,
+  ChevronDown,
+  Fingerprint,
+  Mail,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { AppHaptics } from '../../utils/haptics';
@@ -43,13 +47,21 @@ import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { CustomAlertModal } from '../CustomAlertModal';
+import {
+  ScalePressable,
+  StaggeredReveal,
+  AnimatedDisclosure,
+  triggerSmoothLayout,
+} from '../MotionPrimitives';
 import { useLocalAlert } from '../../hooks/useLocalAlert';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { saveTextFileDirectly, pickBackupFile } from '../../utils/fileStorage';
 import { getTodayDateStr } from '../../utils/formatters';
 import { toUserFriendlyErrorMessage } from '../../utils/errorHandling';
 import { BiometricType } from '../../services/authService';
 
 const PRIVACY_POLICY_URL = (process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || '').trim();
+const HAS_VALID_PRIVACY_URL = /^https:\/\/.+/i.test(PRIVACY_POLICY_URL);
 const SUPPORT_EMAIL = (process.env.EXPO_PUBLIC_SUPPORT_EMAIL || '').trim();
 
 interface SettingsModalProps {
@@ -58,7 +70,7 @@ interface SettingsModalProps {
   onExportCSV?: () => Promise<string>;
   onExportStatementPdf?: () => Promise<string>;
   onImportBackup: (jsonString: string) => Promise<void>;
-  onWipeAllData: () => Promise<void>;
+  onWipeAllData: () => Promise<boolean | void>;
   canUndoRestore?: boolean;
   onUndoRestore?: () => Promise<void>;
   exchangeRate?: number;
@@ -66,6 +78,7 @@ interface SettingsModalProps {
     rate: number;
     lastUpdated: string;
     isLive: boolean;
+    fromCache: boolean;
   };
   onRefreshExchangeRate?: () => Promise<any>;
   isLockEnabled?: boolean;
@@ -80,6 +93,101 @@ interface SettingsModalProps {
   appVersion?: string;
   onClose: () => void;
 }
+
+const ToggleSwitch: React.FC<{ value: boolean }> = ({ value }) => {
+  const [anim] = useState(() => new Animated.Value(value ? 1 : 0));
+
+  useEffect(() => {
+    Animated.spring(anim, {
+      toValue: value ? 1 : 0,
+      speed: 22,
+      bounciness: 6,
+      useNativeDriver: false,
+    }).start();
+  }, [value, anim]);
+
+  const trackBg = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [Palette.hairline, Palette.primary],
+  });
+
+  const thumbTranslateX = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0, 18],
+  });
+
+  return (
+    <Animated.View style={[styles.switchTrack, { backgroundColor: trackBg }]}>
+      <Animated.View
+        style={[
+          styles.switchThumb,
+          { transform: [{ translateX: thumbTranslateX }] },
+        ]}
+      />
+    </Animated.View>
+  );
+};
+
+interface PrivacySection {
+  id: string;
+  heading: string;
+  items: {
+    key: string;
+    title: string;
+    body: string;
+  }[];
+}
+
+const PRIVACY_SECTIONS: PrivacySection[] = [
+  {
+    id: 'local',
+    heading: 'Stored on This Device',
+    items: [
+      {
+        key: 'records',
+        title: 'Financial records',
+        body: 'Accounts, pockets, budgets, transactions, and saved receipt photos are stored exclusively on your device. Uninstalling the app or wiping data removes them permanently.',
+      },
+      {
+        key: 'lock',
+        title: 'App Lock & PIN',
+        body: 'Your passcode is protected in your device’s secure keychain and is never included in exported backup files.',
+      },
+    ],
+  },
+  {
+    id: 'network',
+    heading: 'When Data Leaves Your Device',
+    items: [
+      {
+        key: 'ai',
+        title: 'Receipt & statement scanning (optional)',
+        body: 'Only when you scan a receipt or import a statement is that selected file sent over an encrypted HTTPS connection to Google Gemini solely to extract transaction details. Manual entry remains completely offline.',
+      },
+      {
+        key: 'fx',
+        title: 'Exchange rate updates',
+        body: 'REKA fetches public USD/IDR reference rates to display multi-currency totals. No personal, account, or device information is sent.',
+      },
+    ],
+  },
+  {
+    id: 'responsibility',
+    heading: 'Good to Know',
+    items: [
+      {
+        key: 'exports',
+        title: 'Exported files are not encrypted',
+        body: 'JSON backups, CSV ledgers, and PDF statements are saved as standard readable files. Keep them in a private folder you trust.',
+      },
+      {
+        key: 'analytics',
+        title: 'Informational estimates only',
+        body: 'Spending insights, cash-flow metrics, and health scores are intended for personal tracking and do not constitute financial, tax, or legal advice.',
+      },
+    ],
+  },
+];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   visible,
@@ -104,16 +212,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   appVersion = '1.0.0',
   onClose,
 }) => {
+  const insets = useSafeAreaInsets();
   const [exporting, setExporting] = useState<boolean>(false);
   const [exportingCSV, setExportingCSV] = useState<boolean>(false);
   const [exportingPDF, setExportingPDF] = useState<boolean>(false);
+  const [pickingFile, setPickingFile] = useState<boolean>(false);
   const [importing, setImporting] = useState<boolean>(false);
   const [seedingDummy, setSeedingDummy] = useState<boolean>(false);
   const [undoing, setUndoing] = useState<boolean>(false);
   const [wiping, setWiping] = useState<boolean>(false);
   const [refreshingRate, setRefreshingRate] = useState<boolean>(false);
+  const [cycleExpanded, setCycleExpanded] = useState<boolean>(false);
+  const [privacySheetVisible, setPrivacySheetVisible] = useState<boolean>(false);
   const [spinAnim] = useState(() => new Animated.Value(0));
+  const [cycleChevronAnim] = useState(() => new Animated.Value(0));
   const spinLoopRef = useRef<Animated.CompositeAnimation | null>(null);
+
+  const isDbBusy = importing || pickingFile || undoing || seedingDummy || wiping;
+
+  useSyncOnChange([visible], () => {
+    if (!visible) {
+      setCycleExpanded(false);
+      setPrivacySheetVisible(false);
+    }
+  });
+
+  useEffect(() => {
+    Animated.timing(cycleChevronAnim, {
+      toValue: cycleExpanded ? 1 : 0,
+      duration: 210,
+      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+      useNativeDriver: true,
+    }).start();
+  }, [cycleExpanded, cycleChevronAnim]);
+
+  useEffect(() => {
+    return () => {
+      if (spinLoopRef.current) {
+        spinLoopRef.current.stop();
+        spinLoopRef.current = null;
+      }
+    };
+  }, []);
 
   const startSpin = () => {
     spinAnim.setValue(0);
@@ -142,6 +282,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }).start();
   };
 
+  const { alertConfig, showAlert, hideAlert } = useLocalAlert();
+
   const handleExportPDF = async () => {
     if (!onExportStatementPdf || exportingPDF) return;
     setExportingPDF(true);
@@ -168,10 +310,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // Custom alert dialog state
-  const { alertConfig, showAlert, hideAlert } = useLocalAlert();
-
-  // Shared outcome handling for every file export path.
   const reportExportResult = (
     result: { success: boolean; cancelled?: boolean },
     kind: 'backup' | 'ledger',
@@ -194,7 +332,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     AppHaptics.success();
     if (Platform.OS === 'ios') {
-      // iOS hands the file to the system share sheet; the user still picks the destination.
       showAlert(
         `${label} Ready`,
         `${label} ready — choose where to save it in the share sheet.`,
@@ -252,59 +389,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handlePickAndRestore = async () => {
+    if (isDbBusy) return;
     Keyboard.dismiss();
+    setPickingFile(true);
+    let picked: Awaited<ReturnType<typeof pickBackupFile>>;
     try {
       AppHaptics.light();
-      const picked = await pickBackupFile();
-      if (picked.cancelled || !picked.content) return;
-
-      showAlert(
-        'Confirm Data Restore',
-        `Restore database from "${picked.filename || 'selected file'}"? All current records will be replaced.`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Restore Now',
-            style: 'destructive',
-            onPress: async () => {
-              setImporting(true);
-              try {
-                await onImportBackup(picked.content!);
-                AppHaptics.success();
-                showAlert(
-                  'Restore Complete',
-                  'Database has been restored successfully from your backup file.',
-                  [
-                    {
-                      text: 'OK',
-                      onPress: () => onClose(),
-                    },
-                  ],
-                  'success'
-                );
-              } catch (err: any) {
-                AppHaptics.error();
-                showAlert('Restore Notice', toUserFriendlyErrorMessage(err, 'file'), undefined, 'error');
-              } finally {
-                setImporting(false);
-              }
-            },
-          },
-        ],
-        'confirm'
-      );
+      picked = await pickBackupFile();
     } catch (err: any) {
       AppHaptics.error();
       showAlert('File Picker Notice', toUserFriendlyErrorMessage(err, 'file'), undefined, 'error');
+      return;
+    } finally {
+      setPickingFile(false);
     }
+
+    if (picked.cancelled || !picked.content) return;
+
+    showAlert(
+      'Confirm Data Restore',
+      `Restore database from "${picked.filename || 'selected file'}"? All current records will be replaced.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore Now',
+          style: 'destructive',
+          onPress: async () => {
+            setImporting(true);
+            try {
+              await onImportBackup(picked.content!);
+              AppHaptics.success();
+              showAlert(
+                'Restore Complete',
+                'Database has been restored successfully from your backup file.',
+                [
+                  {
+                    text: 'OK',
+                    onPress: () => onClose(),
+                  },
+                ],
+                'success'
+              );
+            } catch (err: any) {
+              AppHaptics.error();
+              showAlert('Restore Notice', toUserFriendlyErrorMessage(err, 'file'), undefined, 'error');
+            } finally {
+              setImporting(false);
+            }
+          },
+        },
+      ],
+      'confirm'
+    );
   };
 
   const handleLoadDummyData = () => {
-    if (!__DEV__ || seedingDummy) return;
+    if (!__DEV__ || isDbBusy) return;
     Keyboard.dismiss();
     showAlert(
       'Load Dummy Test Data',
-      'Replace current local data with 6 months of realistic test data (IDR & USD accounts, pockets, 10+ categories, category budgets, transfers, and loans)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
+      'Replace current local data with 6 months of realistic test data (IDR & USD accounts, pockets, categories, budgets, transfers, loans, and archived deleted-account cases)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -317,7 +461,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AppHaptics.success();
               showAlert(
                 'Dummy Data Loaded',
-                '6 months of sample data is ready to test! Try Analytics (Donut, 6-Month Trend, Category Budgets), Payday Cycle (24th), History Filters, and Pocket Transfers.',
+                'Sample data is ready to test across Overview, Accounts, History, and Analytics.',
                 [{ text: 'OK', onPress: () => onClose() }],
                 'success'
               );
@@ -335,7 +479,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleUndoRestore = () => {
-    if (!onUndoRestore || undoing) return;
+    if (!onUndoRestore || isDbBusy) return;
     Keyboard.dismiss();
     showAlert(
       'Undo Last Restore',
@@ -378,7 +522,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (wiping) return;
     setWiping(true);
     try {
-      await onWipeAllData();
+      const result = await onWipeAllData();
+      if (result === false) return;
       AppHaptics.heavy();
       showAlert(
         'Database Reset',
@@ -399,9 +544,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // Step 1 of the wipe confirmation.
   const handleWipeData = () => {
-    if (wiping) return;
+    if (isDbBusy) return;
     Keyboard.dismiss();
     showAlert(
       'Wipe All Data',
@@ -411,7 +555,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {
           text: 'Continue',
           style: 'destructive',
-          // Step 2: the final, explicit confirmation.
           onPress: () =>
             showAlert(
               'Are you absolutely sure?',
@@ -432,6 +575,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     );
   };
 
+  const handleShowPrivacySummary = () => {
+    AppHaptics.light();
+    setPrivacySheetVisible(true);
+  };
+
+  const handleOpenPrivacyPolicy = async () => {
+    if (!HAS_VALID_PRIVACY_URL) return;
+    AppHaptics.light();
+    try {
+      const canOpen = await Linking.canOpenURL(PRIVACY_POLICY_URL);
+      if (canOpen) {
+        await Linking.openURL(PRIVACY_POLICY_URL);
+      } else {
+        showAlert('Unavailable', 'Could not open the privacy policy URL on this device.', undefined, 'warning');
+      }
+    } catch {
+      showAlert('Unavailable', 'Could not open the privacy policy URL.', undefined, 'warning');
+    }
+  };
+
+  const hasChangePinRow = isLockEnabled && Boolean(onChangePin);
+  const hasBiometricsRow = isLockEnabled && biometricType !== 'None' && Boolean(onToggleBiometrics);
+  const hasUndoRow = Boolean(canUndoRestore && onUndoRestore);
+  const hasCsvRow = Boolean(onExportCSV);
+  const hasPdfRow = Boolean(onExportStatementPdf);
+
+  const cycleSummarySubtitle =
+    billingCycle.startDay <= 1
+      ? 'Calendar month (1st – end)'
+      : formatCycleRangeShort(getCurrentPeriodKey(billingCycle), billingCycle);
+
+  const lockStatusSubtitle = isLockEnabled
+    ? isBiometricsEnabled && biometricType !== 'None'
+      ? `PIN & ${biometricType}`
+      : '4-digit PIN active'
+    : 'Off';
+
+  const cycleChevronRotate = cycleChevronAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '180deg'],
+  });
+
   return (
     <BottomSheetModal
       visible={visible}
@@ -441,580 +626,588 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <ModalHeader
         title="Settings"
-        subtitle="Preferences & Data Management"
         onClose={onClose}
         leadingIcon="back"
       />
 
-      <KeyboardSafeContainer extraBottomSpace={40}>
-        {/* Billing & Payday Cycle Section */}
-        {onChangeBillingCycle ? (
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <CalendarDays size={16} color={Palette.primary} />
-              <Text style={styles.sectionTitle}>Payday & Budget Cycle</Text>
-            </View>
-            <Text style={styles.sectionDesc}>
-              Align monthly Overview, Budget, and Analytics with your payday. Use Day 1 for standard calendar months (1–31), or pick your payday (e.g. 24).
-            </Text>
-
-            {/* Quick Presets */}
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-              {[
-                { day: 1, label: '1st (Calendar)' },
-                { day: 24, label: '24th (Payday)' },
-                { day: 25, label: '25th' },
-                { day: 28, label: '28th' },
-              ].map((preset) => {
-                const active = billingCycle.startDay === preset.day;
-                return (
-                  <TouchableOpacity
-                    key={preset.day}
-                    style={[
-                      {
-                        paddingHorizontal: 11,
-                        paddingVertical: 7,
-                        borderRadius: 10,
-                        backgroundColor: active ? Palette.ink : Palette.surfaceSoft,
-                        borderWidth: 1,
-                        borderColor: active ? Palette.ink : Palette.hairline,
-                      },
-                    ]}
-                    onPress={() => {
-                      AppHaptics.selection();
-                      onChangeBillingCycle({
-                        ...billingCycle,
-                        startDay: preset.day,
-                      });
-                    }}
-                    activeOpacity={0.75}
-                  >
-                    <Text
-                      style={{
-                        ...Typography.caption,
-                        fontSize: 12,
-                        fontWeight: '600',
-                        color: active ? Palette.white : Palette.ink,
-                      }}
-                    >
-                      {preset.label}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            {/* Fine-grained Day Stepper (1..28) */}
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                backgroundColor: Palette.surfaceSoft,
-                borderRadius: 12,
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-                marginBottom: billingCycle.startDay > 1 ? 10 : 0,
-              }}
-            >
-              <View style={{ flex: 1, marginRight: 8 }}>
-                <Text style={{ ...Typography.body, fontSize: 13, fontWeight: '600', color: Palette.ink }}>
-                  Cycle Start Day
-                </Text>
-                <Text style={{ ...Typography.caption, fontSize: 11, color: Palette.muted }}>
-                  {billingCycle.startDay <= 1
-                    ? 'Standard calendar month (1st – end of month)'
-                    : `Current cycle: ${formatCycleRangeShort(
-                        getCurrentPeriodKey(billingCycle),
-                        billingCycle
-                      )}`}
-                </Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <TouchableOpacity
-                  style={{
-                    width: 30,
-                    height: 30,
-                    borderRadius: 9,
-                    backgroundColor: Palette.white,
-                    borderWidth: 1,
-                    borderColor: Palette.hairline,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: billingCycle.startDay <= 1 ? 0.4 : 1,
-                  }}
-                  disabled={billingCycle.startDay <= 1}
+      <KeyboardSafeContainer extraBottomSpace={36}>
+        {/* 1. PREFERENCES */}
+        <StaggeredReveal visible={visible} index={0}>
+          <Text style={styles.groupLabel}>Preferences</Text>
+          <View style={styles.groupCard}>
+            {onChangeBillingCycle ? (
+              <>
+                <ScalePressable
+                  contentStyle={[styles.rowItem, !cycleExpanded && styles.rowBorder]}
+                  scaleTo={0.985}
                   onPress={() => {
                     AppHaptics.selection();
-                    onChangeBillingCycle({
-                      ...billingCycle,
-                      startDay: Math.max(1, billingCycle.startDay - 1),
-                    });
+                    triggerSmoothLayout();
+                    setCycleExpanded((prev) => !prev);
                   }}
-                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Configure payday and budget cycle"
                 >
-                  <Minus size={14} color={Palette.ink} />
-                </TouchableOpacity>
-                <Text
-                  style={{
-                    ...Typography.heading,
-                    fontSize: 15,
-                    fontWeight: '700',
-                    color: Palette.ink,
-                    minWidth: 26,
-                    textAlign: 'center',
-                  }}
-                >
-                  {billingCycle.startDay}
-                </Text>
-                <TouchableOpacity
-                  style={{
-                    width: 30,
-                    height: 30,
-                    borderRadius: 9,
-                    backgroundColor: Palette.white,
-                    borderWidth: 1,
-                    borderColor: Palette.hairline,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    opacity: billingCycle.startDay >= 28 ? 0.4 : 1,
-                  }}
-                  disabled={billingCycle.startDay >= 28}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    onChangeBillingCycle({
-                      ...billingCycle,
-                      startDay: Math.min(28, billingCycle.startDay + 1),
-                    });
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <Plus size={14} color={Palette.ink} />
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {/* Weekend Shift to Friday Toggle */}
-            {billingCycle.startDay > 1 ? (
-              <TouchableOpacity
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  backgroundColor: Palette.surfaceSoft,
-                  borderRadius: 12,
-                  paddingHorizontal: 12,
-                  paddingVertical: 10,
-                }}
-                onPress={() => {
-                  AppHaptics.selection();
-                  onChangeBillingCycle({
-                    ...billingCycle,
-                    adjustWeekendToFriday: !billingCycle.adjustWeekendToFriday,
-                  });
-                }}
-                activeOpacity={0.75}
-              >
-                <View style={{ flex: 1, marginRight: 10 }}>
-                  <Text style={{ ...Typography.body, fontSize: 13, fontWeight: '600', color: Palette.ink }}>
-                    Shift Weekend Payday to Friday
-                  </Text>
-                  <Text style={{ ...Typography.caption, fontSize: 11, color: Palette.muted, marginTop: 1 }}>
-                    If day {billingCycle.startDay} falls on Sat/Sun, start on Friday (day{' '}
-                    {Math.max(1, billingCycle.startDay - 1)}/{Math.max(1, billingCycle.startDay - 2)})
-                  </Text>
-                </View>
-                <View
-                  style={{
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
-                    borderRadius: 10,
-                    backgroundColor: billingCycle.adjustWeekendToFriday
-                      ? Palette.primary
-                      : Palette.hairline,
-                  }}
-                >
-                  <Text
-                    style={{
-                      ...Typography.caption,
-                      fontSize: 11,
-                      fontWeight: '700',
-                      color: billingCycle.adjustWeekendToFriday ? Palette.white : Palette.muted,
-                    }}
-                  >
-                    {billingCycle.adjustWeekendToFriday ? 'On' : 'Off'}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Developer Testing Section (strictly hidden in release/preview APK builds) */}
-        {__DEV__ ? (
-          <View style={styles.sectionCard}>
-            <View style={styles.sectionHeader}>
-              <FlaskConical size={16} color={Palette.primary} />
-              <Text style={styles.sectionTitle}>Developer Tools (Dev Only)</Text>
-            </View>
-            <Text style={styles.sectionDesc}>
-              Quickly populate 6 months of multi-currency test data to test Category Budgets, Payday Cycle, Donut Colors, 6-Month Trend, History Filters, and Pocket Transfers. Hidden automatically in release APK builds.
-            </Text>
-            <TouchableOpacity
-              style={styles.outlineActionBtn}
-              onPress={handleLoadDummyData}
-              disabled={seedingDummy}
-              activeOpacity={0.7}
-            >
-              {seedingDummy ? (
-                <ActivityIndicator size="small" color={Palette.primary} />
-              ) : (
-                <>
-                  <FlaskConical size={16} color={Palette.primary} />
-                  <Text style={styles.outlineActionBtnText}>Load Dummy Test Data</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          </View>
-        ) : null}
-
-        {/* Backup & Restore Section */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <Download size={16} color={Palette.primary} />
-            <Text style={styles.sectionTitle}>Backup & Restore</Text>
-          </View>
-          <Text style={styles.sectionDesc}>
-            Save your data to your device storage or restore them from an existing file. Exported JSON, CSV, and PDF files are unencrypted — store them in a safe location.
-          </Text>
-
-          {/* Direct Export JSON */}
-          <TouchableOpacity
-            style={styles.outlineActionBtn}
-            onPress={handleExport}
-            disabled={exporting}
-            activeOpacity={0.7}
-          >
-            {exporting ? (
-              <ActivityIndicator size="small" color={Palette.primary} />
-            ) : (
-              <>
-                <Download size={16} color={Palette.primary} />
-                <Text style={styles.outlineActionBtnText}>Export Backup</Text>
-              </>
-            )}
-          </TouchableOpacity>
-
-          {/* Direct Pick File & Restore */}
-          <TouchableOpacity
-            style={[styles.outlineActionBtn, { marginTop: 10 }]}
-            onPress={handlePickAndRestore}
-            disabled={importing}
-            activeOpacity={0.7}
-          >
-            {importing ? (
-              <ActivityIndicator size="small" color={Palette.primary} />
-            ) : (
-              <>
-                <FolderOpen size={16} color={Palette.primary} />
-                <Text style={styles.outlineActionBtnText}>Restore Data</Text>
-              </>
-            )}
-          </TouchableOpacity>
-
-          {/* Undo the restore that replaced the current data */}
-          {canUndoRestore && onUndoRestore ? (
-            <TouchableOpacity
-              style={[styles.outlineActionBtn, { marginTop: 10 }]}
-              onPress={handleUndoRestore}
-              disabled={undoing}
-              activeOpacity={0.7}
-            >
-              {undoing ? (
-                <ActivityIndicator size="small" color={Palette.primary} />
-              ) : (
-                <>
-                  <Undo2 size={16} color={Palette.primary} />
-                  <Text style={styles.outlineActionBtnText}>Undo Last Restore</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          ) : null}
-
-          {/* Export CSV / Excel */}
-          <TouchableOpacity
-            style={[styles.outlineActionBtn, { marginTop: 10 }]}
-            onPress={handleExportCSV}
-            disabled={exportingCSV}
-            activeOpacity={0.7}
-          >
-            {exportingCSV ? (
-              <ActivityIndicator size="small" color={Palette.primary} />
-            ) : (
-              <>
-                <FileSpreadsheet size={16} color={Palette.primary} />
-                <Text style={styles.outlineActionBtnText}>Export Ledger</Text>
-              </>
-            )}
-          </TouchableOpacity>
-
-          {/* Export Monthly Statement PDF */}
-          {onExportStatementPdf ? (
-            <TouchableOpacity
-              style={[styles.outlineActionBtn, { marginTop: 10 }]}
-              onPress={handleExportPDF}
-              disabled={exportingPDF}
-              activeOpacity={0.7}
-            >
-              {exportingPDF ? (
-                <ActivityIndicator size="small" color={Palette.primary} />
-              ) : (
-                <>
-                  <FileText size={16} color={Palette.primary} />
-                  <Text style={styles.outlineActionBtnText}>Export Statement (PDF)</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* Currency & Live Exchange Rate Section */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <DollarSign size={16} color={Palette.primary} />
-            <Text style={styles.sectionTitle}>Currency & Live Exchange Rate</Text>
-          </View>
-          <Text style={styles.sectionDesc}>
-            Used for cross-currency transfers and multi-currency portfolio valuation.
-          </Text>
-
-          <View style={styles.rateDisplayRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.rateTitle}>USD / IDR</Text>
-              <Text style={styles.rateValue}>
-                $1 = Rp {exchangeRate.toLocaleString('id-ID')}
-              </Text>
-              <Text style={styles.rateStatusText}>
-                {exchangeRateInfo?.isLive ? 'Live Market Rate · Synchronized' : 'Offline / Estimated Rate'}
-              </Text>
-            </View>
-
-            {onRefreshExchangeRate ? (
-              <TouchableOpacity
-                style={styles.refreshRateActionBtn}
-                onPress={handleRefreshLiveRate}
-                disabled={refreshingRate}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Refresh live exchange rate"
-              >
-                <Animated.View
-                  style={{
-                    transform: [
-                      {
-                        rotate: spinAnim.interpolate({
-                          inputRange: [0, 1],
-                          outputRange: ['0deg', '360deg'],
-                        }),
-                      },
-                    ],
-                    marginRight: 6,
-                  }}
-                >
-                  <RefreshCw size={13} color={Palette.primary} />
-                </Animated.View>
-                <Text style={styles.refreshRateActionText}>
-                  {refreshingRate ? 'Updating' : 'Update'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        </View>
-
-        {/* Security & App Lock Section */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <Lock size={16} color={Palette.primary} />
-            <Text style={styles.sectionTitle}>Security & App Lock</Text>
-          </View>
-          <Text style={styles.sectionDesc}>
-            Protect your accounts, transactions, and balances with a 4-digit PIN and biometric authentication.
-          </Text>
-
-          <View style={styles.securityRow}>
-            <View style={{ flex: 1, marginRight: 12 }}>
-              <Text style={styles.securityTitle}>App Lock</Text>
-              <Text style={styles.securitySubtitle}>
-                {isLockEnabled
-                  ? isBiometricsEnabled && biometricType !== 'None'
-                    ? `Protected by ${biometricType} & PIN`
-                    : 'Protected by 4-digit PIN'
-                  : 'Disabled · Anyone can view app data'}
-              </Text>
-            </View>
-            {onToggleLock ? (
-              <TouchableOpacity
-                style={[
-                  styles.securityActionBtn,
-                  isLockEnabled && styles.securityActionBtnActive,
-                ]}
-                onPress={onToggleLock}
-                activeOpacity={0.7}
-              >
-                <Text
-                  style={[
-                    styles.securityActionText,
-                    isLockEnabled && styles.securityActionTextActive,
-                  ]}
-                >
-                  {isLockEnabled ? 'Disable' : 'Enable'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-
-          {isLockEnabled ? (
-            <>
-              {/* Change PIN Button */}
-              {onChangePin ? (
-                <TouchableOpacity
-                  style={[styles.outlineActionBtn, { marginTop: 10 }]}
-                  onPress={onChangePin}
-                  activeOpacity={0.7}
-                >
-                  <KeyRound size={16} color={Palette.primary} />
-                  <Text style={styles.outlineActionBtnText}>Change PIN</Text>
-                </TouchableOpacity>
-              ) : null}
-
-              {/* Biometrics Toggle (if device has biometric hardware) */}
-              {biometricType !== 'None' && onToggleBiometrics ? (
-                <View style={[styles.securityRow, { marginTop: 10 }]}>
-                  <View style={{ flex: 1, marginRight: 12 }}>
-                    <Text style={styles.securityTitle}>{`Unlock with ${biometricType}`}</Text>
-                    <Text style={styles.securitySubtitle}>
-                      {isBiometricsEnabled
-                        ? `Use ${biometricType} on app launch`
-                        : 'Manual PIN entry required'}
+                  <View style={[styles.iconTile, { backgroundColor: Palette.tintExpense }]}>
+                    <CalendarDays size={16} color={Palette.primary} />
+                  </View>
+                  <View style={styles.rowTextCol}>
+                    <Text style={styles.rowTitle}>Payday Cycle</Text>
+                    <Text style={styles.rowSubtitle} numberOfLines={1}>
+                      {cycleSummarySubtitle}
                     </Text>
                   </View>
-                  <TouchableOpacity
-                    style={[
-                      styles.securityActionBtn,
-                      isBiometricsEnabled && styles.securityActionBtnActive,
-                    ]}
-                    onPress={onToggleBiometrics}
-                    activeOpacity={0.7}
+                  <View style={styles.rowRightCluster}>
+                    <View style={styles.valuePill}>
+                      <Text style={styles.valuePillText}>Day {billingCycle.startDay}</Text>
+                    </View>
+                    <Animated.View style={{ transform: [{ rotate: cycleChevronRotate }] }}>
+                      <ChevronDown size={16} color={Palette.mutedSoft} />
+                    </Animated.View>
+                  </View>
+                </ScalePressable>
+
+                {cycleExpanded ? (
+                  <AnimatedDisclosure>
+                    <View style={[styles.cycleDrawer, styles.rowBorder]}>
+                      {/* Quick Presets */}
+                      <View style={styles.presetRow}>
+                        {[
+                          { day: 1, label: '1st' },
+                          { day: 24, label: '24th' },
+                          { day: 25, label: '25th' },
+                          { day: 28, label: '28th' },
+                        ].map((preset) => {
+                          const active = billingCycle.startDay === preset.day;
+                          return (
+                            <ScalePressable
+                              key={preset.day}
+                              style={styles.presetChipWrap}
+                              contentStyle={[
+                                styles.presetChip,
+                                active && styles.presetChipActive,
+                              ]}
+                              scaleTo={0.94}
+                              onPress={() => {
+                                AppHaptics.selection();
+                                onChangeBillingCycle({
+                                  ...billingCycle,
+                                  startDay: preset.day,
+                                });
+                              }}
+                            >
+                              <Text
+                                style={[
+                                  styles.presetChipText,
+                                  active && styles.presetChipTextActive,
+                                ]}
+                              >
+                                {preset.label}
+                              </Text>
+                            </ScalePressable>
+                          );
+                        })}
+                      </View>
+
+                      {/* Day Stepper */}
+                      <View style={styles.drawerControlRow}>
+                        <Text style={styles.drawerControlLabel}>Cycle Start Day</Text>
+                        <View style={styles.stepperCluster}>
+                          <ScalePressable
+                            contentStyle={[
+                              styles.stepperBtn,
+                              billingCycle.startDay <= 1 && styles.stepperBtnDisabled,
+                            ]}
+                            scaleTo={0.9}
+                            disabled={billingCycle.startDay <= 1}
+                            onPress={() => {
+                              AppHaptics.selection();
+                              onChangeBillingCycle({
+                                ...billingCycle,
+                                startDay: Math.max(1, billingCycle.startDay - 1),
+                              });
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Decrease cycle start day"
+                          >
+                            <Minus size={13} color={Palette.ink} />
+                          </ScalePressable>
+                          <Text style={styles.stepperValue}>{billingCycle.startDay}</Text>
+                          <ScalePressable
+                            contentStyle={[
+                              styles.stepperBtn,
+                              billingCycle.startDay >= 28 && styles.stepperBtnDisabled,
+                            ]}
+                            scaleTo={0.9}
+                            disabled={billingCycle.startDay >= 28}
+                            onPress={() => {
+                              AppHaptics.selection();
+                              onChangeBillingCycle({
+                                ...billingCycle,
+                                startDay: Math.min(28, billingCycle.startDay + 1),
+                              });
+                            }}
+                            accessibilityRole="button"
+                            accessibilityLabel="Increase cycle start day"
+                          >
+                            <Plus size={13} color={Palette.ink} />
+                          </ScalePressable>
+                        </View>
+                      </View>
+
+                      {/* Weekend Shift */}
+                      {billingCycle.startDay > 1 ? (
+                        <ScalePressable
+                          contentStyle={[styles.drawerControlRow, { marginTop: 10 }]}
+                          scaleTo={0.985}
+                          onPress={() => {
+                            AppHaptics.selection();
+                            onChangeBillingCycle({
+                              ...billingCycle,
+                              adjustWeekendToFriday: !billingCycle.adjustWeekendToFriday,
+                            });
+                          }}
+                          accessibilityRole="switch"
+                          accessibilityState={{ checked: billingCycle.adjustWeekendToFriday }}
+                        >
+                          <View style={{ flex: 1, marginRight: 10 }}>
+                            <Text style={styles.drawerControlLabel}>Shift Weekend to Friday</Text>
+                            <Text style={styles.drawerControlHint}>
+                              Start Friday if day {billingCycle.startDay} is Sat/Sun
+                            </Text>
+                          </View>
+                          <ToggleSwitch value={billingCycle.adjustWeekendToFriday} />
+                        </ScalePressable>
+                      ) : null}
+                    </View>
+                  </AnimatedDisclosure>
+                ) : null}
+              </>
+            ) : null}
+
+            {/* USD / IDR Exchange Rate Row */}
+            <View style={styles.rowItem}>
+              <View style={[styles.iconTile, { backgroundColor: Palette.tintIncome }]}>
+                <DollarSign size={16} color={Palette.accentTeal} />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={styles.rowTitle}>USD / IDR Rate</Text>
+                <Text style={styles.rowSubtitle} numberOfLines={1}>
+                  $1 = Rp {exchangeRate.toLocaleString('id-ID')} ·{' '}
+                  {exchangeRateInfo?.isLive ? 'Live' : 'Estimated'}
+                </Text>
+              </View>
+              {onRefreshExchangeRate ? (
+                <ScalePressable
+                  contentStyle={styles.iconActionBtn}
+                  scaleTo={0.9}
+                  onPress={handleRefreshLiveRate}
+                  disabled={refreshingRate}
+                  accessibilityRole="button"
+                  accessibilityLabel="Refresh live exchange rate"
+                >
+                  <Animated.View
+                    style={{
+                      transform: [
+                        {
+                          rotate: spinAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: ['0deg', '360deg'],
+                          }),
+                        },
+                      ],
+                    }}
                   >
-                    <Text
-                      style={[
-                        styles.securityActionText,
-                        isBiometricsEnabled && styles.securityActionTextActive,
-                      ]}
-                    >
-                      {isBiometricsEnabled ? 'On' : 'Off'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
+                    <RefreshCw size={15} color={Palette.primary} />
+                  </Animated.View>
+                </ScalePressable>
               ) : null}
+            </View>
+          </View>
+        </StaggeredReveal>
+
+        {/* 2. SECURITY */}
+        <StaggeredReveal visible={visible} index={1}>
+          <Text style={styles.groupLabel}>Security</Text>
+          <View style={styles.groupCard}>
+            <ScalePressable
+              contentStyle={[styles.rowItem, (hasChangePinRow || hasBiometricsRow) && styles.rowBorder]}
+              scaleTo={0.985}
+              onPress={onToggleLock}
+              disabled={!onToggleLock}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: isLockEnabled }}
+            >
+              <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                <Lock size={16} color={Palette.ink} />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={styles.rowTitle}>App Lock</Text>
+                <Text style={styles.rowSubtitle} numberOfLines={1}>
+                  {lockStatusSubtitle}
+                </Text>
+              </View>
+              <ToggleSwitch value={isLockEnabled} />
+            </ScalePressable>
+
+            {hasChangePinRow ? (
+              <AnimatedDisclosure>
+                <ScalePressable
+                  contentStyle={[styles.rowItem, hasBiometricsRow && styles.rowBorder]}
+                  scaleTo={0.985}
+                  onPress={onChangePin}
+                  accessibilityRole="button"
+                >
+                  <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                    <KeyRound size={16} color={Palette.ink} />
+                  </View>
+                  <View style={styles.rowTextCol}>
+                    <Text style={styles.rowTitle}>Change PIN</Text>
+                    <Text style={styles.rowSubtitle}>Update your 4-digit passcode</Text>
+                  </View>
+                  <ChevronRight size={16} color={Palette.mutedSoft} />
+                </ScalePressable>
+              </AnimatedDisclosure>
+            ) : null}
+
+            {hasBiometricsRow ? (
+              <AnimatedDisclosure>
+                <ScalePressable
+                  contentStyle={styles.rowItem}
+                  scaleTo={0.985}
+                  onPress={onToggleBiometrics}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: isBiometricsEnabled }}
+                >
+                  <View style={[styles.iconTile, { backgroundColor: Palette.tintIncome }]}>
+                    <Fingerprint size={16} color={Palette.accentTeal} />
+                  </View>
+                  <View style={styles.rowTextCol}>
+                    <Text style={styles.rowTitle}>Unlock with {biometricType}</Text>
+                    <Text style={styles.rowSubtitle}>
+                      {isBiometricsEnabled ? 'Enabled on app launch' : 'PIN only'}
+                    </Text>
+                  </View>
+                  <ToggleSwitch value={isBiometricsEnabled} />
+                </ScalePressable>
+              </AnimatedDisclosure>
+            ) : null}
+          </View>
+        </StaggeredReveal>
+
+        {/* 3. DATA & EXPORTS */}
+        <StaggeredReveal visible={visible} index={2}>
+          <Text style={styles.groupLabel}>Data & Exports</Text>
+          <View style={styles.groupCard}>
+            <ScalePressable
+              contentStyle={[styles.rowItem, styles.rowBorder]}
+              scaleTo={0.985}
+              onPress={handleExport}
+              disabled={exporting || isDbBusy}
+            >
+              <View style={[styles.iconTile, { backgroundColor: Palette.tintExpense }]}>
+                <Download size={16} color={Palette.primary} />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={styles.rowTitle}>Export Backup</Text>
+                <Text style={styles.rowSubtitle}>Full JSON snapshot</Text>
+              </View>
+              {exporting ? (
+                <ActivityIndicator size="small" color={Palette.primary} />
+              ) : (
+                <ChevronRight size={16} color={Palette.mutedSoft} />
+              )}
+            </ScalePressable>
+
+            <ScalePressable
+              contentStyle={[styles.rowItem, (hasUndoRow || hasCsvRow || hasPdfRow) && styles.rowBorder]}
+              scaleTo={0.985}
+              onPress={handlePickAndRestore}
+              disabled={isDbBusy}
+            >
+              <View style={[styles.iconTile, { backgroundColor: Palette.tintInfo }]}>
+                <FolderOpen size={16} color="#2563EB" />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={styles.rowTitle}>Restore Data</Text>
+                <Text style={styles.rowSubtitle}>Import from JSON backup</Text>
+              </View>
+              {importing || pickingFile ? (
+                <ActivityIndicator size="small" color={Palette.primary} />
+              ) : (
+                <ChevronRight size={16} color={Palette.mutedSoft} />
+              )}
+            </ScalePressable>
+
+            {hasUndoRow ? (
+              <ScalePressable
+                contentStyle={[styles.rowItem, (hasCsvRow || hasPdfRow) && styles.rowBorder]}
+                scaleTo={0.985}
+                onPress={handleUndoRestore}
+                disabled={isDbBusy}
+              >
+                <View style={[styles.iconTile, { backgroundColor: Palette.tintWarning }]}>
+                  <Undo2 size={16} color={Palette.accentAmber} />
+                </View>
+                <View style={styles.rowTextCol}>
+                  <Text style={styles.rowTitle}>Undo Last Restore</Text>
+                  <Text style={styles.rowSubtitle}>Revert previous import</Text>
+                </View>
+                {undoing ? (
+                  <ActivityIndicator size="small" color={Palette.primary} />
+                ) : (
+                  <ChevronRight size={16} color={Palette.mutedSoft} />
+                )}
+              </ScalePressable>
+            ) : null}
+
+            {hasCsvRow ? (
+              <ScalePressable
+                contentStyle={[styles.rowItem, hasPdfRow && styles.rowBorder]}
+                scaleTo={0.985}
+                onPress={handleExportCSV}
+                disabled={exportingCSV || isDbBusy}
+              >
+                <View style={[styles.iconTile, { backgroundColor: Palette.tintIncome }]}>
+                  <FileSpreadsheet size={16} color={Palette.accentTeal} />
+                </View>
+                <View style={styles.rowTextCol}>
+                  <Text style={styles.rowTitle}>Export Ledger</Text>
+                  <Text style={styles.rowSubtitle}>CSV for Excel & Sheets</Text>
+                </View>
+                {exportingCSV ? (
+                  <ActivityIndicator size="small" color={Palette.primary} />
+                ) : (
+                  <ChevronRight size={16} color={Palette.mutedSoft} />
+                )}
+              </ScalePressable>
+            ) : null}
+
+            {hasPdfRow ? (
+              <ScalePressable
+                contentStyle={styles.rowItem}
+                scaleTo={0.985}
+                onPress={handleExportPDF}
+                disabled={exportingPDF || isDbBusy}
+              >
+                <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                  <FileText size={16} color={Palette.ink} />
+                </View>
+                <View style={styles.rowTextCol}>
+                  <Text style={styles.rowTitle}>Monthly Statement</Text>
+                  <Text style={styles.rowSubtitle}>Formatted PDF report</Text>
+                </View>
+                {exportingPDF ? (
+                  <ActivityIndicator size="small" color={Palette.primary} />
+                ) : (
+                  <ChevronRight size={16} color={Palette.mutedSoft} />
+                )}
+              </ScalePressable>
+            ) : null}
+          </View>
+          <Text style={styles.groupFootnote}>
+            Exported files are unencrypted — store them securely.
+          </Text>
+        </StaggeredReveal>
+
+        {/* 4. PRIVACY & ABOUT */}
+        <StaggeredReveal visible={visible} index={3}>
+          <Text style={styles.groupLabel}>Privacy & About</Text>
+          <View style={styles.groupCard}>
+            <ScalePressable
+              contentStyle={[styles.rowItem, HAS_VALID_PRIVACY_URL && styles.rowBorder]}
+              scaleTo={0.985}
+              onPress={handleShowPrivacySummary}
+            >
+              <View style={[styles.iconTile, { backgroundColor: Palette.tintIncome }]}>
+                <ShieldCheck size={16} color={Palette.accentTeal} />
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={styles.rowTitle}>Privacy & Data</Text>
+                <Text style={styles.rowSubtitle}>How your data is stored & handled</Text>
+              </View>
+              <ChevronRight size={16} color={Palette.mutedSoft} />
+            </ScalePressable>
+
+            {HAS_VALID_PRIVACY_URL ? (
+              <ScalePressable
+                contentStyle={styles.rowItem}
+                scaleTo={0.985}
+                onPress={handleOpenPrivacyPolicy}
+              >
+                <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                  <ExternalLink size={16} color={Palette.ink} />
+                </View>
+                <View style={styles.rowTextCol}>
+                  <Text style={styles.rowTitle}>Online Privacy Policy</Text>
+                  <Text style={styles.rowSubtitle}>Open in browser</Text>
+                </View>
+                <ChevronRight size={16} color={Palette.mutedSoft} />
+              </ScalePressable>
+            ) : null}
+          </View>
+        </StaggeredReveal>
+
+        {/* 5. DEVELOPER TOOLS (__DEV__ only) & 6. DANGER ZONE */}
+        <StaggeredReveal visible={visible} index={4}>
+          {__DEV__ ? (
+            <>
+              <Text style={styles.groupLabel}>Developer (Dev Only)</Text>
+              <View style={styles.groupCard}>
+                <ScalePressable
+                  contentStyle={styles.rowItem}
+                  scaleTo={0.985}
+                  onPress={handleLoadDummyData}
+                  disabled={isDbBusy}
+                >
+                  <View style={[styles.iconTile, { backgroundColor: Palette.tintWarning }]}>
+                    <FlaskConical size={16} color={Palette.accentAmber} />
+                  </View>
+                  <View style={styles.rowTextCol}>
+                    <Text style={styles.rowTitle}>Load Dummy Test Data</Text>
+                    <Text style={styles.rowSubtitle}>6-month multi-currency sample set</Text>
+                  </View>
+                  {seedingDummy ? (
+                    <ActivityIndicator size="small" color={Palette.primary} />
+                  ) : (
+                    <ChevronRight size={16} color={Palette.mutedSoft} />
+                  )}
+                </ScalePressable>
+              </View>
             </>
           ) : null}
-        </View>
 
-        {/* Privacy & Data Section */}
-        <View style={styles.sectionCard}>
-          <View style={styles.sectionHeader}>
-            <ShieldCheck size={16} color={Palette.primary} />
-            <Text style={styles.sectionTitle}>Privacy & Data</Text>
-          </View>
-          <Text style={styles.privacyLine}>
-            All accounts, pockets, and transactions live only on your device in a local SQLite database. REKA has no user accounts or cloud backend.
-          </Text>
-          <Text style={styles.privacyLine}>
-            Optional AI scanning (receipts & e-Statements) sends only the selected file over HTTPS to Google Gemini for text extraction. Manual entry stays completely offline.
-          </Text>
-          <Text style={styles.privacyLine}>
-            Live currency lookup fetches public USD/IDR rates from open.er-api.com without sending personal or transaction data. App Lock PIN credentials stay in device SecureStore and are excluded from backups.
-          </Text>
-          <Text style={styles.privacyLine}>
-            Analytics metrics and scores are informational tools only and are not professional financial or investment advice.
-          </Text>
-
-          <TouchableOpacity
-            style={[styles.outlineActionBtn, { marginTop: 4, marginBottom: 8 }]}
-            onPress={() => {
-              AppHaptics.light();
-              showAlert(
-                'Data & Privacy Summary',
-                '• Storage: Local SQLite only; delete anytime via Wipe All Data.\n• Security: App Lock PIN uses salted stretched hashes inside hardware-backed device SecureStore (excluded from JSON backups).\n• AI Features: Only triggered by you; photos/statements go to Google Gemini AI strictly for extraction.\n• Exports: JSON, CSV, and PDF exports are unencrypted plaintext — store exported files securely.' +
-                  (SUPPORT_EMAIL ? `\n• Support: ${SUPPORT_EMAIL}` : ''),
-                undefined,
-                'info'
-              );
-            }}
-            activeOpacity={0.7}
-          >
-            <ShieldCheck size={16} color={Palette.primary} />
-            <Text style={styles.outlineActionBtnText}>Data & Privacy Notice</Text>
-          </TouchableOpacity>
-
-          {PRIVACY_POLICY_URL ? (
-            <TouchableOpacity
-              style={[styles.outlineActionBtn, { marginBottom: 8 }]}
-              onPress={async () => {
-                AppHaptics.light();
-                try {
-                  const canOpen = await Linking.canOpenURL(PRIVACY_POLICY_URL);
-                  if (canOpen) {
-                    await Linking.openURL(PRIVACY_POLICY_URL);
-                  } else {
-                    showAlert('Unavailable', 'Could not open the privacy policy URL on this device.', undefined, 'warning');
-                  }
-                } catch {
-                  showAlert('Unavailable', 'Could not open the privacy policy URL.', undefined, 'warning');
-                }
-              }}
-              activeOpacity={0.7}
+          <Text style={[styles.groupLabel, { color: Palette.error }]}>Danger Zone</Text>
+          <View style={[styles.groupCard, styles.dangerGroupCard]}>
+            <ScalePressable
+              contentStyle={styles.rowItem}
+              scaleTo={0.985}
+              onPress={handleWipeData}
+              disabled={isDbBusy}
             >
-              <ExternalLink size={16} color={Palette.primary} />
-              <Text style={styles.outlineActionBtnText}>Online Privacy Policy</Text>
-            </TouchableOpacity>
-          ) : null}
-
-          <Text style={styles.appVersionLine}>App version {appVersion}</Text>
-        </View>
-
-        {/* Danger Zone */}
-        <View style={[styles.sectionCard, styles.dangerCard]}>
-          <View style={styles.sectionHeader}>
-            <AlertTriangle size={16} color={Palette.error} />
-            <Text style={[styles.sectionTitle, { color: Palette.error }]}>
-              Danger Zone
-            </Text>
-          </View>
-          <Text style={styles.dangerDesc}>
-            Reset all data to a clean initial state. All transaction history, custom pockets, and balances will be erased.
-          </Text>
-
-          <TouchableOpacity
-            style={styles.dangerBtn}
-            onPress={handleWipeData}
-            disabled={wiping}
-            activeOpacity={0.8}
-          >
-            {wiping ? (
-              <ActivityIndicator size="small" color={Palette.error} />
-            ) : (
-              <>
+              <View style={[styles.iconTile, { backgroundColor: '#FDF2F2' }]}>
                 <Trash2 size={16} color={Palette.error} />
-                <Text style={styles.dangerBtnText}>Wipe All Data</Text>
-              </>
-            )}
-          </TouchableOpacity>
-        </View>
+              </View>
+              <View style={styles.rowTextCol}>
+                <Text style={[styles.rowTitle, { color: Palette.error }]}>Wipe All Data</Text>
+                <Text style={styles.rowSubtitle}>Erase all accounts, pockets & history</Text>
+              </View>
+              {wiping ? (
+                <ActivityIndicator size="small" color={Palette.error} />
+              ) : (
+                <ChevronRight size={16} color={Palette.error} />
+              )}
+            </ScalePressable>
+          </View>
+
+          <Text style={styles.appVersionFooter}>REKA · Version {appVersion}</Text>
+        </StaggeredReveal>
       </KeyboardSafeContainer>
 
-      {/* Custom Alert Modal for Settings */}
+      {/* Dedicated Full-Page Privacy & Data Notice Sub-Screen */}
+      <BottomSheetModal
+        visible={privacySheetVisible}
+        onClose={() => setPrivacySheetVisible(false)}
+        fullPage={true}
+        presentation="push"
+      >
+        <ModalHeader
+          title="Privacy & Data"
+          onClose={() => setPrivacySheetVisible(false)}
+          leadingIcon="back"
+        />
+
+        <ScrollView
+          style={styles.privacyScroll}
+          contentContainerStyle={[
+            styles.privacyScrollContent,
+            { paddingBottom: Math.max(insets.bottom, 24) + 28 },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Editorial Lead */}
+          <StaggeredReveal visible={privacySheetVisible} index={0}>
+            <View style={styles.privacyLeadBlock}>
+              <Text style={styles.privacyLeadTitle}>
+                Your financial data stays on your device.
+              </Text>
+              <Text style={styles.privacyLeadBody}>
+                REKA works offline without an account. We do not collect, track, sell, or store your personal financial records on external servers.
+              </Text>
+            </View>
+          </StaggeredReveal>
+
+          {/* Grouped Plain-Language Sections */}
+          {PRIVACY_SECTIONS.map((section, sectionIdx) => (
+            <StaggeredReveal
+              key={section.id}
+              visible={privacySheetVisible}
+              index={sectionIdx + 1}
+            >
+              <Text style={styles.privacySectionLabel}>{section.heading}</Text>
+              <View style={styles.groupCard}>
+                {section.items.map((item, idx) => {
+                  const isLast = idx === section.items.length - 1;
+                  return (
+                    <View
+                      key={item.key}
+                      style={[styles.privacyDocRow, !isLast && styles.rowBorder]}
+                    >
+                      <Text style={styles.privacyDocTitle}>{item.title}</Text>
+                      <Text style={styles.privacyDocBody}>{item.body}</Text>
+                    </View>
+                  );
+                })}
+              </View>
+            </StaggeredReveal>
+          ))}
+
+          {/* Optional Support & Online Policy Links */}
+          {(SUPPORT_EMAIL || HAS_VALID_PRIVACY_URL) ? (
+            <StaggeredReveal
+              visible={privacySheetVisible}
+              index={PRIVACY_SECTIONS.length + 1}
+            >
+              <Text style={styles.privacySectionLabel}>More Information</Text>
+              <View style={styles.groupCard}>
+                {HAS_VALID_PRIVACY_URL ? (
+                  <ScalePressable
+                    contentStyle={[styles.rowItem, Boolean(SUPPORT_EMAIL) && styles.rowBorder]}
+                    scaleTo={0.985}
+                    onPress={handleOpenPrivacyPolicy}
+                  >
+                    <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                      <ExternalLink size={16} color={Palette.ink} />
+                    </View>
+                    <View style={styles.rowTextCol}>
+                      <Text style={styles.rowTitle}>Full Privacy Policy</Text>
+                      <Text style={styles.rowSubtitle}>Read online in browser</Text>
+                    </View>
+                    <ChevronRight size={16} color={Palette.mutedSoft} />
+                  </ScalePressable>
+                ) : null}
+
+                {SUPPORT_EMAIL ? (
+                  <View style={styles.rowItem}>
+                    <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
+                      <Mail size={16} color={Palette.ink} />
+                    </View>
+                    <View style={styles.rowTextCol}>
+                      <Text style={styles.rowTitle}>Contact Support</Text>
+                      <Text style={styles.rowSubtitle}>{SUPPORT_EMAIL}</Text>
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            </StaggeredReveal>
+          ) : null}
+
+          <Text style={styles.privacyFooterNote}>
+            You can export or permanently erase all local records anytime from Settings · REKA v{appVersion}
+          </Text>
+        </ScrollView>
+      </BottomSheetModal>
+
       <CustomAlertModal
         visible={alertConfig.visible}
         alertId={alertConfig.id}
@@ -1029,187 +1222,260 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  sectionCard: {
+  groupLabel: {
+    ...Typography.label,
+    fontSize: 11,
+    color: Palette.muted,
+    marginTop: 14,
+    marginBottom: 7,
+    marginLeft: 4,
+  },
+  groupCard: {
     backgroundColor: Palette.white,
     borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
+    overflow: 'hidden',
   },
-  dangerCard: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
+  dangerGroupCard: {
+    borderColor: '#FADBD8',
   },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 6,
-  },
-  sectionTitle: {
-    ...Typography.subheading,
-    fontSize: 15,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  sectionDesc: {
+  groupFootnote: {
     ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
-    lineHeight: 18,
-    marginBottom: 14,
-  },
-  dangerDesc: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.error,
-    lineHeight: 18,
-    marginBottom: 14,
-  },
-  privacyLine: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
-    lineHeight: 18,
-    marginBottom: 8,
-  },
-  appVersionLine: {
-    ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.mutedSoft,
-    marginTop: 2,
+    marginTop: 6,
+    marginLeft: 4,
+    marginBottom: 2,
   },
-  rateDisplayRow: {
+  rowItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginTop: 4,
+    gap: 12,
   },
-  rateTitle: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+  rowBorder: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairlineSoft,
   },
-  rateValue: {
-    ...Typography.mono,
-    fontSize: 15,
-    fontWeight: '700',
-    color: Palette.ink,
-    marginTop: 2,
-  },
-  rateStatusText: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  refreshRateActionBtn: {
-    flexDirection: 'row',
+  iconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Palette.white,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    minWidth: 84,
-    height: 36,
+    flexShrink: 0,
   },
-  refreshRateActionText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.primary,
+  rowTextCol: {
+    flex: 1,
   },
-  securityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginTop: 4,
-  },
-  securityTitle: {
+  rowTitle: {
     ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     color: Palette.ink,
   },
-  securitySubtitle: {
+  rowSubtitle: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 12,
     color: Palette.muted,
-    marginTop: 2,
+    marginTop: 1,
   },
-  securityActionBtn: {
+  rowRightCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  valuePill: {
+    backgroundColor: Palette.surfaceSoft,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  valuePillText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  iconActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: Palette.surfaceSoft,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Smooth Spring Toggle Switch
+  switchTrack: {
+    width: 44,
+    height: 26,
+    borderRadius: 13,
+    padding: 3,
+    justifyContent: 'center',
+  },
+  switchThumb: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: Palette.white,
+    shadowColor: '#141413',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.14,
+    shadowRadius: 2,
+    elevation: 2,
+  },
+
+  // Collapsible Payday Cycle Drawer
+  cycleDrawer: {
+    backgroundColor: Palette.canvas,
     paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  presetChipWrap: {
+    flex: 1,
+  },
+  presetChip: {
+    alignItems: 'center',
     paddingVertical: 7,
     borderRadius: 10,
     backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
-  securityActionBtnActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
+  presetChipActive: {
+    backgroundColor: Palette.ink,
+    borderColor: Palette.ink,
   },
-  securityActionText: {
+  presetChipText: {
     ...Typography.caption,
     fontSize: 12,
     fontWeight: '600',
     color: Palette.ink,
   },
-  securityActionTextActive: {
+  presetChipTextActive: {
     color: Palette.white,
   },
-  outlineActionBtn: {
+  drawerControlRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Palette.white,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    justifyContent: 'space-between',
   },
-  outlineActionBtnText: {
+  drawerControlLabel: {
     ...Typography.body,
     fontSize: 13,
     fontWeight: '600',
     color: Palette.ink,
   },
-  // Destructive but visually secondary: outlined, not a solid red block.
-  dangerBtn: {
+  drawerControlHint: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Palette.muted,
+    marginTop: 1,
+  },
+  stepperCluster: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Palette.white,
-    paddingVertical: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#FECACA',
+    gap: 10,
   },
-  dangerBtnText: {
+  stepperBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperBtnDisabled: {
+    opacity: 0.38,
+  },
+  stepperValue: {
+    ...Typography.mono,
+    fontSize: 15,
+    fontWeight: '700',
+    color: Palette.ink,
+    minWidth: 24,
+    textAlign: 'center',
+  },
+  appVersionFooter: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.mutedSoft,
+    textAlign: 'center',
+    marginTop: 22,
+    marginBottom: 6,
+  },
+
+  // Dedicated Privacy & Data Sub-Screen (Editorial Layout)
+  privacyScroll: {
+    flex: 1,
+  },
+  privacyScrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 18,
+  },
+  privacyLeadBlock: {
+    paddingHorizontal: 4,
+    marginBottom: 8,
+  },
+  privacyLeadTitle: {
+    ...Typography.editorialTitle,
+    fontSize: 23,
+    lineHeight: 30,
+    color: Palette.ink,
+  },
+  privacyLeadBody: {
+    ...Typography.body,
+    fontSize: 14,
+    lineHeight: 21,
+    color: Palette.muted,
+    marginTop: 8,
+  },
+  privacySectionLabel: {
+    ...Typography.label,
+    fontSize: 11,
+    color: Palette.muted,
+    marginTop: 18,
+    marginBottom: 8,
+    marginLeft: 4,
+  },
+  privacyDocRow: {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  privacyDocTitle: {
+    ...Typography.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+    marginBottom: 4,
+  },
+  privacyDocBody: {
     ...Typography.body,
     fontSize: 13,
-    fontWeight: '600',
-    color: Palette.error,
+    lineHeight: 19.5,
+    color: Palette.muted,
+  },
+  privacyFooterNote: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: Palette.mutedSoft,
+    textAlign: 'center',
+    marginTop: 22,
+    paddingHorizontal: 12,
   },
 });

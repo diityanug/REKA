@@ -3,8 +3,23 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 
+const MAX_BACKUP_FILE_BYTES = 15 * 1024 * 1024; // 15 MB safety cap before loading into memory
+
 /**
- * Removes leftover temporary REKA export / Print cache files created by previous share sheets.
+ * Safely deletes a single temporary file URI only if it resides inside `FileSystem.cacheDirectory`.
+ */
+export async function deleteTempCacheUri(uri?: string | null): Promise<void> {
+  try {
+    const cacheDir = FileSystem.cacheDirectory;
+    if (!cacheDir || typeof uri !== 'string' || !uri.startsWith(cacheDir)) return;
+    await FileSystem.deleteAsync(uri, { idempotent: true });
+  } catch {
+    // Non-critical cache cleanup
+  }
+}
+
+/**
+ * Removes leftover temporary REKA export / scanner / DocumentPicker / ImagePicker / Print cache files.
  */
 export async function clearSensitiveTempFiles(): Promise<void> {
   try {
@@ -13,15 +28,17 @@ export async function clearSensitiveTempFiles(): Promise<void> {
     const entries = await FileSystem.readDirectoryAsync(cacheDir);
     await Promise.all(
       entries
-        .filter((name) => /^(REKA_|bk_\d+_|Print)/i.test(name))
+        .filter((name) => /^(REKA_|bk_\d+_|st_\d+_|Print)/i.test(name))
         .map((name) =>
           FileSystem.deleteAsync(`${cacheDir}${name}`, { idempotent: true }).catch(() => {})
         )
     );
-    const printDir = `${cacheDir}Print`;
-    const printInfo = await FileSystem.getInfoAsync(printDir);
-    if (printInfo.exists) {
-      await FileSystem.deleteAsync(printDir, { idempotent: true }).catch(() => {});
+    for (const subDir of ['Print', 'DocumentPicker', 'ImagePicker']) {
+      const targetDir = `${cacheDir}${subDir}`;
+      const dirInfo = await FileSystem.getInfoAsync(targetDir);
+      if (dirInfo.exists) {
+        await FileSystem.deleteAsync(targetDir, { idempotent: true }).catch(() => {});
+      }
     }
   } catch {
     // Non-critical cache cleanup
@@ -60,14 +77,16 @@ export async function saveTextFileDirectly(
       return { success: true, uri: fileUri };
     } catch (err: any) {
       // If user dismisses or SAF fails, fallback to temporary file with Sharing dialog
-      console.warn('StorageAccessFramework save error, falling back to Sharing:', err);
+      if (__DEV__) {
+        console.warn('StorageAccessFramework save error, falling back to Sharing:', err);
+      }
     }
   }
 
   // iOS or Android Fallback: Clear stale export artifacts first, write to cacheDirectory, then open Share sheet
+  const tempUri = `${FileSystem.cacheDirectory}${filename}`;
   try {
     await clearSensitiveTempFiles();
-    const tempUri = `${FileSystem.cacheDirectory}${filename}`;
     await FileSystem.writeAsStringAsync(tempUri, content, {
       encoding: FileSystem.EncodingType.UTF8,
     });
@@ -84,6 +103,8 @@ export async function saveTextFileDirectly(
     return { success: false };
   } catch (err: any) {
     throw new Error(err.message || 'Failed to save file');
+  } finally {
+    FileSystem.deleteAsync(tempUri, { idempotent: true }).catch(() => {});
   }
 }
 
@@ -111,35 +132,63 @@ export async function pickBackupFile(): Promise<{
     let fileContent = '';
 
     try {
-      fileContent = await FileSystem.readAsStringAsync(asset.uri, {
-        encoding: FileSystem.EncodingType.UTF8,
-      });
-    } catch {
-      // Fallback 1: StorageAccessFramework on Android
-      if (Platform.OS === 'android' && asset.uri.startsWith('content://')) {
+      let fileSize = typeof asset.size === 'number' ? asset.size : undefined;
+      if (fileSize === undefined) {
         try {
-          fileContent = await FileSystem.StorageAccessFramework.readAsStringAsync(asset.uri, {
-            encoding: FileSystem.EncodingType.UTF8,
-          });
-        } catch {}
+          const info = await FileSystem.getInfoAsync(asset.uri);
+          if (info.exists && typeof info.size === 'number') {
+            fileSize = info.size;
+          }
+        } catch {
+          // Some content:// URIs do not report size via getInfoAsync
+        }
       }
-      // Fallback 2: copy to cache directory then read
-      if (!fileContent) {
-        try {
+      if (typeof fileSize === 'number' && fileSize > MAX_BACKUP_FILE_BYTES) {
+        throw new Error(
+          'The selected backup file is too large (max 15 MB). Please select a valid REKA backup file.'
+        );
+      }
+
+      try {
+        fileContent = await FileSystem.readAsStringAsync(asset.uri, {
+          encoding: FileSystem.EncodingType.UTF8,
+        });
+      } catch {
+        // Fallback 1: StorageAccessFramework on Android
+        if (Platform.OS === 'android' && asset.uri.startsWith('content://')) {
+          try {
+            fileContent = await FileSystem.StorageAccessFramework.readAsStringAsync(asset.uri, {
+              encoding: FileSystem.EncodingType.UTF8,
+            });
+          } catch {}
+        }
+        // Fallback 2: copy to cache directory then read
+        if (!fileContent) {
           const cachePath = `${FileSystem.cacheDirectory}bk_${Date.now()}_backup.json`;
-          await FileSystem.copyAsync({ from: asset.uri, to: cachePath });
-          fileContent = await FileSystem.readAsStringAsync(cachePath, {
-            encoding: FileSystem.EncodingType.UTF8,
-          });
-          FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
-        } catch {}
+          try {
+            await FileSystem.copyAsync({ from: asset.uri, to: cachePath });
+            fileContent = await FileSystem.readAsStringAsync(cachePath, {
+              encoding: FileSystem.EncodingType.UTF8,
+            });
+          } catch {} finally {
+            FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
+          }
+        }
+        // Fallback 3: native fetch
+        if (!fileContent) {
+          try {
+            const res = await fetch(asset.uri);
+            fileContent = await res.text();
+          } catch {}
+        }
       }
-      // Fallback 3: native fetch
-      if (!fileContent) {
-        try {
-          const res = await fetch(asset.uri);
-          fileContent = await res.text();
-        } catch {}
+    } finally {
+      if (
+        FileSystem.cacheDirectory &&
+        typeof asset.uri === 'string' &&
+        asset.uri.startsWith(FileSystem.cacheDirectory)
+      ) {
+        FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => {});
       }
     }
 

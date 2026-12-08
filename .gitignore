@@ -48,6 +48,8 @@ scripts/
 
 # SQLite Databases & Local Storage
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 *.db-journal
@@ -84,10 +86,14 @@ ehthumbs.db
 *.temp
 *~
 
-# Local env files (NEVER commit keys or secrets)
+# Local env files & Cloudflare Worker secrets (NEVER commit keys or secrets)
 .env
+.env.*
 .env*.local
 !.env.example
+.wrangler/
+workers/gemini-proxy/.dev.vars
+workers/gemini-proxy/.dev.vars.*
 
 # TypeScript
 *.tsbuildinfo

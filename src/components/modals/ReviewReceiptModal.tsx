@@ -313,10 +313,14 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                   }}
                   activeOpacity={0.8}
                   accessibilityRole="button"
-                  accessibilityLabel={`Amount ${formatCurrency(finalAmount, receiptCurrency)}. Tap to edit.`}
+                  accessibilityLabel={
+                    privacyMode
+                      ? 'Amount hidden. Tap to edit.'
+                      : `Amount ${formatCurrency(finalAmount, receiptCurrency)}. Tap to edit.`
+                  }
                 >
                   <Text style={styles.summaryAmount} numberOfLines={1}>
-                    {formatCurrency(finalAmount, receiptCurrency)}
+                    {formatCurrency(finalAmount, receiptCurrency, privacyMode)}
                   </Text>
                   <View style={styles.tapToEditRow}>
                     <Pencil size={11} color={Palette.primary} style={{ marginRight: 3 }} />
@@ -501,11 +505,11 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                       <View style={{ flex: 1, paddingRight: 8 }}>
                         <Text style={styles.itemName}>{it.name}</Text>
                         <Text style={styles.itemQty}>
-                          Qty: {it.quantity} × {formatCurrency(it.unitPrice, currentData.currency)}
+                          Qty: {it.quantity} × {formatCurrency(it.unitPrice, currentData.currency, privacyMode)}
                         </Text>
                       </View>
                       <Text style={styles.itemTotal}>
-                        {formatCurrency(it.totalPrice, currentData.currency)}
+                        {formatCurrency(it.totalPrice, currentData.currency, privacyMode)}
                       </Text>
                     </View>
                   ))}
@@ -800,7 +804,11 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                   disabled={!canConfirm}
                   activeOpacity={0.85}
                   accessibilityRole="button"
-                  accessibilityLabel={`Save transaction of ${formatCurrency(finalAmount, receiptCurrency)}`}
+                  accessibilityLabel={
+                    privacyMode
+                      ? 'Save transaction'
+                      : `Save transaction of ${formatCurrency(finalAmount, receiptCurrency)}`
+                  }
                   accessibilityState={{ disabled: !canConfirm, busy: saving }}
                 >
                   {saving ? (

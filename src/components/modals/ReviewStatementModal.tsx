@@ -461,7 +461,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
               <Text style={styles.summaryBoxLabel}>Inflow</Text>
             </View>
             <Text style={[styles.summaryBoxVal, { color: Palette.success }]} numberOfLines={1}>
-              +{formatCurrency(summary.totalIncome, currency)}
+              +{formatCurrency(summary.totalIncome, currency, privacyMode)}
             </Text>
           </View>
 
@@ -471,7 +471,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
               <Text style={styles.summaryBoxLabel}>Outflow</Text>
             </View>
             <Text style={[styles.summaryBoxVal, { color: Palette.error }]} numberOfLines={1}>
-              -{formatCurrency(summary.totalExpense, currency)}
+              -{formatCurrency(summary.totalExpense, currency, privacyMode)}
             </Text>
           </View>
         </View>
@@ -582,7 +582,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
                     numberOfLines={1}
                   >
                     {item.type === 'income' ? '+' : '-'}
-                    {formatCurrency(item.amount, currency)}
+                    {formatCurrency(item.amount, currency, privacyMode)}
                   </Text>
                 </View>
               </View>

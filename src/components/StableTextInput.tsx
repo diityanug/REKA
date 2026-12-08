@@ -91,10 +91,10 @@ export const StableTextInput = forwardRef<
       return;
     }
 
-    // 2. Check if `value` is an in-flight 1-frame echo of a keystroke from a fast typing burst
+    // 2. Check if `value` is an in-flight echo of a keystroke from a fast typing burst or slow JS frame
     const now = Date.now();
     const queue = pendingEmitsRef.current;
-    while (queue.length > 0 && now - queue[0].ts > 120) {
+    while (queue.length > 0 && now - queue[0].ts > 400) {
       queue.shift();
     }
     const matchIdx = queue.findIndex((entry) => entry.text === value);
@@ -107,17 +107,18 @@ export const StableTextInput = forwardRef<
     pendingEmitsRef.current = [];
     lastNativeTextRef.current = value;
 
-    // If currently focused (e.g. tapping Clear X while typing in search), update native text
-    // in-place without remounting so focus and the soft keyboard stay open smoothly.
-    if (isFocusedRef.current && innerRef.current) {
-      if (value === '') {
-        innerRef.current.clear();
-      } else {
-        innerRef.current.setNativeProps({ text: value });
-      }
+    // For clearing while focused (e.g. tapping Clear X in search), `clear()` dispatches the native
+    // setTextAndSelection command directly (reliable on RN 0.88 Fabric) and keeps the keyboard open.
+    // For non-empty external updates (preset/suggestion chips), remount with fresh `defaultValue`
+    // because Fabric's `setNativeProps({ text })` silently no-ops when re-applying a previous string.
+    if (value === '' && isFocusedRef.current && innerRef.current) {
+      innerRef.current.clear();
       return;
     }
 
+    // Remounting creates a brand-new unfocused native EditText; reset focus ref so subsequent
+    // empty-string clears don't call `.clear()` on an unfocused instance.
+    isFocusedRef.current = false;
     setSync((prev) => ({
       version: prev.version + 1,
       text: value,

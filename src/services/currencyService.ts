@@ -17,11 +17,19 @@ export interface ExchangeRateResult {
 export async function getLiveExchangeRate(forceRefresh = false): Promise<ExchangeRateResult> {
   const cachedRateStr = await getSetting('usd_idr_rate', '16000');
   const cachedTimestamp = await getSetting('usd_idr_rate_updated_at', '');
-  const cachedRate = Number(cachedRateStr) || 16000;
+  const parsedCachedRate = Number(cachedRateStr);
+  const cachedRate =
+    Number.isFinite(parsedCachedRate) && parsedCachedRate > 5000 && parsedCachedRate < 100000
+      ? Math.round(parsedCachedRate)
+      : 16000;
 
   const now = Date.now();
   const lastUpdatedTime = cachedTimestamp ? new Date(cachedTimestamp).getTime() : 0;
-  const isCacheValid = !isNaN(lastUpdatedTime) && now - lastUpdatedTime < CACHE_TTL_MS;
+  const isCacheValid =
+    Number.isFinite(lastUpdatedTime) &&
+    lastUpdatedTime > 0 &&
+    now >= lastUpdatedTime &&
+    now - lastUpdatedTime < CACHE_TTL_MS;
 
   if (!forceRefresh && isCacheValid && cachedRate > 0) {
     return {

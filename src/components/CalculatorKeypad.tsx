@@ -208,10 +208,11 @@ export const CalculatorKeypad = React.memo<CalculatorKeypadProps>(({
     setIsFocused(true);
     const rawCurrent = evaluateMathExpression(currentExpr, currency);
     const currentNum = Number.isFinite(rawCurrent) ? rawCurrent : 0;
-    const result = Math.max(currentNum + amount, 0);
-    if (result > 9999999999999) return;
+    const maxCap = currency === 'USD' ? 999999999.99 : 9999999999999;
+    const result = Math.min(Math.max(currentNum + amount, 0), maxCap);
 
-    const nextNum = currency === 'IDR' ? Math.round(result) : result;
+    const nextNum =
+      currency === 'IDR' ? Math.round(result) : Math.round(result * 100) / 100;
     const nextStr = nextNum.toString();
     if (nextStr === currentExpr) return;
 
@@ -253,7 +254,20 @@ export const CalculatorKeypad = React.memo<CalculatorKeypadProps>(({
 
       const sourceText = inserted.length > 0 ? inserted : nextText;
       const maxDigits = currency === 'IDR' ? 13 : 9;
-      const parsedRaw = parsePastedAmountInput(sourceText, currency, maxDigits);
+      let parsedRaw = '';
+      if (/\d\s*[+\-×÷*/]\s*[+\-]?\s*\d/.test(sourceText)) {
+        const evaluated = evaluateMathExpression(sourceText, currency, maxDigits);
+        if (Number.isFinite(evaluated) && evaluated > 0) {
+          const rounded =
+            currency === 'USD' ? Math.round(evaluated * 100) / 100 : Math.round(evaluated);
+          parsedRaw =
+            currency === 'USD'
+              ? rounded.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')
+              : String(rounded);
+        }
+      } else {
+        parsedRaw = parsePastedAmountInput(sourceText, currency, maxDigits);
+      }
       if (inserted.length > 0 && !parsedRaw && !/0/.test(sourceText)) {
         return;
       }

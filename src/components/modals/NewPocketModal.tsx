@@ -271,6 +271,7 @@ interface NewPocketModalProps {
   icon: string;
   availableAmount: number;
   currency: CurrencyType;
+  privacyMode?: boolean;
   onSelectWallet?: (id: string) => void;
   onChangeName: (text: string) => void;
   onChangeBalance: (text: string) => void;
@@ -290,6 +291,7 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
   icon,
   availableAmount,
   currency,
+  privacyMode = false,
   onSelectWallet: _onSelectWallet,
   onChangeName,
   onChangeBalance,
@@ -468,7 +470,7 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
 
               {/* The legal allocation ceiling, shown before submit */}
               <Text style={styles.availableHint}>
-                Available to allocate: {formatCurrency(effectiveAvailableAmount, currency)}
+                Available to allocate: {formatCurrency(effectiveAvailableAmount, currency, privacyMode)}
               </Text>
               <View style={styles.inlineErrorSlot}>
                 {exceedsAvailable ? (

@@ -23,7 +23,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   componentDidCatch(error: Error) {
-    console.warn('Unhandled render error:', error?.message);
+    if (__DEV__) {
+      console.warn('Unhandled render error:', error?.message);
+    }
   }
 
   render() {

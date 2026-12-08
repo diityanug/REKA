@@ -7,14 +7,18 @@ import {
   StyleSheet,
   Image,
 } from 'react-native';
+import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import { OverlayPortal, useOverlayLayer } from '../OverlayHost';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Trash2,
   Pencil,
   Copy,
+  ArrowLeft,
+  ArrowUp,
   ArrowDown,
   ArrowRight,
+  ArrowLeftRight,
   Building2,
   Smartphone,
   Banknote,
@@ -25,16 +29,29 @@ import {
   ChevronRight,
   Lock,
   Image as ImageIcon,
+  Maximize2,
+  FileText,
   X,
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { Palette, Typography } from '../../theme/tokens';
-import { Transaction, TransactionItem, Wallet, Pocket } from '../../types';
+import {
+  Transaction,
+  TransactionItem,
+  Wallet,
+  Pocket,
+  isReservedTransferCategory,
+} from '../../types';
 import { getTransactionItems, getLentRepayments } from '../../services/database';
+import { sanitizeLocalReceiptUri } from '../../utils/receiptStorage';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
-import { formatCurrency, formatDateTime } from '../../utils/formatters';
-import { ModalHeader } from '../ModalHeader';
+import {
+  formatCurrency,
+  formatDateTime,
+  roundCurrencyAmount,
+} from '../../utils/formatters';
+import { AppHaptics } from '../../utils/haptics';
 import { CategoryIcon } from '../CategoryIcon';
 import { PaymentMethodIcon } from '../PaymentMethodIcon';
 import { BottomSheetModal } from '../BottomSheetModal';
@@ -53,6 +70,12 @@ interface TxDetailModalProps {
   onRecordRepayment?: (tx: Transaction) => void;
   onRemoveReceiptPhoto?: (txId: string) => void | Promise<void>;
   onClose: () => void;
+}
+
+interface DetailRowItem {
+  key: string;
+  label: string;
+  content: React.ReactNode;
 }
 
 const AccountIcon: React.FC<{ type?: string; size: number; color: string }> = ({
@@ -101,8 +124,10 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   useSyncOnChange([txId], () => {
     setPhotoViewerVisible(false);
   });
+
   const latestTx = tx ? (transactions.find((t) => t.id === tx.id) || tx) : null;
   const currentTx = useLastDefined(latestTx);
+  const safeReceiptUri = sanitizeLocalReceiptUri(currentTx?.imageUri);
   // Never inherit the previously viewed transaction's icon: fall back per render.
   const currentCategoryIcon =
     categoryIcon && categoryIcon !== 'HelpCircle' ? categoryIcon : 'CircleEllipsis';
@@ -165,8 +190,8 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
 
   const isExpense = currentTx.type === 'expense';
   const isTransfer =
-    currentTx.category === 'Transfer' ||
-    currentTx.paymentMethod === 'Transfer' ||
+    isReservedTransferCategory(currentTx.category) ||
+    (currentTx.paymentMethod || '').trim().toLowerCase() === 'transfer' ||
     Boolean(currentTx.transferPairId);
 
   const currentWallet = wallets.find((w) => w.id === currentTx.walletId);
@@ -185,7 +210,6 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   let toPocketLabel = '';
 
   if (isTransfer) {
-    // Names stored in the merchant field, used only as a fallback.
     const toMatch = currentTx.merchantName.match(/^(.+?)\s+to\s+(.+)$/i);
     let parsedFromName = '';
     let parsedToName = '';
@@ -205,7 +229,6 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
           )
         : undefined;
 
-    // The transaction's own wallet is always one leg of the transfer.
     const isIncoming = currentTx.type === 'income';
     const pairedTx = currentTx.transferPairId
       ? transactions.find((t) => t.id === currentTx.transferPairId)
@@ -217,16 +240,17 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     fromWallet = isIncoming ? pairedWallet : currentWallet;
     toWallet = isIncoming ? currentWallet : pairedWallet;
 
-    // Fallback to matching the parsed name when no paired transaction exists
-    if (!fromWallet) fromWallet = byName(parsedFromName, currentWallet?.id);
-    if (!toWallet) toWallet = byName(parsedToName, currentWallet?.id);
-
     const fromDeletedName = isIncoming
       ? pairedTx?.deletedWalletName || currentTx.pairedDeletedWalletName
       : currentTx.deletedWalletName;
     const toDeletedName = isIncoming
       ? currentTx.deletedWalletName
       : pairedTx?.deletedWalletName || currentTx.pairedDeletedWalletName;
+
+    // Only resolve missing wallet metadata by name when that side is NOT archived/deleted,
+    // so a newly recreated wallet with the same name never leaks its type/account number onto an archived leg.
+    if (!fromWallet && !fromDeletedName) fromWallet = byName(parsedFromName, currentWallet?.id);
+    if (!toWallet && !toDeletedName) toWallet = byName(parsedToName, currentWallet?.id);
 
     fromAccountName = fromDeletedName
       ? `${fromDeletedName} (Deleted Acc)`
@@ -264,18 +288,25 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       ? transactions.find((t) => t.id === currentTx.transferPairId)
       : undefined;
 
+  const parentLentTx = currentTx.lentParentTxId
+    ? transactions.find((t) => t.id === currentTx.lentParentTxId)
+    : undefined;
+
+  const hasArchivedRepaymentWallet = repayments.some((rp) => Boolean(rp.deletedWalletName));
+  const hasArchivedRepaymentPocket = repayments.some((rp) => Boolean(rp.deletedPocketName));
+
   const isArchived = Boolean(
     currentTx.deletedWalletName ||
       currentTx.deletedPocketName ||
       currentTx.pairedDeletedWalletName ||
       currentTx.pairedDeletedPocketName ||
       pairedTransferTx?.deletedWalletName ||
-      pairedTransferTx?.deletedPocketName
+      pairedTransferTx?.deletedPocketName ||
+      parentLentTx?.deletedWalletName ||
+      parentLentTx?.deletedPocketName ||
+      hasArchivedRepaymentWallet ||
+      hasArchivedRepaymentPocket
   );
-
-  const parentLentTx = currentTx.lentParentTxId
-    ? transactions.find((t) => t.id === currentTx.lentParentTxId)
-    : undefined;
 
   const isCrossCurrency = !!(
     (fromWallet && toWallet && fromWallet.currency !== toWallet.currency) ||
@@ -284,19 +315,21 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
 
   // Extract clean user notes (strip any legacy auto-generated conversion/rate strings)
   const rawNotes = currentTx.notes || '';
-  const cleanDisplayNotes = isTransfer
-    ? rawNotes
-        .split(/\s*•\s*/)
-        .map((part) => part.trim())
-        .filter(
-          (part) =>
-            part.length > 0 &&
-            !/^Converted\s+(to|from)\s+(USD|IDR)$/i.test(part) &&
-            !/^Rate:\s*1\s*USD\s*=/i.test(part) &&
-            !/^Transfer\s+(to|from)\s+/i.test(part)
-        )
-        .join(' • ')
-    : rawNotes;
+  const cleanDisplayNotes = (
+    isTransfer
+      ? rawNotes
+          .split(/\s*•\s*/)
+          .map((part) => part.trim())
+          .filter(
+            (part) =>
+              part.length > 0 &&
+              !/^Converted\s+(to|from)\s+(USD|IDR)$/i.test(part) &&
+              !/^Rate:\s*1\s*USD\s*=/i.test(part) &&
+              !/^Transfer\s+(to|from)\s+/i.test(part)
+          )
+          .join(' • ')
+      : rawNotes
+  ).trim();
 
   // Resolve cross-currency conversion rate & amounts
   const resolvedExchangeRate = (() => {
@@ -319,8 +352,10 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     return 0;
   })();
 
-  const fromCurrency = fromWallet?.currency || (isExpense ? currentTx.currency : pairedTransferTx?.currency || 'IDR');
-  const toCurrency = toWallet?.currency || (!isExpense ? currentTx.currency : pairedTransferTx?.currency || 'USD');
+  const fromCurrency =
+    fromWallet?.currency || (isExpense ? currentTx.currency : pairedTransferTx?.currency || 'IDR');
+  const toCurrency =
+    toWallet?.currency || (!isExpense ? currentTx.currency : pairedTransferTx?.currency || 'USD');
   const fromTransferAmount = isExpense
     ? Math.abs(currentTx.amount)
     : pairedTransferTx
@@ -340,347 +375,635 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
           : Math.round((Math.abs(currentTx.amount) / resolvedExchangeRate) * 100) / 100
         : null;
 
-  const conversionBadgeLabel = isExpense
-    ? `Converted to ${toCurrency}`
-    : `Converted from ${fromCurrency}`;
+  // Lent / Borrowed progress calculations
+  const lentRepaidAmt = roundCurrencyAmount(currentTx.lentRepaidAmount || 0, currentTx.currency);
+  const lentRemainingAmt = Math.max(
+    0,
+    roundCurrencyAmount(Math.abs(currentTx.amount) - lentRepaidAmt, currentTx.currency)
+  );
+  const lentProgressPct =
+    Math.abs(currentTx.amount) > 0
+      ? Math.min(100, Math.round((lentRepaidAmt / Math.abs(currentTx.amount)) * 100))
+      : 0;
+  const isLentSettled = currentTx.lentStatus === 'settled' || lentRemainingAmt <= 0;
+
+  // Ambient pastel theme + distinct semantic hero circle colors aligned with REKA's palette
+  const heroTheme = (() => {
+    if (isTransfer) {
+      return {
+        id: 'transfer',
+        circleBg: '#3B82F6',
+        miniIconColor: '#2563EB',
+        amountColor: Palette.ink,
+        washTop: '#E9F2FF',
+        washMid: '#F4F8FF',
+        pillBg: '#DCEAFF',
+        pillText: '#1E4C9A',
+        pillIcon: '#2563EB',
+      };
+    }
+    if (currentTx.isLent) {
+      return {
+        id: 'lent',
+        circleBg: '#D9822B',
+        miniIconColor: '#B45309',
+        amountColor: isExpense ? Palette.error : '#1E8754',
+        washTop: '#FEF3D6',
+        washMid: '#FFF9EB',
+        pillBg: '#FAE8BD',
+        pillText: '#8A4F10',
+        pillIcon: '#C97A1E',
+      };
+    }
+    if (!isExpense) {
+      return {
+        id: 'income',
+        circleBg: '#2FA36B',
+        miniIconColor: '#1E8754',
+        amountColor: '#1E8754',
+        washTop: '#E3F8EE',
+        washMid: '#F1FBF6',
+        pillBg: '#D9F2E6',
+        pillText: '#1D6B50',
+        pillIcon: '#268C69',
+      };
+    }
+    return {
+      id: 'expense',
+      circleBg: Palette.error,
+      miniIconColor: Palette.error,
+      amountColor: Palette.error,
+      washTop: '#FDECEB',
+      washMid: '#FEF6F5',
+      pillBg: Palette.tintExpense,
+      pillText: Palette.primaryActive,
+      pillIcon: Palette.primary,
+    };
+  })();
+
+  const heroPillLabel = isTransfer
+    ? isCrossCurrency
+      ? `Cross-Currency · ${fromCurrency} → ${toCurrency}`
+      : 'Account Transfer'
+    : currentTx.isLent
+      ? currentTx.type === 'income'
+        ? 'Borrowed Money'
+        : 'Lent Money'
+      : currentTx.category;
+
+  const statusInfo = (() => {
+    if (isArchived) return { label: 'Archived', color: Palette.muted };
+    if (currentTx.isLent) {
+      if (isLentSettled) return { label: 'Settled', color: '#1F7A54' };
+      if (currentTx.lentStatus === 'partial') return { label: 'Partially Paid', color: '#B45309' };
+      return { label: 'Unsettled', color: '#B45309' };
+    }
+    return { label: 'Completed', color: '#1F7A54' };
+  })();
+
+  const typeDisplayLabel = isTransfer
+    ? isCrossCurrency
+      ? `Cross-Currency (${fromCurrency} → ${toCurrency})`
+      : isExpense
+        ? 'Transfer Out'
+        : 'Transfer In'
+    : currentTx.isLent
+      ? currentTx.type === 'income'
+        ? 'Borrowed Money'
+        : 'Lent Money'
+      : currentTx.lentParentTxId
+        ? currentTx.type === 'expense'
+          ? 'Debt Repayment'
+          : 'Loan Repayment'
+        : isExpense
+          ? 'Expense'
+          : 'Income';
+
+  // Card 1: Core transaction summary rows (matches reference top card)
+  const summaryRows: DetailRowItem[] = [
+    {
+      key: 'date',
+      label: 'Date & Time',
+      content: (
+        <Text style={styles.detailValue}>
+          {formatDateTime(currentTx.timestamp)}
+        </Text>
+      ),
+    },
+    {
+      key: 'type',
+      label: 'Type',
+      content: (
+        <Text style={styles.detailValue}>
+          {typeDisplayLabel}
+        </Text>
+      ),
+    },
+    {
+      key: 'status',
+      label: 'Status',
+      content: (
+        <Text style={[styles.detailValue, { color: statusInfo.color }]}>
+          {statusInfo.label}
+        </Text>
+      ),
+    },
+  ];
+
+  // Card 2: Account & Merchant / Payment details (matches reference second card for non-transfer)
+  const channelRows: DetailRowItem[] = [];
+  if (!isTransfer) {
+    channelRows.push({
+      key: 'merchant',
+      label: isExpense ? 'Merchant' : 'Source',
+      content: (
+        <Text style={styles.detailValue}>
+          {currentTx.merchantName}
+        </Text>
+      ),
+    });
+
+    channelRows.push({
+      key: 'account',
+      label: 'Account',
+      content: (
+        <View style={styles.detailValueInline}>
+          <View style={styles.inlineIconOffset}>
+            <AccountIcon type={currentWallet?.type} size={14} color={Palette.muted} />
+          </View>
+          <Text style={styles.detailValue}>
+            {currentWalletName}
+            {currentWallet ? ` (${currentWallet.currency})` : ''}
+          </Text>
+        </View>
+      ),
+    });
+
+    if (resolvedPocketName) {
+      channelRows.push({
+        key: 'pocket',
+        label: 'Pocket',
+        content: (
+          <Text style={styles.detailValue}>
+            {resolvedPocketName}
+          </Text>
+        ),
+      });
+    }
+
+    channelRows.push({
+      key: 'paymentMethod',
+      label: 'Payment Channel',
+      content: (
+        <View style={styles.detailValueInline}>
+          <View style={styles.inlineIconOffset}>
+            <PaymentMethodIcon method={currentTx.paymentMethod} size={14} color={Palette.ink} />
+          </View>
+          <Text style={styles.detailValue}>
+            {currentTx.paymentMethod}
+          </Text>
+        </View>
+      ),
+    });
+
+    if (currentTx.lentParentTxId) {
+      channelRows.push({
+        key: 'repaymentFor',
+        label: 'Repayment For',
+        content: (
+          <View style={styles.detailValueStack}>
+            <Text style={styles.detailValue}>
+              {parentLentTx
+                ? parentLentTx.merchantName
+                : currentTx.type === 'expense'
+                  ? 'Borrowed Debt Repayment'
+                  : 'Original Loan Repayment'}
+            </Text>
+            {parentLentTx?.lentTo ? (
+              <Text style={styles.detailSubValue}>
+                {parentLentTx.type === 'income' ? 'Lender' : 'Borrower'}: {parentLentTx.lentTo}
+              </Text>
+            ) : null}
+          </View>
+        ),
+      });
+    }
+  }
+
+  // Receipt breakdown summary calculations
+  const taxAmt = roundCurrencyAmount(currentTx.taxAmount || 0, currentTx.currency);
+  const discountAmt = roundCurrencyAmount(currentTx.discountAmount || 0, currentTx.currency);
+  const hasReceiptAdjustments = taxAmt > 0 || discountAmt > 0;
+  const itemsSubtotal = roundCurrencyAmount(
+    txItems.reduce((sum, it) => sum + (Number(it.totalPrice) || 0), 0),
+    currentTx.currency
+  );
+
+  const canDuplicate = !isTransfer && !currentTx.isLent && !currentTx.lentParentTxId;
+  const archivedReasonText =
+    currentTx.deletedWalletName ||
+    currentTx.pairedDeletedWalletName ||
+    pairedTransferTx?.deletedWalletName ||
+    parentLentTx?.deletedWalletName ||
+    hasArchivedRepaymentWallet
+      ? 'Archived • Linked to a deleted account (read-only)'
+      : 'Archived • Linked to a deleted pocket (read-only)';
+
+  const topWashHeight = 310 + insets.top;
+  const gradientId = `txDetailHeroWash_${heroTheme.id}`;
+  const transferHeroLabel = (() => {
+    if (!fromAccountName || !toAccountName) return 'Account';
+    if (fromAccountName === toAccountName && (fromPocketLabel || toPocketLabel)) {
+      return `${fromAccountName}: ${fromPocketLabel || 'Main'} → ${toPocketLabel || 'Main'}`;
+    }
+    return `${fromAccountName} → ${toAccountName}`;
+  })();
 
   return (
     <BottomSheetModal
       visible={!!tx}
       onClose={onClose}
-      maxHeight="88%"
-      sheetStyle={styles.sheetCanvas}
+      fullPage={true}
+      presentation="push"
+      sheetStyle={styles.fullPageCanvas}
     >
-      <ModalHeader
-        title={
-          isTransfer
-            ? (fromAccountName && toAccountName
-                ? `${fromAccountName} to ${toAccountName}`
-                : 'Fund Transfer')
-            : currentTx.merchantName
-        }
-        subtitle={isTransfer ? undefined : currentTx.category}
-        onClose={onClose}
-      />
+      {/* Ambient Pastel Gradient Wash fading cleanly into white */}
+      <View
+        pointerEvents="none"
+        style={[styles.topGradientContainer, { height: topWashHeight }]}
+      >
+        <Svg width="100%" height="100%" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor={heroTheme.washTop} stopOpacity="1" />
+              <Stop offset="0.6" stopColor={heroTheme.washMid} stopOpacity="0.72" />
+              <Stop offset="1" stopColor={Palette.white} stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${gradientId})`} />
+        </Svg>
+      </View>
+
+      {/* Floating Top Bar */}
+      <View style={[styles.topNavBar, { paddingTop: insets.top + 10 }]}>
+        <TouchableOpacity
+          style={styles.navCircleBtn}
+          onPress={() => {
+            AppHaptics.light();
+            onClose();
+          }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <ArrowLeft size={19} color={Palette.ink} strokeWidth={2.1} />
+        </TouchableOpacity>
+
+        {isArchived ? (
+          <View style={styles.archivedHeaderPill}>
+            <Lock size={11} color={Palette.muted} />
+            <Text style={styles.archivedHeaderPillText}>Archived</Text>
+          </View>
+        ) : (
+          <View style={styles.navSpacer} />
+        )}
+      </View>
 
       <ScrollView
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 20) + 12 },
-        ]}
+        style={styles.scrollView}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* 1. Hero Amount Card */}
-        <View style={styles.summaryCard}>
-          <View style={styles.summaryTopRow}>
-            <Text style={styles.summaryLabel}>
-              {isTransfer
-                ? (isExpense ? 'Transferred Out' : 'Transferred In')
-                : 'Total Amount'}
-            </Text>
+        {/* 1. Centered Circular Hero (Reference Style) */}
+        <View style={styles.heroSection}>
+          <View style={styles.heroCircleWrap}>
+            <View
+              style={[
+                styles.heroMainCircle,
+                {
+                  backgroundColor: heroTheme.circleBg,
+                  shadowColor: heroTheme.circleBg,
+                },
+              ]}
+            >
+              {isTransfer ? (
+                <ArrowLeftRight size={28} color={Palette.white} strokeWidth={2.1} />
+              ) : isExpense ? (
+                <ArrowUp size={30} color={Palette.white} strokeWidth={2.2} />
+              ) : (
+                <ArrowDown size={30} color={Palette.white} strokeWidth={2.2} />
+              )}
+            </View>
+            <View style={styles.heroMiniBadge}>
+              {currentTx.isLent ? (
+                <HandCoins size={13} color={heroTheme.miniIconColor} strokeWidth={2.2} />
+              ) : (
+                <AccountIcon
+                  type={currentWallet?.type}
+                  size={13}
+                  color={heroTheme.miniIconColor}
+                />
+              )}
+            </View>
           </View>
+
+          <Text style={styles.heroViaText}>
+            {isTransfer ? (
+              <>
+                Transfer{' '}
+                <Text style={styles.heroViaBold}>{transferHeroLabel}</Text>
+              </>
+            ) : (
+              <>
+                {isExpense ? 'Paid via ' : 'Received in '}
+                <Text style={styles.heroViaBold}>{currentWalletName}</Text>
+              </>
+            )}
+          </Text>
 
           <Text
             style={[
-              styles.summaryAmount,
-              {
-                color: isTransfer
-                  ? Palette.ink
-                  : isExpense
-                    ? Palette.error
-                    : Palette.success,
-              },
+              styles.heroAmount,
+              { color: heroTheme.amountColor },
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.62}
           >
             {privacyMode
               ? '••••••'
-              : `${isExpense ? '- ' : '+ '}${formatCurrency(Math.abs(currentTx.amount), currentTx.currency, false)}`}
+              : isTransfer
+                ? formatCurrency(Math.abs(currentTx.amount), currentTx.currency, false)
+                : `${isExpense ? '-' : '+'}${formatCurrency(Math.abs(currentTx.amount), currentTx.currency, false)}`}
           </Text>
+
+          <View
+            style={[
+              styles.categoryHeroPill,
+              { backgroundColor: heroTheme.pillBg },
+            ]}
+          >
+            {isTransfer ? (
+              <ArrowLeftRight size={14} color={heroTheme.pillIcon} />
+            ) : currentTx.isLent ? (
+              <HandCoins size={14} color={heroTheme.pillIcon} />
+            ) : (
+              <CategoryIcon
+                name={currentCategoryIcon}
+                size={14}
+                color={heroTheme.pillIcon}
+              />
+            )}
+            <Text
+              style={[styles.categoryHeroPillText, { color: heroTheme.pillText }]}
+            >
+              {heroPillLabel}
+            </Text>
+          </View>
         </View>
 
-        {/* 2. Transfer Route (Clean Vertical Timeline Step - Full Width) */}
-        {isTransfer && (
-          <View style={styles.routeCard}>
-            {/* Step 1: Source (From) */}
+        {/* 2. Card 1: Core Summary Details (Date, Type, Status) */}
+        <View style={styles.softCard}>
+          {summaryRows.map((row) => (
+            <View key={row.key} style={styles.kvRow}>
+              <Text style={styles.kvLabel}>{row.label}</Text>
+              <View style={styles.kvValueWrap}>{row.content}</View>
+            </View>
+          ))}
+        </View>
+
+        {/* 3. Card 2: Account & Payment Channel (Normal) OR Unified Transfer Route + FX (Transfer) */}
+        {isTransfer ? (
+          <View style={styles.softCardPadded}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardHeaderLabel}>Transfer Route</Text>
+              {isCrossCurrency ? (
+                <View style={styles.fxMiniPill}>
+                  <Text style={styles.fxMiniPillText}>
+                    {fromCurrency} → {toCurrency}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {/* Step 1: Source */}
             <View style={styles.routeStep}>
-              <View style={[styles.routeIconBox, { backgroundColor: '#FDF0ED' }]}>
-                <AccountIcon type={fromWallet?.type} size={18} color={Palette.primary} />
+              <View style={[styles.routeIconBox, { backgroundColor: Palette.tintExpense }]}>
+                <AccountIcon type={fromWallet?.type} size={17} color={Palette.primary} />
               </View>
               <View style={styles.routeInfo}>
-                <Text style={styles.routeRole}>From Account</Text>
-                <Text style={styles.routeName} numberOfLines={1}>
+                <Text style={styles.routeRole}>From</Text>
+                <Text style={styles.routeName}>
                   {fromAccountName || 'Source Account'}
                 </Text>
                 <Text style={styles.routeMeta}>
-                  {fromWallet ? `${fromWallet.type} • ${fromWallet.currency}` : 'Account'}
-                  {fromWallet?.accountNumber ? ` • ${fromWallet.accountNumber}` : ''}
+                  {fromWallet ? `${fromWallet.type} · ${fromWallet.currency}` : 'Account'}
+                  {fromWallet?.accountNumber ? ` · ${fromWallet.accountNumber}` : ''}
                 </Text>
                 {fromPocketLabel ? (
-                  <Text style={styles.routePocketText} numberOfLines={1}>
+                  <Text style={styles.routePocketText}>
                     Pocket: {fromPocketLabel}
                   </Text>
                 ) : null}
               </View>
             </View>
 
-            {/* Vertical Connector Track with Downward Arrow */}
+            {/* Compact Connector */}
             <View style={styles.connectorRow}>
               <View style={styles.connectorTrack}>
                 <View style={styles.connectorLine} />
                 <View style={styles.connectorArrowPill}>
-                  <ArrowDown size={11} color={Palette.muted} />
+                  <ArrowDown size={10} color={Palette.muted} />
                 </View>
                 <View style={styles.connectorLine} />
               </View>
-              {isCrossCurrency && (
-                <View style={styles.fxBadge}>
-                  <Text style={styles.fxBadgeText}>Cross - Currency Transfer</Text>
-                </View>
-              )}
             </View>
 
-            {/* Step 2: Destination (To) */}
+            {/* Step 2: Destination */}
             <View style={styles.routeStep}>
-              <View style={[styles.routeIconBox, { backgroundColor: '#EBF7F4' }]}>
-                <AccountIcon type={toWallet?.type} size={18} color={Palette.accentTeal} />
+              <View style={[styles.routeIconBox, { backgroundColor: Palette.tintIncome }]}>
+                <AccountIcon type={toWallet?.type} size={17} color={Palette.accentTeal} />
               </View>
               <View style={styles.routeInfo}>
-                <Text style={styles.routeRole}>To Account</Text>
-                <Text style={styles.routeName} numberOfLines={1}>
+                <Text style={styles.routeRole}>To</Text>
+                <Text style={styles.routeName}>
                   {toAccountName || 'Destination Account'}
                 </Text>
                 <Text style={styles.routeMeta}>
-                  {toWallet ? `${toWallet.type} • ${toWallet.currency}` : 'Account'}
-                  {toWallet?.accountNumber ? ` • ${toWallet.accountNumber}` : ''}
+                  {toWallet ? `${toWallet.type} · ${toWallet.currency}` : 'Account'}
+                  {toWallet?.accountNumber ? ` · ${toWallet.accountNumber}` : ''}
                 </Text>
                 {toPocketLabel ? (
-                  <Text style={styles.routePocketText} numberOfLines={1}>
+                  <Text style={styles.routePocketText}>
                     Pocket: {toPocketLabel}
                   </Text>
                 ) : null}
               </View>
             </View>
-          </View>
-        )}
 
-        {/* 2.5 Dedicated Cross-Currency Conversion Section */}
-        {isTransfer && isCrossCurrency && (
-          <View style={styles.conversionCard}>
-            <View style={styles.conversionHeaderRow}>
-              <Text style={styles.conversionTitle}>Currency Conversion</Text>
-              <View style={styles.conversionDirectionPill}>
-                <Text style={styles.conversionDirectionText}>{conversionBadgeLabel}</Text>
-              </View>
-            </View>
-
-            {fromTransferAmount !== null && toTransferAmount !== null && (
-              <View style={styles.conversionAmountsBox}>
-                <View style={styles.conversionAmountCol}>
-                  <Text style={styles.conversionAmountLabel}>Sent ({fromCurrency})</Text>
-                  <Text style={styles.conversionAmountFrom} numberOfLines={1} adjustsFontSizeToFit>
-                    {formatCurrency(fromTransferAmount, fromCurrency, privacyMode)}
-                  </Text>
-                </View>
-
-                <View style={styles.conversionArrowCircle}>
-                  <ArrowRight size={14} color={Palette.muted} />
-                </View>
-
-                <View style={[styles.conversionAmountCol, { alignItems: 'flex-end' }]}>
-                  <Text style={styles.conversionAmountLabel}>Received ({toCurrency})</Text>
-                  <Text style={styles.conversionAmountTo} numberOfLines={1} adjustsFontSizeToFit>
-                    {formatCurrency(toTransferAmount, toCurrency, privacyMode)}
-                  </Text>
-                </View>
-              </View>
-            )}
-
-            {resolvedExchangeRate > 0 && (
-              <View style={styles.conversionRateRow}>
-                <Text style={styles.conversionRateLabel}>Exchange Rate</Text>
-                <Text style={styles.conversionRateValue}>
-                  {privacyMode
-                    ? '••••••'
-                    : `1 USD = Rp ${resolvedExchangeRate.toLocaleString('id-ID')}`}
-                </Text>
-              </View>
-            )}
-          </View>
-        )}
-
-        {/* 3. Transaction Details Card */}
-        <View style={styles.detailsCard}>
-          {isTransfer ? (
-            <>
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Transfer Type</Text>
-                <Text style={styles.metaValue}>
-                  {isCrossCurrency
-                    ? `Cross - Currency (${fromCurrency} → ${toCurrency})`
-                    : 'Account Transfer'}
-                </Text>
-              </View>
-
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Date & Time</Text>
-                <Text style={styles.metaValue}>{formatDateTime(currentTx.timestamp)}</Text>
-              </View>
-
-              {cleanDisplayNotes ? (
-                <View style={[styles.metaRow, { alignItems: 'flex-start' }]}>
-                  <Text style={[styles.metaLabel, { marginTop: 1 }]}>Notes</Text>
-                  <Text style={styles.metaValue}>
-                    {cleanDisplayNotes}
-                  </Text>
-                </View>
-              ) : null}
-            </>
-          ) : (
-            <>
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Date & Time</Text>
-                <Text style={styles.metaValue}>{formatDateTime(currentTx.timestamp)}</Text>
-              </View>
-
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Account</Text>
-                <Text style={styles.metaValue}>
-                  {currentWalletName}{currentWallet ? ` (${currentWallet.currency})` : ''}
-                </Text>
-              </View>
-
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Category</Text>
-                <View style={styles.categoryInline}>
-                  <CategoryIcon name={currentCategoryIcon} size={15} color={Palette.ink} />
-                  <Text style={styles.metaValue}>{currentTx.category}</Text>
-                </View>
-              </View>
-
-              <View style={styles.metaRow}>
-                <Text style={styles.metaLabel}>Payment Method</Text>
-                <View style={styles.categoryInline}>
-                  <PaymentMethodIcon
-                    method={currentTx.paymentMethod}
-                    size={15}
-                    color={Palette.ink}
-                  />
-                  <Text style={styles.metaValue}>{currentTx.paymentMethod}</Text>
-                </View>
-              </View>
-
-              {resolvedPocketName ? (
-                <View style={styles.metaRow}>
-                  <Text style={styles.metaLabel}>Pocket</Text>
-                  <Text style={styles.metaValue}>{resolvedPocketName}</Text>
-                </View>
-              ) : null}
-
-              {currentTx.notes ? (
-                <View style={[styles.metaRow, { alignItems: 'flex-start' }]}>
-                  <Text style={[styles.metaLabel, { marginTop: 1 }]}>Notes</Text>
-                  <Text style={styles.metaValue}>
-                    {currentTx.notes}
-                  </Text>
-                </View>
-              ) : null}
-
-              {currentTx.lentParentTxId ? (
-                <View style={[styles.metaRow, { alignItems: 'flex-start' }]}>
-                  <Text style={[styles.metaLabel, { marginTop: 1 }]}>Repayment For</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.metaValue}>
-                      {parentLentTx
-                        ? parentLentTx.merchantName
-                        : currentTx.type === 'expense'
-                          ? 'Borrowed Debt Repayment'
-                          : 'Original Loan Repayment'}
-                    </Text>
-                    {parentLentTx?.lentTo ? (
-                      <Text style={[styles.routeMeta, { marginTop: 2 }]}>
-                        {parentLentTx.type === 'income' ? 'Lender' : 'Borrower'}: {parentLentTx.lentTo}
+            {/* Inline FX Conversion Summary inside the same Transfer Card */}
+            {isCrossCurrency && (
+              <View style={styles.embeddedFxSection}>
+                {fromTransferAmount !== null && toTransferAmount !== null ? (
+                  <View style={styles.conversionAmountsBox}>
+                    <View style={styles.conversionAmountCol}>
+                      <Text style={styles.conversionAmountLabel}>Sent ({fromCurrency})</Text>
+                      <Text
+                        style={styles.conversionAmountFrom}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {formatCurrency(fromTransferAmount, fromCurrency, privacyMode)}
                       </Text>
-                    ) : null}
-                  </View>
-                </View>
-              ) : null}
-            </>
-          )}
-        </View>
+                    </View>
 
-        {/* 3.5 Dedicated Lent / Borrowed Status & Repayments Card */}
+                    <View style={styles.conversionArrowCircle}>
+                      <ArrowRight size={13} color={Palette.muted} />
+                    </View>
+
+                    <View style={[styles.conversionAmountCol, { alignItems: 'flex-end' }]}>
+                      <Text style={styles.conversionAmountLabel}>Received ({toCurrency})</Text>
+                      <Text
+                        style={styles.conversionAmountTo}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        {formatCurrency(toTransferAmount, toCurrency, privacyMode)}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+
+                {resolvedExchangeRate > 0 ? (
+                  <View style={styles.conversionRateRow}>
+                    <Text style={styles.conversionRateLabel}>Exchange Rate</Text>
+                    <Text style={styles.conversionRateValue}>
+                      {privacyMode
+                        ? '••••••'
+                        : `1 USD = Rp ${resolvedExchangeRate.toLocaleString('id-ID')}`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
+          </View>
+        ) : (
+          <View style={styles.softCard}>
+            {channelRows.map((row) => (
+              <View key={row.key} style={styles.kvRow}>
+                <Text style={styles.kvLabel}>{row.label}</Text>
+                <View style={styles.kvValueWrap}>{row.content}</View>
+              </View>
+            ))}
+          </View>
+        )}
+
+        {/* 4. Dedicated Standalone Notes Card */}
+        {cleanDisplayNotes ? (
+          <View style={styles.softCardPadded}>
+            <View style={styles.notesCardHeader}>
+              <FileText size={13} color={Palette.muted} style={{ marginRight: 6 }} />
+              <Text style={styles.cardHeaderLabel}>Notes</Text>
+            </View>
+            <Text style={styles.notesCardText}>{cleanDisplayNotes}</Text>
+          </View>
+        ) : null}
+
+        {/* 5. Unified Lent / Borrowed + Progress Bar + Repayment History Card */}
         {currentTx.isLent ? (
-          <View style={styles.lentCard}>
-            <View style={styles.lentCardHeader}>
-              <View style={styles.lentCardTitleRow}>
-                <HandCoins size={16} color={Palette.accentAmber} style={{ marginRight: 6 }} />
-                <Text style={styles.lentCardTitle}>
+          <View style={styles.softCardPadded}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.lentTitleRow}>
+                <HandCoins size={15} color={Palette.accentAmber} style={{ marginRight: 6 }} />
+                <Text style={styles.cardHeaderTitle}>
                   {currentTx.type === 'income' ? 'Borrowed Money' : 'Lent Money'}
                 </Text>
               </View>
               <View
                 style={[
                   styles.lentStatusBadge,
-                  currentTx.lentStatus === 'settled' && styles.lentStatusBadgeSettled,
+                  isLentSettled && styles.lentStatusBadgeSettled,
                 ]}
               >
                 <Text
                   style={[
                     styles.lentStatusText,
-                    currentTx.lentStatus === 'settled' && styles.lentStatusTextSettled,
+                    isLentSettled && styles.lentStatusTextSettled,
                   ]}
                 >
-                  {currentTx.lentStatus === 'settled'
+                  {isLentSettled
                     ? 'Settled'
                     : currentTx.lentStatus === 'partial'
-                    ? 'Partially Paid'
-                    : 'Unsettled'}
+                      ? 'Partially Paid'
+                      : 'Unsettled'}
                 </Text>
               </View>
             </View>
 
-            <View style={styles.lentMetricsRow}>
-              <View style={[styles.lentMetricCol, { paddingRight: 8 }]}>
-                <Text style={styles.lentMetricLabel}>
-                  {currentTx.type === 'income' ? 'Lender' : 'Borrower'}
-                </Text>
-                <Text style={styles.lentMetricValue}>
-                  {currentTx.lentTo?.trim() || currentTx.merchantName}
-                </Text>
+            <View style={styles.lentPartyRow}>
+              <Text style={styles.kvLabel}>
+                {currentTx.type === 'income' ? 'Lender' : 'Borrower'}
+              </Text>
+              <Text style={styles.lentPartyName}>
+                {currentTx.lentTo?.trim() || currentTx.merchantName}
+              </Text>
+            </View>
+
+            <View style={styles.lentProgressBlock}>
+              <View style={styles.lentProgressTrack}>
+                <View
+                  style={[
+                    styles.lentProgressFill,
+                    {
+                      width: `${lentProgressPct}%`,
+                      backgroundColor: isLentSettled ? Palette.success : Palette.accentAmber,
+                    },
+                  ]}
+                />
               </View>
-              <View style={[styles.lentMetricCol, { paddingHorizontal: 4 }]}>
+              <Text style={styles.lentProgressPct}>{lentProgressPct}% settled</Text>
+            </View>
+
+            <View style={styles.lentMetricsBox}>
+              <View style={styles.lentMetricCol}>
                 <Text style={styles.lentMetricLabel}>Repaid</Text>
                 <Text
-                  style={[styles.lentMetricValue, { color: Palette.success }]}
+                  style={[styles.lentMetricValue, { color: '#1F7A54' }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.55}
+                  minimumFontScale={0.65}
                 >
-                  {formatCurrency(currentTx.lentRepaidAmount || 0, currentTx.currency, privacyMode)}
+                  {formatCurrency(lentRepaidAmt, currentTx.currency, privacyMode)}
                 </Text>
               </View>
-              <View style={[styles.lentMetricCol, { alignItems: 'flex-end', paddingLeft: 4 }]}>
+
+              <View style={styles.lentMetricsDivider} />
+
+              <View style={[styles.lentMetricCol, { alignItems: 'flex-end' }]}>
                 <Text style={styles.lentMetricLabel}>Remaining</Text>
                 <Text
-                  style={[styles.lentMetricValue, { color: Palette.accentAmber }]}
+                  style={[
+                    styles.lentMetricValue,
+                    { color: isLentSettled ? '#1F7A54' : '#B45309' },
+                  ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.55}
+                  minimumFontScale={0.65}
                 >
-                  {formatCurrency(
-                    Math.max(0, currentTx.amount - (currentTx.lentRepaidAmount || 0)),
-                    currentTx.currency,
-                    privacyMode
-                  )}
+                  {formatCurrency(lentRemainingAmt, currentTx.currency, privacyMode)}
                 </Text>
               </View>
             </View>
 
-            {currentTx.lentStatus !== 'settled' && !isArchived && onRecordRepayment ? (
+            {!isLentSettled && !isArchived && onRecordRepayment ? (
               <TouchableOpacity
                 style={styles.recordRepaymentBtn}
-                onPress={() => onRecordRepayment(currentTx)}
-                activeOpacity={0.8}
+                onPress={() => {
+                  AppHaptics.light();
+                  onRecordRepayment(currentTx);
+                }}
+                activeOpacity={0.82}
               >
                 <HandCoins size={15} color={Palette.white} style={{ marginRight: 6 }} />
                 <Text style={styles.recordRepaymentBtnText}>
@@ -688,276 +1011,286 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
                 </Text>
               </TouchableOpacity>
             ) : null}
+
+            {repayments.length > 0 ? (
+              <View style={styles.embeddedRepaymentsSection}>
+                <Text style={styles.embeddedSectionLabel}>
+                  Repayment History ({repayments.length})
+                </Text>
+                {repayments.map((rp, idx) => {
+                  const isDebtPayment = rp.type === 'expense';
+                  const rpArchived = Boolean(
+                    isArchived || rp.deletedWalletName || rp.deletedPocketName
+                  );
+                  const rpFormatted = privacyMode
+                    ? '••••••'
+                    : `${isDebtPayment ? '-' : '+'}${formatCurrency(
+                        rp.amount,
+                        rp.currency,
+                        false
+                      )}`;
+                  const isLastRp = idx === repayments.length - 1;
+                  return (
+                    <TouchableOpacity
+                      key={rp.id}
+                      style={[
+                        styles.repaymentRow,
+                        !isLastRp && styles.repaymentRowBorder,
+                      ]}
+                      onPress={() => {
+                        if (!rpArchived) {
+                          AppHaptics.light();
+                          onEdit(rp);
+                        }
+                      }}
+                      disabled={rpArchived}
+                      activeOpacity={rpArchived ? 1 : 0.7}
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        privacyMode
+                          ? 'Repayment, amount hidden'
+                          : `Repayment of ${formatCurrency(rp.amount, rp.currency, false)}`
+                      }
+                    >
+                      <View style={styles.repaymentIconBox}>
+                        <CheckCircle2 size={14} color={Palette.success} />
+                      </View>
+                      <View style={styles.repaymentInfo}>
+                        <Text style={styles.repaymentDate}>
+                          {formatDateTime(rp.timestamp)}
+                        </Text>
+                        {rp.notes ? (
+                          <Text style={styles.repaymentNotes}>
+                            {rp.notes}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <View style={styles.repaymentAmountWrap}>
+                        <Text
+                          style={[
+                            styles.repaymentAmount,
+                            { color: isDebtPayment ? Palette.error : '#1F7A54' },
+                          ]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.78}
+                        >
+                          {rpFormatted}
+                        </Text>
+                        {!rpArchived ? (
+                          <ChevronRight
+                            size={14}
+                            color={Palette.mutedSoft}
+                            style={{ marginLeft: 4 }}
+                          />
+                        ) : null}
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         ) : null}
 
-        {/* Repayment History Audit Trail */}
-        {currentTx.isLent && repayments.length > 0 && (
-          <View style={styles.repaymentHistoryContainer}>
-            <Text style={styles.sectionTitle}>
-              Repayment History ({repayments.length})
-            </Text>
-            {repayments.map((rp) => {
-              const isDebtPayment = rp.type === 'expense';
-              const rpArchived = Boolean(isArchived || rp.deletedWalletName || rp.deletedPocketName);
-              const rpFormatted = `${isDebtPayment ? '-' : '+'}${formatCurrency(rp.amount, rp.currency, privacyMode)}`;
-              const rpFontSize =
-                rpFormatted.length > 18
-                  ? 13
-                  : rpFormatted.length > 14
-                    ? 13.5
-                    : 14;
+        {/* 6. Unified Receipt Items Breakdown Card (+ Tax / Discount if present) */}
+        {(txItems.length > 0 || hasReceiptAdjustments) && (
+          <View style={styles.softCardPadded}>
+            <View style={styles.cardHeaderRow}>
+              <Text style={styles.cardHeaderLabel}>Receipt Breakdown</Text>
+              {txItems.length > 0 ? (
+                <View style={styles.countPill}>
+                  <Text style={styles.countPillText}>
+                    {txItems.length} {txItems.length === 1 ? 'item' : 'items'}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+
+            {txItems.map((it, idx) => {
+              const isLastItem = idx === txItems.length - 1;
               return (
-                <TouchableOpacity
-                  key={rp.id}
-                  style={styles.repaymentRow}
-                  onPress={() => {
-                    if (!rpArchived) onEdit(rp);
-                  }}
-                  disabled={rpArchived}
-                  activeOpacity={rpArchived ? 1 : 0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Repayment of ${formatCurrency(rp.amount, rp.currency, privacyMode)}`}
+                <View
+                  key={it.id}
+                  style={[styles.receiptItemRow, !isLastItem && styles.receiptItemRowBorder]}
                 >
-                  <View style={styles.repaymentIconBox}>
-                    <CheckCircle2 size={15} color={Palette.success} />
-                  </View>
-                  <View style={[styles.repaymentInfo, { paddingRight: 10 }]}>
-                    <Text style={styles.repaymentDate}>
-                      {formatDateTime(rp.timestamp)}
-                    </Text>
-                    {rp.notes ? (
-                      <Text style={styles.repaymentNotes}>
-                        {rp.notes}
-                      </Text>
-                    ) : null}
-                  </View>
-                  <View style={{ maxWidth: '56%', alignItems: 'flex-end', flexShrink: 0 }}>
-                    <Text
-                      style={[
-                        styles.repaymentAmount,
-                        {
-                          fontSize: rpFontSize,
-                          color: isDebtPayment ? Palette.error : Palette.success,
-                        },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.8}
-                    >
-                      {rpFormatted}
+                  <View style={styles.receiptItemLeft}>
+                    <Text style={styles.receiptItemName}>{it.name}</Text>
+                    <Text style={styles.receiptItemQty}>
+                      {it.quantity} × {formatCurrency(it.unitPrice, currentTx.currency, privacyMode)}
                     </Text>
                   </View>
-                  {!rpArchived ? (
-                    <ChevronRight size={14} color={Palette.mutedSoft} style={{ marginLeft: 6 }} />
-                  ) : null}
-                </TouchableOpacity>
+                  <Text style={styles.receiptItemTotal}>
+                    {formatCurrency(it.totalPrice, currentTx.currency, privacyMode)}
+                  </Text>
+                </View>
               );
             })}
+
+            {hasReceiptAdjustments ? (
+              <View
+                style={[
+                  styles.receiptSummaryBlock,
+                  txItems.length === 0 && { borderTopWidth: 0, marginTop: 0, paddingTop: 0 },
+                ]}
+              >
+                {txItems.length > 0 ? (
+                  <View style={styles.receiptSummaryRow}>
+                    <Text style={styles.receiptSummaryLabel}>Subtotal</Text>
+                    <Text style={styles.receiptSummaryValue}>
+                      {formatCurrency(itemsSubtotal, currentTx.currency, privacyMode)}
+                    </Text>
+                  </View>
+                ) : null}
+                {taxAmt > 0 ? (
+                  <View style={styles.receiptSummaryRow}>
+                    <Text style={styles.receiptSummaryLabel}>Tax</Text>
+                    <Text style={styles.receiptSummaryValue}>
+                      {formatCurrency(taxAmt, currentTx.currency, privacyMode)}
+                    </Text>
+                  </View>
+                ) : null}
+                {discountAmt > 0 ? (
+                  <View style={styles.receiptSummaryRow}>
+                    <Text style={styles.receiptSummaryLabel}>Discount</Text>
+                    <Text style={[styles.receiptSummaryValue, { color: '#1F7A54' }]}>
+                      {privacyMode
+                        ? '••••••'
+                        : `- ${formatCurrency(discountAmt, currentTx.currency, false)}`}
+                    </Text>
+                  </View>
+                ) : null}
+                <View style={[styles.receiptSummaryRow, styles.receiptGrandTotalRow]}>
+                  <Text style={styles.receiptGrandTotalLabel}>Total</Text>
+                  <Text style={styles.receiptGrandTotalValue}>
+                    {formatCurrency(Math.abs(currentTx.amount), currentTx.currency, privacyMode)}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
           </View>
         )}
 
-        {/* 4. Optional Purchased Items List */}
-        {txItems.length > 0 && (
-          <>
-            <Text style={styles.sectionTitle}>
-              Items ({txItems.length})
-            </Text>
-            {txItems.map((it) => (
-              <View key={it.id} style={styles.itemCard}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.itemName}>{it.name}</Text>
-                  <Text style={styles.itemQty}>
-                    Qty: {it.quantity} ×{' '}
-                    {formatCurrency(it.unitPrice, currentTx.currency, privacyMode)}
-                  </Text>
-                </View>
-                <Text style={styles.itemTotal}>
-                  {formatCurrency(it.totalPrice, currentTx.currency, privacyMode)}
-                </Text>
-              </View>
-            ))}
-          </>
-        )}
-
-        {/* 4.5 Saved Receipt Photo Attachment */}
-        {currentTx.imageUri ? (
-          <View
-            style={{
-              backgroundColor: Palette.white,
-              borderRadius: 16,
-              padding: 12,
-              marginBottom: 14,
-              borderWidth: 1,
-              borderColor: Palette.hairline,
-            }}
-          >
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 10,
-              }}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <ImageIcon size={15} color={Palette.primary} />
-                <Text style={[styles.sectionTitle, { marginBottom: 0, marginTop: 0 }]}>
-                  Receipt Photo
-                </Text>
+        {/* 7. Saved Receipt Photo Attachment */}
+        {safeReceiptUri ? (
+          <View style={styles.softCardPadded}>
+            <View style={[styles.cardHeaderRow, { marginBottom: 10 }]}>
+              <View style={styles.lentTitleRow}>
+                <ImageIcon size={14} color={Palette.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.cardHeaderLabel}>Receipt Photo</Text>
               </View>
               {!isArchived && onRemoveReceiptPhoto ? (
                 <TouchableOpacity
-                  onPress={() => onRemoveReceiptPhoto(currentTx.id)}
+                  onPress={() => {
+                    AppHaptics.light();
+                    onRemoveReceiptPhoto(currentTx.id);
+                  }}
                   activeOpacity={0.7}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Text style={{ ...Typography.caption, fontSize: 12, fontWeight: '600', color: Palette.error }}>
-                    Remove
-                  </Text>
+                  <Text style={styles.removePhotoText}>Remove</Text>
                 </TouchableOpacity>
               ) : null}
             </View>
+
             <TouchableOpacity
-              onPress={() => setPhotoViewerVisible(true)}
+              style={styles.photoPreviewWrap}
+              onPress={() => {
+                AppHaptics.light();
+                setPhotoViewerVisible(true);
+              }}
               activeOpacity={0.85}
               accessibilityRole="button"
               accessibilityLabel="View full receipt photo"
             >
               <Image
-                source={{ uri: currentTx.imageUri }}
-                style={{
-                  width: '100%',
-                  height: 170,
-                  borderRadius: 12,
-                  backgroundColor: Palette.surfaceSoft,
-                }}
+                source={{ uri: safeReceiptUri }}
+                style={styles.photoPreviewImg}
                 resizeMode="cover"
               />
-              <Text
-                style={{
-                  ...Typography.caption,
-                  fontSize: 11,
-                  color: Palette.muted,
-                  textAlign: 'center',
-                  marginTop: 6,
-                }}
-              >
-                Tap photo to view full receipt
-              </Text>
+              <View style={styles.photoZoomBadge}>
+                <Maximize2 size={11} color={Palette.white} />
+                <Text style={styles.photoZoomBadgeText}>View</Text>
+              </View>
             </TouchableOpacity>
           </View>
         ) : null}
-
-        {/* 5. Action Buttons or Archived Notice */}
-        <View style={styles.actionButtonsContainer}>
-          {isArchived ? (
-            <View style={styles.archivedNoticeBox}>
-              <Lock size={15} color={Palette.muted} style={{ marginRight: 8 }} />
-              <Text style={styles.archivedNoticeText}>
-                {currentTx.deletedWalletName ||
-                currentTx.pairedDeletedWalletName ||
-                pairedTransferTx?.deletedWalletName
-                  ? 'Archived transaction • Linked to a deleted account and locked as read-only.'
-                  : 'Archived transaction • Linked to a deleted pocket and locked as read-only.'}
-              </Text>
-            </View>
-          ) : (
-            <>
-              {isTransfer ? (
-                <TouchableOpacity
-                  style={styles.editTransferBtn}
-                  onPress={() => onEdit(currentTx)}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Edit transfer"
-                >
-                  <Pencil size={15} color={Palette.white} style={{ marginRight: 6 }} />
-                  <Text style={styles.editText}>Edit Transfer</Text>
-                </TouchableOpacity>
-              ) : currentTx.isLent || currentTx.lentParentTxId ? (
-                <TouchableOpacity
-                  style={styles.editTransferBtn}
-                  onPress={() => onEdit(currentTx)}
-                  activeOpacity={0.8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Edit transaction"
-                >
-                  <Pencil size={15} color={Palette.white} style={{ marginRight: 6 }} />
-                  <Text style={styles.editText}>Edit</Text>
-                </TouchableOpacity>
-              ) : (
-                <View style={styles.topActionsRow}>
-                  <TouchableOpacity
-                    style={styles.editBtn}
-                    onPress={() => onEdit(currentTx)}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Edit transaction"
-                  >
-                    <Pencil size={15} color={Palette.white} style={{ marginRight: 6 }} />
-                    <Text style={styles.editText}>Edit</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.duplicateBtn}
-                    onPress={() => onDuplicate(currentTx)}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                    accessibilityLabel="Duplicate transaction"
-                  >
-                    <Copy size={15} color={Palette.primary} style={{ marginRight: 6 }} />
-                    <Text style={styles.duplicateText}>Duplicate</Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-
-              <TouchableOpacity
-                style={styles.deleteBtn}
-                onPress={() => onDelete(currentTx)}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel={isTransfer ? 'Delete transfer' : 'Delete transaction'}
-              >
-                <Trash2 size={16} color={Palette.error} style={{ marginRight: 6 }} />
-                <Text style={styles.deleteText}>
-                  {isTransfer ? 'Delete Transfer' : 'Delete Transaction'}
-                </Text>
-              </TouchableOpacity>
-            </>
-          )}
-        </View>
       </ScrollView>
 
-      {currentTx.imageUri ? (
+      {/* 8. Sticky Bottom Action Bar (Edit + Duplicate + Delete Icon) */}
+      <View
+        style={[
+          styles.stickyFooter,
+          { paddingBottom: Math.max(insets.bottom, 18) },
+        ]}
+      >
+        {isArchived ? (
+          <View style={styles.archivedNoticeBox}>
+            <Lock size={14} color={Palette.muted} style={{ marginRight: 8 }} />
+            <Text style={styles.archivedNoticeText}>{archivedReasonText}</Text>
+          </View>
+        ) : (
+          <View style={styles.footerActionsRow}>
+            <TouchableOpacity
+              style={[styles.editBtn, canDuplicate ? { flex: 1.2 } : { flex: 1 }]}
+              onPress={() => {
+                AppHaptics.light();
+                onEdit(currentTx);
+              }}
+              activeOpacity={0.84}
+              accessibilityRole="button"
+              accessibilityLabel={isTransfer ? 'Edit transfer' : 'Edit transaction'}
+            >
+              <Pencil size={15} color={Palette.white} style={{ marginRight: 7 }} />
+              <Text style={styles.editText}>
+                {isTransfer ? 'Edit Transfer' : 'Edit'}
+              </Text>
+            </TouchableOpacity>
+
+            {canDuplicate ? (
+              <TouchableOpacity
+                style={styles.duplicateBtn}
+                onPress={() => {
+                  AppHaptics.light();
+                  onDuplicate(currentTx);
+                }}
+                activeOpacity={0.82}
+                accessibilityRole="button"
+                accessibilityLabel="Duplicate transaction"
+              >
+                <Copy size={15} color={Palette.primary} style={{ marginRight: 6 }} />
+                <Text style={styles.duplicateText}>Duplicate</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <TouchableOpacity
+              style={styles.deleteIconBtn}
+              onPress={() => {
+                AppHaptics.light();
+                onDelete(currentTx);
+              }}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={isTransfer ? 'Delete transfer' : 'Delete transaction'}
+            >
+              <Trash2 size={18} color={Palette.error} />
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      {/* Fullscreen Receipt Photo Lightbox */}
+      {safeReceiptUri ? (
         <OverlayPortal id={photoViewerOverlayId} active={photoViewerVisible}>
           <View
             accessibilityViewIsModal={photoViewerVisible}
-            style={{
-              position: 'absolute',
-              top: 0,
-              right: 0,
-              bottom: 0,
-              left: 0,
-              backgroundColor: 'rgba(0,0,0,0.94)',
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: 18,
-            }}
+            style={styles.photoLightboxBackdrop}
           >
             <TouchableOpacity
-              style={{
-                position: 'absolute',
-                top: Math.max(insets.top, 20) + 10,
-                right: 18,
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                backgroundColor: 'rgba(255,255,255,0.18)',
-                alignItems: 'center',
-                justifyContent: 'center',
-                zIndex: 10,
-              }}
+              style={[
+                styles.photoLightboxCloseBtn,
+                { top: Math.max(insets.top, 20) + 10 },
+              ]}
               onPress={() => setPhotoViewerVisible(false)}
               activeOpacity={0.8}
               accessibilityRole="button"
@@ -966,8 +1299,8 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
               <X size={20} color={Palette.white} />
             </TouchableOpacity>
             <Image
-              source={{ uri: currentTx.imageUri }}
-              style={{ width: '100%', height: '82%' }}
+              source={{ uri: safeReceiptUri }}
+              style={styles.photoLightboxImg}
               resizeMode="contain"
             />
           </View>
@@ -977,55 +1310,255 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   );
 };
 
+const SOFT_SURFACE = '#F6F5F2';
+
 const styles = StyleSheet.create({
-  sheetCanvas: {
-    backgroundColor: Palette.canvas,
-  },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
-  },
-  summaryCard: {
+  fullPageCanvas: {
     backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    paddingTop: 0,
   },
-  summaryTopRow: {
+  topGradientContainer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  topNavBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
+    paddingHorizontal: 20,
+    paddingBottom: 6,
   },
-  summaryLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  summaryAmount: {
-    ...Typography.mono,
-    fontSize: 24,
-    fontWeight: '700',
-  },
-  routeCard: {
+  navCircleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(20, 20, 19, 0.06)',
+    shadowColor: '#141413',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  navSpacer: {
+    width: 40,
+    height: 40,
+  },
+  archivedHeaderPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
     borderWidth: 1,
     borderColor: Palette.hairline,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  archivedHeaderPillText: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  scrollView: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 24,
+  },
+
+  // 1. Centered Circular Hero (Reference Style)
+  heroSection: {
+    alignItems: 'center',
+    paddingTop: 4,
+    paddingBottom: 24,
+  },
+  heroCircleWrap: {
+    position: 'relative',
+    width: 82,
+    height: 82,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroMainCircle: {
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.24,
+    shadowRadius: 12,
+    elevation: 5,
+  },
+  heroMiniBadge: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: Palette.white,
+    borderWidth: 1.5,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#141413',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  heroViaText: {
+    ...Typography.body,
+    fontSize: 13.5,
+    color: Palette.muted,
+    marginTop: 14,
+    textAlign: 'center',
+    paddingHorizontal: 16,
+  },
+  heroViaBold: {
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  heroAmount: {
+    ...Typography.display,
+    fontSize: 34,
+    fontWeight: '700',
+    letterSpacing: -0.9,
+    marginTop: 4,
+    textAlign: 'center',
+    maxWidth: '100%',
+  },
+  categoryHeroPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    marginTop: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 12,
+    maxWidth: '88%',
+  },
+  categoryHeroPillText: {
+    ...Typography.body,
+    fontSize: 13,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+
+  // 2. Stacked Soft-Surface Detail Cards (Reference Style)
+  softCard: {
+    backgroundColor: SOFT_SURFACE,
+    borderRadius: 18,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  softCardPadded: {
+    backgroundColor: SOFT_SURFACE,
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 12,
+  },
+  kvRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    gap: 12,
+  },
+  kvLabel: {
+    ...Typography.caption,
+    fontSize: 13,
+    color: Palette.muted,
+    flexShrink: 0,
+    paddingTop: 1,
+  },
+  kvValueWrap: {
+    flex: 1,
+    alignItems: 'flex-end',
+  },
+  detailValueInline: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'flex-end',
+    gap: 6,
+    maxWidth: '100%',
+  },
+  inlineIconOffset: {
+    marginTop: 3,
+    flexShrink: 0,
+  },
+  detailValueStack: {
+    alignItems: 'flex-end',
+    maxWidth: '100%',
+  },
+  detailValue: {
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Palette.ink,
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  detailSubValue: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+    textAlign: 'right',
+  },
+
+  cardHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  cardHeaderLabel: {
+    ...Typography.label,
+    fontSize: 11,
+    color: Palette.muted,
+  },
+  cardHeaderTitle: {
+    ...Typography.subheading,
+    fontSize: 14,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+
+  // 3. Transfer Route & Conversion
+  fxMiniPill: {
+    backgroundColor: Palette.tintInfo,
+    borderWidth: 1,
+    borderColor: Palette.tintInfoBorder,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  fxMiniPillText: {
+    ...Typography.code,
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: '#2563EB',
   },
   routeStep: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   routeIconBox: {
-    width: 38,
-    height: 38,
+    width: 36,
+    height: 36,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1036,17 +1569,14 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   routeRole: {
-    ...Typography.caption,
+    ...Typography.label,
     fontSize: 10,
-    fontWeight: '700',
     color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
     marginBottom: 1,
   },
   routeName: {
     ...Typography.body,
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
     color: Palette.ink,
   },
@@ -1066,15 +1596,15 @@ const styles = StyleSheet.create({
   connectorRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 10,
-    marginVertical: 3,
+    paddingLeft: 9,
+    marginVertical: 2,
   },
   connectorTrack: {
     width: 18,
     alignItems: 'center',
   },
   connectorLine: {
-    width: 2,
+    width: 1.5,
     height: 6,
     backgroundColor: Palette.hairline,
   },
@@ -1082,71 +1612,26 @@ const styles = StyleSheet.create({
     width: 18,
     height: 18,
     borderRadius: 9,
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
     alignItems: 'center',
     justifyContent: 'center',
     marginVertical: 1,
   },
-  fxBadge: {
-    backgroundColor: '#FFFBEB',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#FEF3C7',
-    marginLeft: 14,
-  },
-  fxBadgeText: {
-    ...Typography.caption,
-    fontSize: 10,
-    fontWeight: '700',
-    color: '#92400E',
-  },
-  conversionCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  conversionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  conversionTitle: {
-    ...Typography.subheading,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  conversionDirectionPill: {
-    backgroundColor: '#EDF5FF',
-    borderWidth: 1,
-    borderColor: '#D0E4FF',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
-  conversionDirectionText: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.primary,
+  embeddedFxSection: {
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
   },
   conversionAmountsBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.white,
     borderRadius: 12,
     padding: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
   },
   conversionAmountCol: {
     flex: 1,
@@ -1167,15 +1652,13 @@ const styles = StyleSheet.create({
     ...Typography.mono,
     fontSize: 14,
     fontWeight: '700',
-    color: Palette.success,
+    color: '#1F7A54',
   },
   conversionArrowCircle: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: SOFT_SURFACE,
     alignItems: 'center',
     justifyContent: 'center',
     marginHorizontal: 8,
@@ -1185,9 +1668,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
   },
   conversionRateLabel: {
     ...Typography.caption,
@@ -1200,99 +1680,32 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Palette.ink,
   },
-  detailsCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  metaRow: {
+
+  // 4. Standalone Notes Card
+  notesCardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 7,
+    marginBottom: 6,
   },
-  metaLabel: {
-    ...Typography.caption,
-    fontSize: 13,
-    color: Palette.muted,
-    width: 124,
-    paddingRight: 8,
-  },
-  metaValue: {
+  notesCardText: {
     ...Typography.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.ink,
-    flex: 1,
-    textAlign: 'left',
+    fontSize: 13.5,
+    color: Palette.bodyStrong,
+    lineHeight: 20,
   },
-  categoryInline: {
-    flex: 1,
+
+  // 5. Unified Lent / Borrowed + Progress + Repayment History
+  lentTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-  },
-  lentBadgeDetail: {
-    backgroundColor: Palette.tintWarning,
-    borderColor: Palette.tintWarningBorder,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
-  lentBadgeDetailText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.accentAmber,
-  },
-  repaymentInlineBadge: {
-    backgroundColor: Palette.tintIncome,
-    borderColor: Palette.tintIncomeBorder,
-    borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
-  repaymentInlineBadgeText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.accentTeal,
-  },
-  lentCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  lentCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  lentCardTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  lentCardTitle: {
-    ...Typography.body,
-    fontWeight: '700',
-    fontSize: 14,
-    color: Palette.ink,
   },
   lentStatusBadge: {
     backgroundColor: Palette.tintWarning,
     borderColor: Palette.tintWarningBorder,
     borderWidth: 1,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
   },
   lentStatusBadgeSettled: {
     backgroundColor: Palette.tintIncome,
@@ -1302,18 +1715,61 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     fontSize: 11,
     fontWeight: '700',
-    color: Palette.accentAmber,
+    color: '#92400E',
   },
   lentStatusTextSettled: {
-    color: Palette.success,
+    color: '#2B7A6B',
   },
-  lentMetricsRow: {
+  lentPartyRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 10,
+    gap: 12,
+  },
+  lentPartyName: {
+    ...Typography.body,
+    fontSize: 14,
+    fontWeight: '700',
+    color: Palette.ink,
+    flex: 1,
+    textAlign: 'right',
+  },
+  lentProgressBlock: {
+    marginBottom: 12,
+  },
+  lentProgressTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: Palette.white,
+    overflow: 'hidden',
+    marginBottom: 5,
+  },
+  lentProgressFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  lentProgressPct: {
+    ...Typography.caption,
+    fontSize: 11,
+    color: Palette.muted,
+    textAlign: 'right',
+  },
+  lentMetricsBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Palette.white,
+    borderRadius: 12,
+    padding: 12,
   },
   lentMetricCol: {
     flex: 1,
+  },
+  lentMetricsDivider: {
+    width: 1,
+    height: 28,
+    backgroundColor: Palette.hairline,
+    marginHorizontal: 12,
   },
   lentMetricLabel: {
     ...Typography.caption,
@@ -1322,10 +1778,9 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   lentMetricValue: {
-    ...Typography.body,
+    ...Typography.mono,
+    fontSize: 14,
     fontWeight: '700',
-    fontSize: 13,
-    color: Palette.ink,
   },
   recordRepaymentBtn: {
     flexDirection: 'row',
@@ -1333,170 +1788,290 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Palette.primary,
     borderRadius: 12,
-    paddingVertical: 10,
-    marginTop: 4,
+    paddingVertical: 11,
+    marginTop: 12,
   },
   recordRepaymentBtnText: {
     ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 13.5,
+    fontWeight: '600',
     color: Palette.white,
   },
-  repaymentHistoryContainer: {
-    marginBottom: 16,
+  embeddedRepaymentsSection: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  embeddedSectionLabel: {
+    ...Typography.label,
+    fontSize: 10.5,
+    color: Palette.muted,
+    marginBottom: 4,
   },
   repaymentRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Palette.white,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    paddingVertical: 10,
+  },
+  repaymentRowBorder: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
   },
   repaymentIconBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 8,
     backgroundColor: Palette.tintIncome,
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 10,
+    flexShrink: 0,
   },
   repaymentInfo: {
     flex: 1,
+    paddingRight: 8,
   },
   repaymentDate: {
-    ...Typography.caption,
-    fontSize: 12,
+    ...Typography.body,
+    fontSize: 12.5,
     fontWeight: '600',
     color: Palette.ink,
   },
   repaymentNotes: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.muted,
     marginTop: 1,
+  },
+  repaymentAmountWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+    maxWidth: '50%',
   },
   repaymentAmount: {
     ...Typography.mono,
     fontSize: 13,
     fontWeight: '700',
-    color: Palette.success,
   },
-  sectionTitle: {
-    ...Typography.subheading,
-    fontSize: 14,
+
+  // 6. Receipt Breakdown
+  countPill: {
+    backgroundColor: Palette.white,
+    paddingHorizontal: 9,
+    paddingVertical: 2.5,
+    borderRadius: 999,
+  },
+  countPillText: {
+    ...Typography.caption,
+    fontSize: 11,
     fontWeight: '600',
-    color: Palette.ink,
-    marginBottom: 8,
+    color: Palette.muted,
   },
-  itemCard: {
+  receiptItemRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 8,
+    paddingVertical: 9,
+  },
+  receiptItemRowBorder: {
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Palette.hairline,
   },
-  itemName: {
+  receiptItemLeft: {
+    flex: 1,
+    paddingRight: 10,
+  },
+  receiptItemName: {
     ...Typography.body,
-    fontSize: 13,
-    fontWeight: '500',
-    color: Palette.ink,
-  },
-  itemQty: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  itemTotal: {
-    ...Typography.mono,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.ink,
   },
-  actionButtonsContainer: {
-    marginTop: 10,
-    gap: 10,
+  receiptItemQty: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
   },
-  topActionsRow: {
+  receiptItemTotal: {
+    ...Typography.mono,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  receiptSummaryBlock: {
+    borderTopWidth: 1,
+    borderTopColor: Palette.hairline,
+    paddingTop: 10,
+    marginTop: 4,
+    gap: 5,
+  },
+  receiptSummaryRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  receiptSummaryLabel: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    color: Palette.muted,
+  },
+  receiptSummaryValue: {
+    ...Typography.mono,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Palette.bodyStrong,
+  },
+  receiptGrandTotalRow: {
+    marginTop: 4,
+    paddingTop: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  receiptGrandTotalLabel: {
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  receiptGrandTotalValue: {
+    ...Typography.mono,
+    fontSize: 14,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+
+  // 7. Receipt Photo
+  removePhotoText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.error,
+  },
+  photoPreviewWrap: {
+    position: 'relative',
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: Palette.white,
+  },
+  photoPreviewImg: {
+    width: '100%',
+    height: 170,
+  },
+  photoZoomBadge: {
+    position: 'absolute',
+    right: 10,
+    bottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(20, 20, 19, 0.72)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  photoZoomBadgeText: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.white,
+  },
+  photoLightboxBackdrop: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(0,0,0,0.94)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 18,
+  },
+  photoLightboxCloseBtn: {
+    position: 'absolute',
+    right: 18,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 10,
+  },
+  photoLightboxImg: {
+    width: '100%',
+    height: '82%',
+  },
+
+  // 8. Sticky Bottom Action Bar
+  stickyFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    backgroundColor: Palette.white,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairlineSoft,
+  },
+  footerActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
   },
   editBtn: {
-    flex: 1,
+    height: 50,
+    borderRadius: 15,
+    backgroundColor: Palette.primary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 13,
-    borderRadius: 14,
-    backgroundColor: Palette.primary,
-  },
-  editTransferBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 13,
-    borderRadius: 14,
-    backgroundColor: Palette.primary,
   },
   editText: {
     ...Typography.body,
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Palette.white,
   },
   duplicateBtn: {
     flex: 1,
+    height: 50,
+    borderRadius: 15,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 13,
-    borderRadius: 14,
-    backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
   },
   duplicateText: {
     ...Typography.body,
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
     color: Palette.primary,
   },
-  deleteBtn: {
-    flexDirection: 'row',
+  deleteIconBtn: {
+    width: 50,
+    height: 50,
+    borderRadius: 15,
+    backgroundColor: '#FDF2F2',
+    borderWidth: 1,
+    borderColor: '#FADBD8',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 13,
-    borderRadius: 14,
-    backgroundColor: '#FDF0ED',
-    borderWidth: 1,
-    borderColor: '#F9DCD5',
-  },
-  deleteText: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '600',
-    color: Palette.error,
   },
   archivedNoticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: SOFT_SURFACE,
     borderRadius: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
     paddingHorizontal: 14,
     paddingVertical: 12,
   },
   archivedNoticeText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '500',
     color: Palette.muted,
     flex: 1,
+    lineHeight: 17,
   },
 });

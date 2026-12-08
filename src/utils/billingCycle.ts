@@ -187,6 +187,13 @@ export function getPeriodKeyForTimestamp(
   timestamp: string,
   rawConfig?: BillingCycleConfig
 ): string | null {
+  if (!timestamp) return null;
+  // Parse date-only strings ("YYYY-MM-DD") in local time so UTC- timezones never shift back a day
+  if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp.trim())) {
+    const [y, m, day] = timestamp.trim().split('-').map(Number);
+    const localDate = new Date(y, m - 1, day, 12, 0, 0, 0);
+    return isNaN(localDate.getTime()) ? null : getPeriodKeyForDate(localDate, rawConfig);
+  }
   const d = new Date(timestamp);
   if (isNaN(d.getTime())) return null;
   return getPeriodKeyForDate(d, rawConfig);
@@ -262,7 +269,21 @@ export function getRemainingDaysInPeriod(
   now: Date = new Date()
 ): number {
   const range = getBillingCycleRange(periodKey, rawConfig);
+  const totalDays = Math.max(1, range.totalDays);
   const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const startMidnight = new Date(
+    range.start.getFullYear(),
+    range.start.getMonth(),
+    range.start.getDate(),
+    0,
+    0,
+    0,
+    0
+  );
+  // Future periods haven't started yet: pace budget across the full period length
+  if (todayMidnight.getTime() < startMidnight.getTime()) {
+    return totalDays;
+  }
   const endMidnight = new Date(
     range.end.getFullYear(),
     range.end.getMonth(),
@@ -275,5 +296,5 @@ export function getRemainingDaysInPeriod(
   const diffDays = Math.round(
     (endMidnight.getTime() - todayMidnight.getTime()) / (24 * 60 * 60 * 1000)
   );
-  return Math.max(1, diffDays + 1);
+  return Math.min(totalDays, Math.max(1, diffDays + 1));
 }

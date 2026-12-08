@@ -20,6 +20,7 @@ import {
 import {
   formatCurrency,
   formatCurrencyNumberForInput,
+  roundCurrencyAmount,
 } from '../../utils/formatters';
 import { formatPeriodLabelWithCycle } from '../../utils/billingCycle';
 import { AppHaptics } from '../../utils/haptics';
@@ -41,10 +42,41 @@ interface SetBudgetModalProps {
   currentBudget: number;
   categoryBudgets: CategoryBudgetsMap;
   categories: Category[];
-  onSaveCategoryBudgets: (budgets: CategoryBudgetsMap) => void | Promise<void>;
+  privacyMode?: boolean;
+  onSaveCategoryBudgets: (budgets: CategoryBudgetsMap) => boolean | void | Promise<boolean | void>;
   onCopyPrevMonth?: () => Promise<CategoryBudgetsMap>;
-  onRemove: () => void | Promise<void>;
+  onRemove: () => boolean | void | Promise<boolean | void>;
   onClose: () => void;
+}
+
+function normalizeBudgetsToCanonicalCategories(
+  rawMap: CategoryBudgetsMap | undefined,
+  expenseCategories: Category[],
+  currency: CurrencyType
+): CategoryBudgetsMap {
+  const canonicalByLower = new Map<string, string>();
+  for (const cat of expenseCategories) {
+    canonicalByLower.set(cat.name.toLowerCase(), cat.name);
+  }
+  const extraByLower = new Map<string, string>();
+  const normalized: CategoryBudgetsMap = {};
+
+  for (const [rawKey, rawVal] of Object.entries(rawMap || {})) {
+    const trimmed = rawKey.trim();
+    const num = Number(rawVal) || 0;
+    if (!trimmed || num <= 0) continue;
+    const lower = trimmed.toLowerCase();
+    let targetKey = canonicalByLower.get(lower);
+    if (!targetKey) {
+      targetKey = extraByLower.get(lower);
+      if (!targetKey) {
+        targetKey = trimmed;
+        extraByLower.set(lower, targetKey);
+      }
+    }
+    normalized[targetKey] = roundCurrencyAmount((normalized[targetKey] || 0) + num, currency);
+  }
+  return normalized;
 }
 
 export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
@@ -55,6 +87,7 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
   currentBudget,
   categoryBudgets,
   categories,
+  privacyMode = false,
   onSaveCategoryBudgets,
   onCopyPrevMonth,
   onRemove,
@@ -71,20 +104,22 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
     useLastDefined(!saving && !removing && visible ? currentBudget : null) ?? currentBudget;
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
+  const expenseCategories = useMemo(
+    () => filterSelectableCategories(categories, 'expense'),
+    [categories]
+  );
+
   useSyncOnChange([visible], () => {
     if (visible) {
-      setDraftBudgets({ ...(categoryBudgets || {}) });
+      setDraftBudgets(
+        normalizeBudgetsToCanonicalCategories(categoryBudgets, expenseCategories, activeCurrency)
+      );
       setEditingCategory(null);
       setSaving(false);
       setRemoving(false);
       setCopying(false);
     }
   });
-
-  const expenseCategories = useMemo(
-    () => filterSelectableCategories(categories, 'expense'),
-    [categories]
-  );
 
   // Include any legacy/deleted category keys already budgeted in this month so nothing is hidden
   const displayCategories = useMemo(() => {
@@ -108,8 +143,12 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
   );
 
   const computedTotal = useMemo(
-    () => activeCategoryEntries.reduce((sum, [, val]) => sum + (Number(val) || 0), 0),
-    [activeCategoryEntries]
+    () =>
+      roundCurrencyAmount(
+        activeCategoryEntries.reduce((sum, [, val]) => sum + (Number(val) || 0), 0),
+        activeCurrency
+      ),
+    [activeCategoryEntries, activeCurrency]
   );
 
   const isLegacyGlobalOnly =
@@ -138,8 +177,12 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
     setCopying(true);
     try {
       const prevMap = await onCopyPrevMonth();
-      const entries = Object.entries(prevMap || {}).filter(([, v]) => Number(v) > 0);
-      if (entries.length === 0) {
+      const normalizedPrev = normalizeBudgetsToCanonicalCategories(
+        prevMap,
+        expenseCategories,
+        activeCurrency
+      );
+      if (Object.keys(normalizedPrev).length === 0) {
         showAlert(
           'No Previous Budget',
           'There are no category budgets saved in the previous period to copy.',
@@ -148,7 +191,7 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
         );
         return;
       }
-      setDraftBudgets(prevMap);
+      setDraftBudgets(normalizedPrev);
       AppHaptics.success();
     } catch {
       showAlert('Notice', 'Could not load previous period budgets.', undefined, 'warning');
@@ -162,8 +205,10 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
     AppHaptics.heavy();
     setSaving(true);
     try {
-      await onSaveCategoryBudgets(draftBudgets);
-      onClose();
+      const saved = await onSaveCategoryBudgets(draftBudgets);
+      if (saved !== false) {
+        onClose();
+      }
     } finally {
       setSaving(false);
     }
@@ -173,8 +218,10 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
     if (removing) return;
     setRemoving(true);
     try {
-      await onRemove();
-      onClose();
+      const removed = await onRemove();
+      if (removed !== false) {
+        onClose();
+      }
     } finally {
       setRemoving(false);
     }
@@ -233,11 +280,11 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
             adjustsFontSizeToFit
             minimumFontScale={0.7}
           >
-            {formatCurrency(computedTotal, activeCurrency)}
+            {formatCurrency(computedTotal, activeCurrency, privacyMode)}
           </Text>
           <Text style={styles.totalSummaryHint}>
             {isLegacyGlobalOnly
-              ? `Current overall limit is ${formatCurrency(effectiveBudget, activeCurrency)}. Assign categories below to switch to auto-summed category budgets.`
+              ? `Current overall limit is ${formatCurrency(effectiveBudget, activeCurrency, privacyMode)}. Assign categories below to switch to auto-summed category budgets.`
               : 'Total budget automatically sums every category limit you set below.'}
           </Text>
         </View>
@@ -284,7 +331,11 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityLabel={`Set budget for ${cat.name}, currently ${
-                    isSet ? formatCurrency(val, activeCurrency) : 'not set'
+                    isSet
+                      ? privacyMode
+                        ? 'set (hidden)'
+                        : formatCurrency(val, activeCurrency)
+                      : 'not set'
                   }`}
                 >
                   <View
@@ -321,7 +372,7 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
                       numberOfLines={1}
                     >
                       {isSet
-                        ? formatCurrency(val, activeCurrency)
+                        ? formatCurrency(val, activeCurrency, privacyMode)
                         : activeCurrency === 'IDR'
                           ? '+ Set Rp'
                           : '+ Set $'}
@@ -396,7 +447,9 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
               <Check size={18} color={Palette.white} style={{ marginRight: 8 }} />
               <Text style={styles.saveBtnText}>
                 {computedTotal > 0
-                  ? `Save Budget (${formatCurrency(computedTotal, activeCurrency)})`
+                  ? privacyMode
+                    ? 'Save Budget'
+                    : `Save Budget (${formatCurrency(computedTotal, activeCurrency)})`
                   : 'Select a Category to Budget'}
               </Text>
             </>

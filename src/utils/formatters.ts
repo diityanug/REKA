@@ -169,9 +169,13 @@ export const formatCurrencyInput = (
   if (!raw) return '';
 
   if (currency === 'IDR') {
-    // In IDR, decimal parts do not exist - discard any decimal fraction (.xx or ,xx) before extracting digits
-    const intOnly = raw.replace(/[.,]\d{1,2}$/, '');
-    const digits = intOnly.replace(/\D/g, '').slice(0, maxDigits);
+    // Discard trailing comma cents (,xx) only — never strip single-dot groups like "500.00"
+    // produced when backspacing a live formatted IDR value ("500.000" -> "500.00" -> "50.000").
+    const numericCore = raw.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
+    const intOnly = /,\d{1,2}$/.test(numericCore)
+      ? numericCore.replace(/,\d{1,2}$/, '')
+      : numericCore;
+    const digits = intOnly.replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, maxDigits);
     if (!digits) return '';
     return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   }
@@ -179,7 +183,7 @@ export const formatCurrencyInput = (
   // USD: allow single dot, up to 2 decimal places, maxDigits integer digits max
   const hasDot = raw.includes('.');
   const parts = raw.replace(/,/g, '').split('.');
-  const intRaw = parts[0].replace(/\D/g, '').slice(0, maxDigits);
+  const intRaw = parts[0].replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, maxDigits);
   const intFormatted = intRaw.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
   if (!hasDot) {
@@ -192,7 +196,7 @@ export const formatCurrencyInput = (
 
 /**
  * Parse a clipboard-pasted nominal string into raw digits (for IDR) or raw numeric string (for USD).
- * Handles strings like "Rp 250.000", "250.000,00", "250,000", "$1,250.50", "250000".
+ * Handles strings like "Rp 250.000", "Rp 250.000,00 IDR", "250,000", "U.S. $1,250.50", "1.250,50", "250000".
  */
 export const parsePastedAmountInput = (
   raw: string,
@@ -203,26 +207,46 @@ export const parsePastedAmountInput = (
   const trimmed = String(raw).trim();
   if (!trimmed) return '';
 
+  // Strip surrounding currency labels/symbols (e.g. "Rp", "IDR", "U.S. $", trailing "-") first
+  const numericCore = trimmed.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
+  if (!numericCore) return '';
+
   if (currency === 'IDR') {
     // Discard trailing 1-2 digit decimal cents (.00 / ,00 / .50 / ,50) consistently with parseAmount
     // (3-digit groups like "15.000" are thousand separators and kept intact)
-    const withoutCents = trimmed.replace(/[.,]\d{1,2}$/, '');
+    const withoutCents = numericCore.replace(/[.,]\d{1,2}$/, '');
     const digits = withoutCents.replace(/\D/g, '').replace(/^0+/, '').slice(0, maxDigits);
     return digits;
   }
 
-  // USD: support comma thousand separators and dot decimal (or European comma decimal if no dot exists)
-  let normalized = trimmed.replace(/[^0-9.,]/g, '');
+  // USD: support US ("1,250.50"), European/Indonesian ("1.250,50", "1.500.000"), and plain ("1250.50")
+  let normalized = numericCore.replace(/[^0-9.,]/g, '');
   if (!normalized) return '';
-  if (normalized.includes(',') && !normalized.includes('.')) {
-    // Check if comma is a 2-digit decimal separator at the end (e.g. "1250,50")
+
+  const hasComma = normalized.includes(',');
+  const hasDotChar = normalized.includes('.');
+  if (hasComma && hasDotChar) {
+    const lastComma = normalized.lastIndexOf(',');
+    const lastDot = normalized.lastIndexOf('.');
+    if (lastComma > lastDot && /,\d{1,2}$/.test(normalized)) {
+      // European/ID grouping: "1.250,50" -> "1250.50"
+      normalized = normalized.replace(/\./g, '').replace(/,(\d{1,2})$/, '.$1').replace(/,/g, '');
+    } else {
+      // US grouping: "1,250.50" -> "1250.50"
+      normalized = normalized.replace(/,/g, '');
+    }
+  } else if (hasComma && !hasDotChar) {
     if (/,\d{1,2}$/.test(normalized)) {
       normalized = normalized.replace(/,(\d{1,2})$/, '.$1').replace(/,/g, '');
     } else {
       normalized = normalized.replace(/,/g, '');
     }
-  } else {
-    normalized = normalized.replace(/,/g, '');
+  } else if (hasDotChar) {
+    // Multiple dots like "1.500.000" are thousand separators, not decimals
+    const dotCount = (normalized.match(/\./g) || []).length;
+    if (dotCount > 1) {
+      normalized = normalized.replace(/\./g, '');
+    }
   }
 
   const hasDot = normalized.includes('.');
@@ -294,27 +318,22 @@ export const extractPastedSubstring = (
 export const parseAmount = (value: string, currency: CurrencyType = 'IDR'): number => {
   if (!value) return 0;
   const str = String(value).trim();
-  if (
-    str.includes('+') ||
-    str.includes('-') ||
-    str.includes('×') ||
-    str.includes('÷') ||
-    str.includes('*') ||
-    str.includes('/')
-  ) {
+  // Only route to math evaluator when an operator sits between operands or leads a signed number
+  // (avoids treating trailing bank-slip hyphen like "Rp 250.000,00-" as subtraction)
+  if (/\d\s*[+\-×÷*/]\s*[+\-]?\s*\d/.test(str) || /^[+\-]\s*\d/.test(str)) {
     const res = evaluateMathExpression(str, currency);
     return Number.isFinite(res) ? res : 0;
   }
+  const numericCore = str.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
+  if (!numericCore) return 0;
   if (currency === 'IDR') {
-    // In IDR, discard any trailing decimal/sen part (.xx or ,xx)
-    const intOnly = str.replace(/[.,]\d{1,2}$/, '');
+    const intOnly = numericCore.replace(/[.,]\d{1,2}$/, '');
     const cleaned = intOnly.replace(/\./g, '').replace(/[^0-9]/g, '');
     const parsed = parseInt(cleaned, 10);
     return isNaN(parsed) ? 0 : parsed;
   }
-  // USD
-  const cleaned = str.replace(/,/g, '').replace(/[^0-9.]/g, '');
-  const parsed = parseFloat(cleaned);
+  const normalizedUsd = parsePastedAmountInput(numericCore, 'USD', 13);
+  const parsed = parseFloat(normalizedUsd);
   return isNaN(parsed) ? 0 : Math.round(parsed * 100) / 100;
 };
 
@@ -327,7 +346,8 @@ export const roundCurrencyAmount = (
   currency: CurrencyType = 'IDR'
 ): number => {
   if (!Number.isFinite(amount)) return 0;
-  return currency === 'USD' ? Math.round(amount * 100) / 100 : Math.round(amount);
+  const rounded = currency === 'USD' ? Math.round(amount * 100) / 100 : Math.round(amount);
+  return rounded === 0 ? 0 : rounded;
 };
 
 /**
