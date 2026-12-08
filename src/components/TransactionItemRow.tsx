@@ -57,7 +57,10 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
   onPress,
   onLongPress,
 }) => {
-  const isTransfer = tx.category === 'Transfer' || !!tx.transferPairId;
+  const isTransfer =
+    Boolean(tx.transferPairId) ||
+    (tx.category || '').trim().toLowerCase() === 'transfer' ||
+    (tx.paymentMethod || '').trim().toLowerCase() === 'transfer';
   const isExpense = tx.type === 'expense';
   const formattedAmount = privacyMode
     ? '••••••'

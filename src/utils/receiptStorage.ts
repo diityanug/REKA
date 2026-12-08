@@ -40,10 +40,11 @@ export async function saveReceiptImage(
 
   try {
     if (sourceUri) {
-      // If it is already saved in our receipts dir, reuse it directly
-      if (sourceUri.startsWith(dir)) {
-        const existing = await FileSystem.getInfoAsync(sourceUri);
-        if (existing.exists) return sourceUri;
+      // If it is already saved safely in our receipts dir, reuse it directly
+      const safeExisting = sanitizeLocalReceiptUri(sourceUri);
+      if (safeExisting) {
+        const existing = await FileSystem.getInfoAsync(safeExisting);
+        if (existing.exists) return safeExisting;
       }
       const srcInfo = await FileSystem.getInfoAsync(sourceUri);
       if (srcInfo.exists) {
@@ -66,14 +67,44 @@ export async function saveReceiptImage(
 }
 
 /**
- * Deletes a receipt image only when it resides inside REKA's private receipts directory.
+ * Validates that a URI points strictly to a single file directly inside REKA's
+ * private `receipts/` directory (blocks `..` path traversal, subdirectories,
+ * query/fragment strings, and remote `http(s)://` URLs).
+ */
+export function sanitizeLocalReceiptUri(rawUri?: unknown): string {
+  if (typeof rawUri !== 'string') return '';
+  const trimmed = rawUri.trim();
+  if (!trimmed) return '';
+  const dir = getReceiptsDir();
+  if (!dir || !trimmed.startsWith(dir)) return '';
+  const remainder = trimmed.slice(dir.length);
+  if (!remainder || /[?#\\/\0]/.test(remainder)) return '';
+  let decoded = remainder;
+  try {
+    decoded = decodeURIComponent(remainder);
+  } catch {
+    return '';
+  }
+  if (
+    !decoded ||
+    decoded === '.' ||
+    decoded === '..' ||
+    decoded.includes('..') ||
+    /[?#\\/\0]/.test(decoded)
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+/**
+ * Deletes a receipt image only when it resides safely inside REKA's private receipts directory.
  */
 export async function deleteReceiptImageIfLocal(uri?: string | null): Promise<void> {
-  if (!uri) return;
-  const dir = getReceiptsDir();
-  if (!dir || !uri.startsWith(dir)) return;
+  const safeUri = sanitizeLocalReceiptUri(uri);
+  if (!safeUri) return;
   try {
-    await FileSystem.deleteAsync(uri, { idempotent: true });
+    await FileSystem.deleteAsync(safeUri, { idempotent: true });
   } catch {
     // Best-effort cleanup; never block transaction deletion
   }

@@ -15,6 +15,7 @@ import { ExtractedStatementData } from '../services/statementScanner';
 import { EditingTransferData } from '../components/modals/TransferModal';
 import { AlertButton, AlertType } from '../components/CustomAlertModal';
 import { AppHaptics } from '../utils/haptics';
+import { deleteTempCacheUri } from '../utils/fileStorage';
 import {
   getTodayDateStr,
   getCurrentTimeStr,
@@ -385,7 +386,12 @@ export function useAppModals() {
 
   const closeReviewModal = useCallback(() => {
     setReviewModalVisible(false);
-    setScannedReceiptImageUri('');
+    setScannedReceiptImageUri((prevUri) => {
+      if (prevUri) {
+        void deleteTempCacheUri(prevUri);
+      }
+      return '';
+    });
     setScannedReceiptBase64('');
   }, []);
 

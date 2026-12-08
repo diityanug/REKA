@@ -1,13 +1,15 @@
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
-import { deleteSetting, getSetting } from './database';
+import { deleteSetting, getSetting, setSetting } from './database';
 
 // Legacy SQLite keys (migrated automatically to SecureStore)
 const LEGACY_LOCK_ENABLED = 'app_lock_enabled';
 const LEGACY_PIN_HASH = 'app_lock_pin_hash';
 const LEGACY_BIOMETRICS_ENABLED = 'app_lock_biometrics_enabled';
 const LEGACY_PIN_SALT = 'reka_vault_salt_v1_';
+// Non-sensitive local mirror flag used ONLY to fail-closed if SecureStore transiently throws on startup
+const HINT_LOCK_ENABLED = 'app_lock_known_enabled';
 
 // Hardware-backed SecureStore keys (alphanumeric, '.', '-', '_' only)
 const SECURE_LOCK_ENABLED = 'reka.app_lock_enabled';
@@ -39,12 +41,18 @@ export interface PinVerificationResult {
   lockedUntilMs: number;
 }
 
-async function secureGet(key: string): Promise<string | null> {
+async function secureGetDetailed(key: string): Promise<{ value: string | null; failed: boolean }> {
   try {
-    return await SecureStore.getItemAsync(key);
+    const value = await SecureStore.getItemAsync(key);
+    return { value, failed: false };
   } catch {
-    return null;
+    return { value: null, failed: true };
   }
+}
+
+async function secureGet(key: string): Promise<string | null> {
+  const res = await secureGetDetailed(key);
+  return res.value;
 }
 
 async function secureSet(key: string, value: string): Promise<boolean> {
@@ -249,6 +257,7 @@ export async function clearAuthData(): Promise<void> {
     secureDelete(SECURE_BIOMETRICS_ENABLED),
     resetPinLockout(),
     cleanupLegacySqliteLockKeys(),
+    deleteSetting(HINT_LOCK_ENABLED).catch(() => {}),
   ]);
 }
 
@@ -301,15 +310,54 @@ export async function checkBiometricCapabilities(): Promise<BiometricCapabilitie
  */
 export async function getLockSettings(): Promise<LockSettings> {
   try {
-    const [secureEnabled, secureBio, v2Record] = await Promise.all([
-      secureGet(SECURE_LOCK_ENABLED),
-      secureGet(SECURE_BIOMETRICS_ENABLED),
-      readPinRecord(),
+    const [secureEnabledRes, secureBioRes, pinRawRes] = await Promise.all([
+      secureGetDetailed(SECURE_LOCK_ENABLED),
+      secureGetDetailed(SECURE_BIOMETRICS_ENABLED),
+      secureGetDetailed(SECURE_PIN_RECORD),
     ]);
 
-    if (v2Record) {
+    // Fail closed if SecureStore threw an error and this device previously enabled App Lock
+    if (secureEnabledRes.failed || pinRawRes.failed) {
+      const [hintEnabled, legacyEnabled] = await Promise.all([
+        getSetting(HINT_LOCK_ENABLED, 'false').catch(() => 'false'),
+        getSetting(LEGACY_LOCK_ENABLED, 'false').catch(() => 'false'),
+      ]);
+      const knownLocked =
+        secureEnabledRes.value === 'true' || hintEnabled === 'true' || legacyEnabled === 'true';
       return {
-        isLockEnabled: secureEnabled === 'true',
+        isLockEnabled: knownLocked,
+        isBiometricsEnabled: secureBioRes.value !== 'false',
+        hasPin: knownLocked,
+      };
+    }
+
+    const secureEnabled = secureEnabledRes.value;
+    const secureBio = secureBioRes.value;
+    let v2Record: PinRecordV2 | null = null;
+    if (pinRawRes.value) {
+      try {
+        const parsed = JSON.parse(pinRawRes.value) as Partial<PinRecordV2>;
+        if (
+          typeof parsed?.salt === 'string' &&
+          parsed.salt.length > 0 &&
+          typeof parsed?.hash === 'string' &&
+          parsed.hash.length > 0 &&
+          typeof parsed?.rounds === 'number' &&
+          parsed.rounds > 0
+        ) {
+          v2Record = parsed as PinRecordV2;
+        }
+      } catch {
+        v2Record = null;
+      }
+    }
+
+    if (v2Record) {
+      const isEnabled = secureEnabled === 'true';
+      // Keep non-sensitive mirror hint in sync for fail-closed startup recovery
+      setSetting(HINT_LOCK_ENABLED, isEnabled ? 'true' : 'false').catch(() => {});
+      return {
+        isLockEnabled: isEnabled,
         isBiometricsEnabled: secureBio !== 'false',
         hasPin: true,
       };
@@ -331,10 +379,12 @@ export async function getLockSettings(): Promise<LockSettings> {
       hasPin: hasLegacyPin,
     };
   } catch {
+    const hintEnabled = await getSetting(HINT_LOCK_ENABLED, 'false').catch(() => 'false');
+    const knownLocked = hintEnabled === 'true';
     return {
-      isLockEnabled: false,
+      isLockEnabled: knownLocked,
       isBiometricsEnabled: true,
-      hasPin: false,
+      hasPin: knownLocked,
     };
   }
 }
@@ -359,6 +409,7 @@ export async function setPin(pin: string): Promise<void> {
   await writePinV2(cleanPin);
   if (secureEnabled === null && legacyEnabled) {
     await secureSet(SECURE_LOCK_ENABLED, legacyEnabled);
+    await setSetting(HINT_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false').catch(() => {});
   }
   if (secureBio === null && legacyBio) {
     await secureSet(SECURE_BIOMETRICS_ENABLED, legacyBio);
@@ -405,6 +456,7 @@ export async function verifyPinDetailed(enteredPin: string): Promise<PinVerifica
           ]);
           await writePinV2(cleanPin);
           await secureSet(SECURE_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false');
+          await setSetting(HINT_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false').catch(() => {});
           await secureSet(SECURE_BIOMETRICS_ENABLED, legacyBio !== 'false' ? 'true' : 'false');
           await cleanupLegacySqliteLockKeys();
         }
@@ -464,7 +516,11 @@ export async function setLockEnabled(enabled: boolean): Promise<void> {
       throw new Error('Please set a PIN before enabling App Lock.');
     }
   }
-  await secureSet(SECURE_LOCK_ENABLED, enabled ? 'true' : 'false');
+  const ok = await secureSet(SECURE_LOCK_ENABLED, enabled ? 'true' : 'false');
+  if (!ok) {
+    throw new Error('Could not update App Lock setting in secure device storage.');
+  }
+  await setSetting(HINT_LOCK_ENABLED, enabled ? 'true' : 'false').catch(() => {});
   await deleteSetting(LEGACY_LOCK_ENABLED).catch(() => {});
 }
 
@@ -472,7 +528,10 @@ export async function setLockEnabled(enabled: boolean): Promise<void> {
  * Toggle biometric unlocking on/off.
  */
 export async function setBiometricsEnabled(enabled: boolean): Promise<void> {
-  await secureSet(SECURE_BIOMETRICS_ENABLED, enabled ? 'true' : 'false');
+  const ok = await secureSet(SECURE_BIOMETRICS_ENABLED, enabled ? 'true' : 'false');
+  if (!ok) {
+    throw new Error('Could not update biometric lock setting in secure device storage.');
+  }
   await deleteSetting(LEGACY_BIOMETRICS_ENABLED).catch(() => {});
 }
 

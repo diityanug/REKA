@@ -51,15 +51,18 @@ const sanitizeErrorMessage = (err: unknown): string => {
   return toUserFriendlyErrorMessage(err, 'receipt');
 };
 
+const MAX_RECEIPT_ITEMS = 150;
+
 function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): ExtractedReceiptData {
   const currency: 'IDR' | 'USD' = parsed.currency === 'USD' ? 'USD' : 'IDR';
-  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  const type: 'expense' | 'income' = parsed.type === 'income' ? 'income' : 'expense';
+  const rawItems = Array.isArray(parsed.items) ? parsed.items.slice(0, MAX_RECEIPT_ITEMS) : [];
   const items = rawItems
     .map((it) => {
-      const name = String(it.name || '').trim();
-      const quantity = Math.max(parseSafeAmount(it.quantity, currency) || 1, 1);
-      const unitPrice = parseSafeAmount(it.unitPrice, currency);
-      const totalPrice = parseSafeAmount(it.totalPrice, currency) || (quantity * unitPrice);
+      const name = String(it?.name || '').trim().slice(0, 140);
+      const quantity = Math.min(Math.max(parseSafeAmount(it?.quantity, currency) || 1, 1), 10000);
+      const unitPrice = parseSafeAmount(it?.unitPrice, currency);
+      const totalPrice = parseSafeAmount(it?.totalPrice, currency) || (quantity * unitPrice);
       return {
         name: name || 'Item',
         quantity,
@@ -72,15 +75,18 @@ function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): Extracte
                 : Math.round(totalPrice / quantity)
               : totalPrice,
         totalPrice,
-        category: it.category,
+        category: it?.category ? sanitizeAiCategory(it.category, type) : undefined,
       };
     })
     .filter((it) => it.name.length > 0 && it.totalPrice > 0);
 
-  const type: 'expense' | 'income' = parsed.type === 'income' ? 'income' : 'expense';
+  const merchantName = String(parsed.merchantName || '').trim().slice(0, 160) || 'Unknown Merchant';
+  const transactionDate = String(parsed.transactionDate || '').trim().slice(0, 40) || getTodayDateStr();
+  const notes = String(parsed.notes || '').trim().slice(0, 1000);
+
   return {
-    merchantName: parsed.merchantName || 'Unknown Merchant',
-    transactionDate: parsed.transactionDate || getTodayDateStr(),
+    merchantName,
+    transactionDate,
     category: sanitizeAiCategory(parsed.category, type),
     type,
     totalAmount: parseSafeAmount(parsed.totalAmount, currency),
@@ -88,7 +94,7 @@ function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): Extracte
     paymentMethod: sanitizeAiPaymentMethod(parsed.paymentMethod, 'QRIS'),
     taxAmount: parseSafeAmount(parsed.taxAmount, currency),
     discountAmount: parseSafeAmount(parsed.discountAmount, currency),
-    notes: parsed.notes || '',
+    notes,
     items,
   };
 }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -56,6 +56,19 @@ export const MonthPickerModal: React.FC<MonthPickerModalProps> = ({
   const parsedCurrentYear = parseInt(currentMonthKey.split('-')[0], 10);
   const currentYear = !isNaN(parsedCurrentYear) ? parsedCurrentYear : calendarYear;
 
+  // Allow selecting up to the latest recorded future period (when future-dated transactions exist)
+  const maxSelectableMonthKey = useMemo(() => {
+    let maxKey = currentMonthKey;
+    for (const key of availableMonths) {
+      if (/^\d{4}-\d{2}$/.test(key) && key > maxKey) {
+        maxKey = key;
+      }
+    }
+    return maxKey;
+  }, [currentMonthKey, availableMonths]);
+  const parsedMaxYear = parseInt(maxSelectableMonthKey.split('-')[0], 10);
+  const maxSelectableYear = !isNaN(parsedMaxYear) ? parsedMaxYear : currentYear;
+
   // Year being navigated in the picker
   const [viewYear, setViewYear] = useState<number>(() => {
     if (selectedMonth && selectedMonth !== 'all') {
@@ -85,17 +98,17 @@ export const MonthPickerModal: React.FC<MonthPickerModalProps> = ({
     setViewYear((prev) => prev - 1);
   };
 
-  const isNextYearDisabled = viewYear >= currentYear;
+  const isNextYearDisabled = viewYear >= maxSelectableYear;
 
   const handleNextYear = () => {
     if (isNextYearDisabled) return;
     AppHaptics.selection();
-    setViewYear((prev) => Math.min(prev + 1, currentYear));
+    setViewYear((prev) => Math.min(prev + 1, maxSelectableYear));
   };
 
   const handlePickMonth = (monthCode: string) => {
     const targetKey = `${viewYear}-${monthCode}`;
-    if (targetKey > currentMonthKey) return;
+    if (targetKey > maxSelectableMonthKey) return;
     AppHaptics.selection();
     onSelectMonth(targetKey);
     onClose();
@@ -172,7 +185,7 @@ export const MonthPickerModal: React.FC<MonthPickerModalProps> = ({
                 const monthKey = `${viewYear}-${item.key}`;
                 const isSelected = selectedMonth === monthKey;
                 const isThisCurrentMonth = monthKey === currentMonthKey;
-                const isFutureMonth = monthKey > currentMonthKey;
+                const isFutureMonth = monthKey > maxSelectableMonthKey;
                 const hasData = availableMonths.includes(monthKey);
 
                 return (

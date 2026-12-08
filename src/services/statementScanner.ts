@@ -44,6 +44,7 @@ export interface ExtractedStatementData {
 }
 
 const STATEMENT_TIMEOUT_MS = 65000;
+const MAX_STATEMENT_FILE_BYTES = 15 * 1024 * 1024; // 15 MB pre-read safety cap to prevent OOM
 const STATEMENT_TIMEOUT_MSG =
   'Statement analysis took too long. Please try a smaller file or fewer pages.';
 const STATEMENT_CANCEL_MSG = 'Statement scanning was cancelled.';
@@ -93,29 +94,35 @@ function normalizeAccountType(raw?: string): AccountType {
   return 'Bank';
 }
 
+const MAX_STATEMENT_TXS = 500;
+
 function normalizeStatementResult(
   parsed: any,
   fileName?: string
 ): ExtractedStatementData {
   const currency: CurrencyType = parsed?.currency === 'USD' ? 'USD' : 'IDR';
-  const bankName = String(parsed?.bankName || 'Bank Account').trim();
-  const accountNumber = String(parsed?.accountNumber || '').replace(/\s+/g, '').trim();
+  const bankName = String(parsed?.bankName || 'Bank Account').trim().slice(0, 80) || 'Bank Account';
+  const accountNumber = String(parsed?.accountNumber || '').replace(/\s+/g, '').trim().slice(0, 40);
   const accountType = normalizeAccountType(parsed?.accountType || bankName);
-  const periodLabel = String(parsed?.periodLabel || '').trim();
-  const rawTxs = Array.isArray(parsed?.transactions) ? parsed.transactions : [];
+  const periodLabel = String(parsed?.periodLabel || '').trim().slice(0, 80);
+  const rawTxs = Array.isArray(parsed?.transactions) ? parsed.transactions.slice(0, MAX_STATEMENT_TXS) : [];
 
   const transactions: ExtractedStatementTx[] = rawTxs
     .map((tx: any, idx: number) => {
       const amount = parseSafeAmount(tx?.amount, currency);
       const type: TransactionType = tx?.type === 'income' ? 'income' : 'expense';
-      const merchantName = String(tx?.merchantName || 'Statement Transaction').trim();
+      const merchantName =
+        String(tx?.merchantName || 'Statement Transaction').trim().slice(0, 160) ||
+        'Statement Transaction';
       const category = sanitizeAiCategory(tx?.category, type);
       const paymentMethod = sanitizeAiPaymentMethod(
         tx?.paymentMethod,
         accountType === 'Credit Card' ? 'Credit Card' : 'Bank Transfer'
       );
-      const notes = String(tx?.notes || '').trim();
-      const cardIdentifier = tx?.cardIdentifier ? String(tx.cardIdentifier).trim() : undefined;
+      const notes = String(tx?.notes || '').trim().slice(0, 500);
+      const cardIdentifier = tx?.cardIdentifier
+        ? String(tx.cardIdentifier).trim().slice(0, 40)
+        : undefined;
 
       return {
         id: `stx_${Date.now()}_${idx}`,
@@ -164,10 +171,11 @@ async function readFileAsBase64Robust(uri: string, filenameHint: string = 'state
     const base64 = await FileSystem.readAsStringAsync(cachePath, {
       encoding: FileSystem.EncodingType.Base64,
     });
-    FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
     if (base64) return base64;
   } catch {
     // Continue to next strategy
+  } finally {
+    FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
   }
 
   // Strategy 2: If Android content:// URI, use StorageAccessFramework
@@ -233,9 +241,10 @@ async function readFileAsTextRobust(uri: string, filenameHint: string = 'stateme
     const text = await FileSystem.readAsStringAsync(cachePath, {
       encoding: FileSystem.EncodingType.UTF8,
     });
-    FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
     if (text) return text;
-  } catch {}
+  } catch {} finally {
+    FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
+  }
 
   if (Platform.OS === 'android' && uri.startsWith('content://')) {
     try {
@@ -288,35 +297,62 @@ export async function pickStatementFile(): Promise<{
   }
 
   const asset = result.assets[0];
-  const nameLower = (asset.name || '').toLowerCase();
-  let mimeType = asset.mimeType || 'application/pdf';
+  try {
+    let fileSize = typeof asset.size === 'number' ? asset.size : undefined;
+    if (fileSize === undefined) {
+      try {
+        const info = await FileSystem.getInfoAsync(asset.uri);
+        if (info.exists && typeof info.size === 'number') {
+          fileSize = info.size;
+        }
+      } catch {
+        // Some content:// URIs do not report size via getInfoAsync
+      }
+    }
+    if (typeof fileSize === 'number' && fileSize > MAX_STATEMENT_FILE_BYTES) {
+      throw new Error(
+        'The selected statement file is too large (max 15 MB). Please choose a smaller file or fewer pages.'
+      );
+    }
 
-  if (nameLower.endsWith('.pdf')) {
-    mimeType = 'application/pdf';
-  } else if (nameLower.endsWith('.csv') || mimeType.includes('csv') || mimeType.startsWith('text/')) {
-    const textContent = await readFileAsTextRobust(asset.uri, asset.name);
+    const nameLower = (asset.name || '').toLowerCase();
+    let mimeType = asset.mimeType || 'application/pdf';
+
+    if (nameLower.endsWith('.pdf')) {
+      mimeType = 'application/pdf';
+    } else if (nameLower.endsWith('.csv') || mimeType.includes('csv') || mimeType.startsWith('text/')) {
+      const textContent = await readFileAsTextRobust(asset.uri, asset.name);
+      return {
+        cancelled: false,
+        textContent,
+        mimeType: 'text/csv',
+        fileName: asset.name,
+      };
+    } else if (nameLower.endsWith('.png')) {
+      mimeType = 'image/png';
+    } else if (nameLower.endsWith('.webp')) {
+      mimeType = 'image/webp';
+    } else if (nameLower.endsWith('.jpg') || nameLower.endsWith('.jpeg')) {
+      mimeType = 'image/jpeg';
+    }
+
+    const base64 = await readFileAsBase64Robust(asset.uri, asset.name);
+
     return {
       cancelled: false,
-      textContent,
-      mimeType: 'text/csv',
+      base64,
+      mimeType,
       fileName: asset.name,
     };
-  } else if (nameLower.endsWith('.png')) {
-    mimeType = 'image/png';
-  } else if (nameLower.endsWith('.webp')) {
-    mimeType = 'image/webp';
-  } else if (nameLower.endsWith('.jpg') || nameLower.endsWith('.jpeg')) {
-    mimeType = 'image/jpeg';
+  } finally {
+    if (
+      FileSystem.cacheDirectory &&
+      typeof asset.uri === 'string' &&
+      asset.uri.startsWith(FileSystem.cacheDirectory)
+    ) {
+      FileSystem.deleteAsync(asset.uri, { idempotent: true }).catch(() => {});
+    }
   }
-
-  const base64 = await readFileAsBase64Robust(asset.uri, asset.name);
-
-  return {
-    cancelled: false,
-    base64,
-    mimeType,
-    fileName: asset.name,
-  };
 }
 
 /**

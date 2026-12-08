@@ -7,9 +7,11 @@ import {
   StyleSheet,
   Keyboard,
 } from 'react-native';
+import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import { StableTextInput } from '../StableTextInput';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
+  ArrowLeft,
   Plus,
   Trash2,
   ArrowUpDown,
@@ -26,6 +28,7 @@ import {
   X,
   ChevronDown,
   ChevronUp,
+  ChevronRight,
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { Palette, Typography } from '../../theme/tokens';
@@ -40,9 +43,14 @@ import { useLastDefined } from '../../hooks/useLastDefined';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLocalAlert } from '../../hooks/useLocalAlert';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
-import { ModalHeader } from '../ModalHeader';
 import { CategoryIcon, AVAILABLE_ICONS } from '../CategoryIcon';
-import { triggerSmoothLayout } from '../MotionPrimitives';
+import {
+  triggerSmoothLayout,
+  ScalePressable,
+  AnimatedProgressBar,
+  StaggeredReveal,
+  AnimatedDisclosure,
+} from '../MotionPrimitives';
 import { POCKET_ICON_CATEGORIES } from './NewPocketModal';
 import { TransactionItemRow } from '../TransactionItemRow';
 import { BottomSheetModal } from '../BottomSheetModal';
@@ -57,6 +65,16 @@ const normalizeAccountType = (rawType?: string): AccountType => {
   if (t === 'credit card') return 'Credit Card';
   if (t === 'e-money' || t === 'emoney') return 'E-Money';
   return 'Bank';
+};
+
+const renderAccountTypeIcon = (rawType: string | undefined, size: number, color: string) => {
+  const t = (rawType || '').toLowerCase();
+  if (t === 'cash') return <Banknote size={size} color={color} />;
+  if (t === 'e-wallet' || t === 'ewallet') return <Smartphone size={size} color={color} />;
+  if (t === 'credit card') return <CreditCard size={size} color={color} />;
+  if (t === 'investment') return <TrendingUp size={size} color={color} />;
+  if (t === 'e-money' || t === 'emoney') return <ContactlessCardIcon size={size} color={color} />;
+  return <Building2 size={size} color={color} />;
 };
 
 interface AccountDetailModalProps {
@@ -173,6 +191,8 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
 
   const allocatedSum = currentPockets.reduce((sum, p) => sum + p.balance, 0);
   const unallocatedBal = Math.max(wallet.balance - allocatedSum, 0);
+  const allocatedPct =
+    wallet.balance > 0 ? Math.min(Math.max((allocatedSum / wallet.balance) * 100, 0), 100) : 0;
 
   const canSaveAccount = !!editName.trim() && !!editType.trim();
   const canSavePocket = !!pocketEditName.trim() && !!pocketEditIcon.trim();
@@ -217,665 +237,852 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     }
   };
 
+  const toggleAccountEdit = () => {
+    AppHaptics.light();
+    triggerSmoothLayout();
+    if (isRenaming) {
+      Keyboard.dismiss();
+    } else {
+      setEditName(wallet.name);
+      setEditType(normalizeAccountType(wallet.type));
+      setEditAccountNumber(wallet.accountNumber || '');
+    }
+    setIsRenaming((prev) => !prev);
+  };
+
+  const topWashHeight = 250 + insets.top;
+  const isModalOpen = Boolean(propWallet);
+
   return (
     <BottomSheetModal
-      visible={!!propWallet}
+      visible={isModalOpen}
       onClose={onClose}
       fullPage={true}
       presentation="push"
+      sheetStyle={styles.fullPageCanvas}
     >
-      <ModalHeader
-        title={walletDisplayName}
-        subtitle={`${wallet.currency}  ·  ${wallet.type}${wallet.accountNumber ? `  ·  ${wallet.accountNumber}` : ''}`}
-        onClose={onClose}
-        leadingIcon="back"
-      />
+      {/* Subtle Warm Editorial Wash fading smoothly into REKA Canvas */}
+      <View pointerEvents="none" style={[styles.topWashWrap, { height: topWashHeight }]}>
+        <Svg width="100%" height="100%" preserveAspectRatio="none">
+          <Defs>
+            <LinearGradient id="accountDetailTopWash" x1="0" y1="0" x2="0" y2="1">
+              <Stop offset="0" stopColor="#F5EAE0" stopOpacity="1" />
+              <Stop offset="0.58" stopColor="#F9F4ED" stopOpacity="0.7" />
+              <Stop offset="1" stopColor={Palette.canvas} stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill="url(#accountDetailTopWash)" />
+        </Svg>
+      </View>
+
+      {/* Floating Top Navigation Bar */}
+      <View style={[styles.topNavBar, { paddingTop: insets.top + 10 }]}>
+        <ScalePressable
+          contentStyle={styles.navCircleBtn}
+          scaleTo={0.9}
+          onPress={() => {
+            AppHaptics.light();
+            onClose();
+          }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+        >
+          <ArrowLeft size={19} color={Palette.ink} strokeWidth={2.1} />
+        </ScalePressable>
+
+        <View style={styles.topNavRightCluster}>
+          <View style={styles.currencyBadgePill}>
+            <Text style={styles.currencyBadgeText}>{wallet.currency}</Text>
+          </View>
+          <ScalePressable
+            contentStyle={[styles.navCircleBtn, isRenaming && styles.navCircleBtnActive]}
+            scaleTo={0.9}
+            onPress={toggleAccountEdit}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityRole="button"
+            accessibilityLabel={isRenaming ? 'Close edit account' : 'Edit account'}
+          >
+            {isRenaming ? (
+              <X size={18} color={Palette.white} strokeWidth={2.2} />
+            ) : (
+              <Edit3 size={17} color={Palette.ink} strokeWidth={2} />
+            )}
+          </ScalePressable>
+        </View>
+      </View>
 
       <KeyboardSafeContainer
         contentContainerStyle={styles.scrollContent}
-        extraBottomSpace={Math.max(insets.bottom, 20) + 20}
+        extraBottomSpace={Math.max(insets.bottom, 20) + 24}
       >
-              {/* Master Account Balance Breakdown Card */}
-              <View style={styles.summaryCard}>
-                <Text style={styles.summaryLabel}>Total Balance</Text>
-                <Text style={styles.summaryAmount}>
-                  {formatCurrency(wallet.balance, wallet.currency, privacyMode)}
-                </Text>
-
-                <View style={styles.divider} />
-
-                <View style={styles.splitRow}>
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>Main</Text>
-                    <Text style={[styles.splitValue, { color: Palette.ink }]}>
-                      {formatCurrency(unallocatedBal, wallet.currency, privacyMode)}
-                    </Text>
-                  </View>
-
-                  <View style={styles.splitDivider} />
-
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>Allocated</Text>
-                    <Text style={[styles.splitValue, { color: Palette.accentTeal }]}>
-                      {formatCurrency(allocatedSum, wallet.currency, privacyMode)}
-                    </Text>
-                    <Text style={styles.splitSub} numberOfLines={1} textBreakStrategy="simple">
-                      {`${currentPockets.length}\u00A0Pocket${currentPockets.length === 1 ? '' : 's'}`}
-                    </Text>
-                  </View>
+        {/* 1. Account Identity + Elevated Balance Card */}
+        <StaggeredReveal visible={isModalOpen} index={0}>
+          <View style={styles.heroCard}>
+            <View style={styles.heroIdentityRow}>
+              <View
+                style={[
+                  styles.accountAvatar,
+                  { backgroundColor: wallet.color || Palette.primary },
+                ]}
+              >
+                {renderAccountTypeIcon(wallet.type, 20, Palette.white)}
+              </View>
+              <View style={styles.heroIdentityTextCol}>
+                <Text style={styles.heroAccountName}>{walletDisplayName}</Text>
+                <View style={styles.heroMetaRow}>
+                  <Text style={styles.heroMetaType}>{wallet.type}</Text>
+                  {wallet.accountNumber ? (
+                    <>
+                      <Text style={styles.heroMetaDot}>·</Text>
+                      <Text style={styles.heroMetaNumber}>{wallet.accountNumber}</Text>
+                    </>
+                  ) : null}
                 </View>
               </View>
+            </View>
 
-              {/* Account Management Actions (Edit Account & Adjust Balance) */}
-              <View style={styles.accountActionRow}>
-                <TouchableOpacity
-                  style={[styles.accountActionBtn, isRenaming && styles.accountActionBtnActive]}
-                  onPress={() => {
-                    AppHaptics.light();
-                    if (isRenaming) {
-                      Keyboard.dismiss();
-                    } else {
-                      setEditName(wallet.name);
-                      setEditType(normalizeAccountType(wallet.type));
-                      setEditAccountNumber(wallet.accountNumber || '');
-                    }
-                    setIsRenaming((prev) => !prev);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Edit3 size={15} color={isRenaming ? Palette.primary : Palette.ink} />
-                  <Text
-                    style={[
-                      styles.accountActionBtnText,
-                      isRenaming && styles.accountActionBtnTextActive,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    Edit Account
-                  </Text>
-                </TouchableOpacity>
+            <View style={styles.heroBalanceBlock}>
+              <Text style={styles.heroBalanceLabel}>Total Balance</Text>
+              <Text
+                style={styles.heroBalanceValue}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.6}
+              >
+                {formatCurrency(wallet.balance, wallet.currency, privacyMode)}
+              </Text>
+            </View>
 
-                <TouchableOpacity
-                  style={styles.accountActionBtn}
-                  onPress={() => {
-                    AppHaptics.light();
-                    setIsRenaming(false);
-                    setShowAdjustAmountModal(true);
-                  }}
-                  activeOpacity={0.7}
+            {/* Animated Allocation Proportion Track */}
+            <AnimatedProgressBar
+              percentage={allocatedPct}
+              fillColor={Palette.accentTeal}
+              trackColor={Palette.surfaceSoft}
+              height={6}
+              borderRadius={3}
+              style={styles.allocationTrack}
+            />
+
+            {/* Main vs Allocated Breakdown */}
+            <View style={styles.splitRow}>
+              <View style={styles.splitCol}>
+                <View style={styles.splitLabelRow}>
+                  <View style={[styles.splitDot, { backgroundColor: Palette.ink }]} />
+                  <Text style={styles.splitLabel}>Main Balance</Text>
+                </View>
+                <Text
+                  style={styles.splitValue}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
                 >
-                  <SlidersHorizontal
-                    size={15}
-                    color={Palette.ink}
-                  />
-                  <Text style={styles.accountActionBtnText} numberOfLines={1}>
-                    Adjust Balance
-                  </Text>
-                </TouchableOpacity>
+                  {formatCurrency(unallocatedBal, wallet.currency, privacyMode)}
+                </Text>
               </View>
 
-              {onImportStatement ? (
-                <TouchableOpacity
-                  style={styles.importStatementActionBtn}
-                  onPress={() => {
-                    AppHaptics.light();
-                    setIsRenaming(false);
-                    onImportStatement(wallet);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <FileText size={15} color={Palette.ink} />
-                  <Text style={styles.accountActionBtnText} numberOfLines={1}>
-                    Import e-Statement
-                  </Text>
-                </TouchableOpacity>
-              ) : null}
+              <View style={styles.splitDivider} />
 
-              {/* Inline Form: Edit Account (Name, Note / Account Number, Category / Type) */}
-              {isRenaming && (
-                <View style={styles.editCard}>
-                  <View style={styles.editCardHeader}>
-                    <Edit3 size={15} color={Palette.primary} />
-                    <Text style={styles.editCardTitle}>Edit Account</Text>
+              <View style={[styles.splitCol, { alignItems: 'flex-end' }]}>
+                <View style={styles.splitLabelRow}>
+                  <View style={[styles.splitDot, { backgroundColor: Palette.accentTeal }]} />
+                  <Text style={styles.splitLabel}>
+                    {`Allocated (${currentPockets.length})`}
+                  </Text>
+                </View>
+                <Text
+                  style={[styles.splitValue, { color: '#1F7A54' }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.75}
+                >
+                  {formatCurrency(allocatedSum, wallet.currency, privacyMode)}
+                </Text>
+              </View>
+            </View>
+          </View>
+        </StaggeredReveal>
+
+        {/* 2. Collapsible Inline Edit Account Form */}
+        {isRenaming && (
+          <AnimatedDisclosure>
+            <View style={styles.editCard}>
+            <View style={styles.editCardHeaderRow}>
+              <View style={styles.editCardTitleCluster}>
+                <View style={styles.editCardIconTile}>
+                  <Edit3 size={14} color={Palette.primary} />
+                </View>
+                <Text style={styles.editCardTitle}>Edit Account Details</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setIsRenaming(false);
+                }}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel editing account"
+              >
+                <X size={16} color={Palette.muted} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.editFieldLabel}>
+              Account Name <Text style={styles.requiredStar}>*</Text>
+            </Text>
+            <StableTextInput
+              style={styles.editInput}
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Enter account name"
+              placeholderTextColor={Palette.mutedSoft}
+              returnKeyType="next"
+              submitBehavior="submit"
+              onSubmitEditing={() => accountNumberInputRef.current?.focus()}
+              maxLength={40}
+            />
+
+            <Text style={styles.editFieldLabel}>Note / Account Number</Text>
+            <StableTextInput
+              ref={accountNumberInputRef}
+              style={styles.editInput}
+              value={editAccountNumber}
+              onChangeText={setEditAccountNumber}
+              placeholder="e.g. 1234 5678 or short note"
+              placeholderTextColor={Palette.mutedSoft}
+              returnKeyType="done"
+              onSubmitEditing={Keyboard.dismiss}
+              maxLength={40}
+            />
+
+            <Text style={styles.editFieldLabel}>
+              Account Category <Text style={styles.requiredStar}>*</Text>
+            </Text>
+            <View style={styles.typeGrid2Col}>
+              {(
+                [
+                  { key: 'Bank' as const, label: 'Bank', Icon: Building2 },
+                  { key: 'E-Wallet' as const, label: 'E-Wallet', Icon: Smartphone },
+                  { key: 'Cash' as const, label: 'Cash', Icon: Banknote },
+                  { key: 'Investment' as const, label: 'Investment', Icon: TrendingUp },
+                  { key: 'Credit Card' as const, label: 'Credit Card', Icon: CreditCard },
+                  { key: 'E-Money' as const, label: 'E-Money', Icon: ContactlessCardIcon },
+                ] as const
+              ).map(({ key, label, Icon }) => {
+                const isSelected = editType.toLowerCase() === key.toLowerCase();
+                return (
+                  <TouchableOpacity
+                    key={key}
+                    style={[
+                      styles.typeOptionCard,
+                      isSelected && styles.typeOptionCardSelected,
+                    ]}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      setEditType(key);
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <View
+                      style={[
+                        styles.typeOptionIconBox,
+                        {
+                          backgroundColor: isSelected
+                            ? Palette.primary
+                            : Palette.surfaceSoft,
+                        },
+                      ]}
+                    >
+                      <Icon
+                        size={15}
+                        color={isSelected ? Palette.white : Palette.primary}
+                      />
+                    </View>
+                    <Text
+                      style={[
+                        styles.typeOptionLabel,
+                        isSelected && styles.typeOptionLabelSelected,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.editActionRow}>
+              <TouchableOpacity
+                style={styles.cancelEditBtn}
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setIsRenaming(false);
+                }}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.cancelEditBtnText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.saveEditBtn, !canSaveAccount && { opacity: 0.5 }]}
+                onPress={handleSaveRename}
+                disabled={!canSaveAccount}
+                activeOpacity={0.8}
+                accessibilityState={{ disabled: !canSaveAccount }}
+              >
+                <Check size={14} color={Palette.white} />
+                <Text style={styles.saveEditBtnText}>Save Changes</Text>
+              </TouchableOpacity>
+            </View>
+            </View>
+          </AnimatedDisclosure>
+        )}
+
+        {/* 3. Balanced Quick Actions Dock */}
+        <StaggeredReveal visible={isModalOpen} index={1}>
+          <View style={styles.quickActionDock}>
+            <ScalePressable
+              style={styles.quickActionWrap}
+              contentStyle={styles.quickActionTile}
+              scaleTo={0.94}
+              onPress={() => onOpenAddPocket(wallet)}
+              accessibilityRole="button"
+              accessibilityLabel={`Add pocket in ${walletDisplayName}`}
+            >
+              <View style={[styles.quickActionIconCircle, { backgroundColor: Palette.tintExpense }]}>
+                <Plus size={18} color={Palette.primary} strokeWidth={2.2} />
+              </View>
+              <Text style={styles.quickActionLabel} numberOfLines={1}>
+                New Pocket
+              </Text>
+            </ScalePressable>
+
+            <ScalePressable
+              style={styles.quickActionWrap}
+              contentStyle={styles.quickActionTile}
+              scaleTo={0.94}
+              onPress={() => {
+                AppHaptics.light();
+                setIsRenaming(false);
+                setShowAdjustAmountModal(true);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Adjust account balance"
+            >
+              <View style={[styles.quickActionIconCircle, { backgroundColor: Palette.surfaceSoft }]}>
+                <SlidersHorizontal size={17} color={Palette.ink} strokeWidth={2} />
+              </View>
+              <Text style={styles.quickActionLabel} numberOfLines={1}>
+                Adjust Balance
+              </Text>
+            </ScalePressable>
+
+            {onImportStatement ? (
+              <ScalePressable
+                style={styles.quickActionWrap}
+                contentStyle={styles.quickActionTile}
+                scaleTo={0.94}
+                onPress={() => {
+                  AppHaptics.light();
+                  setIsRenaming(false);
+                  onImportStatement(wallet);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Import e-Statement"
+              >
+                <View style={[styles.quickActionIconCircle, { backgroundColor: Palette.tintIncome }]}>
+                  <FileText size={17} color="#1F7A54" strokeWidth={2} />
+                </View>
+                <Text style={styles.quickActionLabel} numberOfLines={1}>
+                  e-Statement
+                </Text>
+              </ScalePressable>
+            ) : null}
+          </View>
+        </StaggeredReveal>
+
+        {/* 4. Pockets Section */}
+        <StaggeredReveal visible={isModalOpen} index={2}>
+          <View style={styles.sectionHeaderRow}>
+            <View style={styles.sectionTitleCluster}>
+              <Text style={styles.sectionTitle}>Pockets</Text>
+              <View style={styles.countBadge}>
+                <Text style={styles.countBadgeText}>{currentPockets.length}</Text>
+              </View>
+            </View>
+          </View>
+
+          {currentPockets.length === 0 ? (
+            <ScalePressable
+              contentStyle={styles.emptyCard}
+              scaleTo={0.98}
+              onPress={() => onOpenAddPocket(wallet)}
+            >
+              <View style={styles.emptyIconCircle}>
+                <Layers size={20} color={Palette.primary} />
+              </View>
+              <Text style={styles.emptyTitle}>No Pockets Yet</Text>
+              <Text style={styles.emptyDesc} textBreakStrategy="simple">
+                {`Set aside funds inside ${walletDisplayName} for goals, bills, or savings.`}
+              </Text>
+            </ScalePressable>
+          ) : (
+            currentPockets.map((p) => {
+              const isEditingThisPocket = editingPocketId === p.id;
+              const hasGoal = Boolean(p.targetAmount && p.targetAmount > 0);
+              const goalPct = hasGoal
+                ? Math.min(Math.round((p.balance / (p.targetAmount || 1)) * 100), 100)
+                : 0;
+              const goalWidth = hasGoal
+                ? Math.min(Math.max((p.balance / (p.targetAmount || 1)) * 100, 0), 100)
+                : 0;
+              const goalReached = hasGoal && p.balance >= (p.targetAmount || 0);
+
+              return (
+                <View
+                  key={p.id}
+                  style={[styles.pocketCard, isEditingThisPocket && styles.pocketCardEditing]}
+                >
+                  {/* Pocket Header: Icon + Name/Status (Left) | Balance (Right) */}
+                  <View style={styles.pocketHeaderRow}>
+                    <View style={styles.pocketIdentityLeft}>
+                      <View
+                        style={[
+                          styles.pocketIconBox,
+                          { backgroundColor: p.color || Palette.primary },
+                        ]}
+                      >
+                        <CategoryIcon
+                          name={isEditingThisPocket ? pocketEditIcon : p.icon}
+                          size={18}
+                          color={Palette.white}
+                        />
+                      </View>
+                      <View style={styles.pocketNameCol}>
+                        <Text style={styles.pocketTitle} numberOfLines={1}>
+                          {isEditingThisPocket ? pocketEditName || p.name : p.name}
+                        </Text>
+                        <Text style={styles.pocketSubMeta} numberOfLines={1}>
+                          {hasGoal
+                            ? goalReached
+                              ? 'Goal reached'
+                              : `${goalPct}% of target`
+                            : 'Allocated pocket'}
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.pocketBalanceRight}>
+                      <Text
+                        style={styles.pocketBalanceText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.78}
+                      >
+                        {formatCurrency(p.balance, wallet.currency, privacyMode)}
+                      </Text>
+                    </View>
                   </View>
 
-                  <Text style={styles.editFieldLabel}>Account Name <Text style={styles.requiredStar}>*</Text></Text>
-                  <StableTextInput
-                    style={styles.editInput}
-                    value={editName}
-                    onChangeText={setEditName}
-                    placeholder="Enter account name"
-                    placeholderTextColor={Palette.mutedSoft}
-                    returnKeyType="next"
-                    submitBehavior="submit"
-                    onSubmitEditing={() => accountNumberInputRef.current?.focus()}
-                    maxLength={40}
-                  />
-
-                  <Text style={styles.editFieldLabel}>Note / Account Number</Text>
-                  <StableTextInput
-                    ref={accountNumberInputRef}
-                    style={styles.editInput}
-                    value={editAccountNumber}
-                    onChangeText={setEditAccountNumber}
-                    placeholder="e.g. 1234 5678 or short note"
-                    placeholderTextColor={Palette.mutedSoft}
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                    maxLength={40}
-                  />
-
-                  <Text style={styles.editFieldLabel}>Account Category <Text style={styles.requiredStar}>*</Text></Text>
-                  <View style={styles.typeGrid2Col}>
-                    {(
-                      [
-                        { key: 'Bank' as const, label: 'Bank', Icon: Building2 },
-                        { key: 'E-Wallet' as const, label: 'E-Wallet', Icon: Smartphone },
-                        { key: 'Cash' as const, label: 'Cash', Icon: Banknote },
-                        { key: 'Investment' as const, label: 'Investment', Icon: TrendingUp },
-                        { key: 'Credit Card' as const, label: 'Credit Card', Icon: CreditCard },
-                        { key: 'E-Money' as const, label: 'E-Money', Icon: ContactlessCardIcon },
-                      ] as const
-                    ).map(({ key, label, Icon }) => {
-                      const isSelected = editType.toLowerCase() === key.toLowerCase();
-                      return (
-                        <TouchableOpacity
-                          key={key}
+                  {/* Animated Target Progress Bar (when goal is set) */}
+                  {hasGoal && p.targetAmount ? (
+                    <View style={styles.pocketGoalWrap}>
+                      <AnimatedProgressBar
+                        percentage={goalWidth}
+                        fillColor={goalReached ? Palette.success : p.color || Palette.primary}
+                        trackColor={Palette.surfaceSoft}
+                        height={6}
+                        borderRadius={3}
+                        style={styles.pocketGoalTrack}
+                      />
+                      <View style={styles.pocketGoalFooter}>
+                        <Text style={styles.pocketGoalTargetVal}>
+                          Target {formatCurrency(p.targetAmount, wallet.currency, privacyMode)}
+                        </Text>
+                        <Text
                           style={[
-                            styles.typeOptionCard,
-                            isSelected && styles.typeOptionCardSelected,
+                            styles.pocketGoalRemaining,
+                            goalReached && { color: '#1F7A54' },
                           ]}
+                        >
+                          {goalReached
+                            ? 'Completed'
+                            : `${formatCurrency(Math.max(p.targetAmount - p.balance, 0), wallet.currency, privacyMode)} left`}
+                        </Text>
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {/* Inline Pocket Editor OR Clean Action Footer */}
+                  {isEditingThisPocket ? (
+                    <AnimatedDisclosure>
+                      <View style={styles.pocketEditPanel}>
+                    <Text style={styles.editFieldLabel}>
+                      Pocket Name <Text style={styles.requiredStar}>*</Text>
+                    </Text>
+                    <StableTextInput
+                      style={[styles.editInput, styles.pocketEditInput]}
+                      value={pocketEditName}
+                      onChangeText={setPocketEditName}
+                      placeholder="Enter pocket name"
+                      placeholderTextColor={Palette.mutedSoft}
+                      returnKeyType="done"
+                      onSubmitEditing={Keyboard.dismiss}
+                      maxLength={30}
+                    />
+
+                    <Text style={styles.editFieldLabel}>Target Goal (Optional)</Text>
+                    <View style={styles.pocketTargetPickerRow}>
+                      <TouchableOpacity
+                        style={styles.pocketTargetPickerBox}
+                        onPress={() => {
+                          AppHaptics.light();
+                          Keyboard.dismiss();
+                          setShowPocketTargetModal(true);
+                        }}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          privacyMode
+                            ? 'Target goal, hidden'
+                            : `Target goal, ${pocketEditTarget || 'none'} ${wallet.currency}`
+                        }
+                      >
+                        <View style={styles.pocketTargetPrefixTag}>
+                          <Text style={styles.pocketTargetPrefixText}>
+                            {wallet.currency === 'IDR' ? 'Rp' : '$'}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.pocketTargetValue,
+                            !pocketEditTarget && styles.pocketTargetPlaceholder,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {pocketEditTarget ||
+                            (wallet.currency === 'IDR'
+                              ? '0 (no target)'
+                              : '0.00 (no target)')}
+                        </Text>
+                      </TouchableOpacity>
+                      {pocketEditTarget ? (
+                        <TouchableOpacity
+                          style={styles.pocketTargetClearBtn}
                           onPress={() => {
                             AppHaptics.selection();
-                            setEditType(key);
+                            setPocketEditTarget('');
                           }}
-                          activeOpacity={0.8}
+                          activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityLabel="Clear target goal"
+                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                         >
-                          <View
-                            style={[
-                              styles.typeOptionIconBox,
-                              {
-                                backgroundColor: isSelected
-                                  ? Palette.primary
-                                  : Palette.surfaceSoft,
-                              },
-                            ]}
-                          >
-                            <Icon
-                              size={15}
-                              color={isSelected ? Palette.white : Palette.primary}
-                            />
-                          </View>
-                          <Text
-                            style={[
-                              styles.typeOptionLabel,
-                              isSelected && styles.typeOptionLabelSelected,
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {label}
-                          </Text>
+                          <X size={15} color={Palette.muted} />
                         </TouchableOpacity>
-                      );
-                    })}
-                  </View>
+                      ) : null}
+                    </View>
 
-                  <View style={styles.editActionRow}>
-                    <TouchableOpacity
-                      style={styles.cancelEditBtn}
-                      onPress={() => {
-                        Keyboard.dismiss();
-                        setIsRenaming(false);
-                      }}
-                      activeOpacity={0.7}
+                    <Text style={styles.editFieldLabel}>
+                      Pocket Icon <Text style={styles.requiredStar}>*</Text>
+                    </Text>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      keyboardShouldPersistTaps="handled"
+                      style={styles.pocketIconFilterScroll}
+                      contentContainerStyle={styles.pocketIconFilterContent}
                     >
-                      <Text style={styles.cancelEditBtnText}>Cancel</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.saveEditBtn, !canSaveAccount && { opacity: 0.5 }]}
-                      onPress={handleSaveRename}
-                      disabled={!canSaveAccount}
-                      activeOpacity={0.8}
-                      accessibilityState={{ disabled: !canSaveAccount }}
-                    >
-                      <Check size={14} color={Palette.white} />
-                      <Text style={styles.saveEditBtnText}>Save Changes</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-
-              {/* Sub-Accounts / Pockets Header & Action */}
-              <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle} numberOfLines={1} textBreakStrategy="simple">
-                  {`Pockets (${currentPockets.length})`}
-                </Text>
-              </View>
-
-              <TouchableOpacity
-                style={styles.addPocketBtn}
-                onPress={() => onOpenAddPocket(wallet)}
-                activeOpacity={0.85}
-              >
-                <Plus size={18} color={Palette.white} style={{ marginRight: 8 }} />
-                <Text
-                  style={styles.addPocketBtnText}
-                  numberOfLines={1}
-                  ellipsizeMode="tail"
-                  textBreakStrategy="simple"
-                >
-                  {`Add\u00A0Pocket\u00A0in\u00A0${walletDisplayName.replace(/\s+/g, '\u00A0')}\u00A0`}
-                </Text>
-              </TouchableOpacity>
-
-              {/* Pockets List */}
-              {currentPockets.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <Layers size={28} color={Palette.mutedSoft} />
-                  <Text style={styles.emptyTitle}>No Pocket Yet</Text>
-                  <Text style={styles.emptyDesc} textBreakStrategy="simple">
-                    {`Allocate funds from ${walletDisplayName} for budgets etc.`}
-                  </Text>
-                </View>
-              ) : (
-                currentPockets.map((p) => {
-                  const isEditingThisPocket = editingPocketId === p.id;
-                  return (
-                    <View key={p.id} style={styles.pocketCard}>
-                      <View style={styles.pocketTopRow}>
-                        <View style={styles.pocketLeft}>
-                          <View style={[styles.pocketIconBox, { backgroundColor: p.color }]}>
-                            <CategoryIcon
-                              name={isEditingThisPocket ? pocketEditIcon : p.icon}
-                              size={18}
-                              color={Palette.white}
-                            />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                              <Text style={styles.pocketTitle}>
-                                {isEditingThisPocket ? pocketEditName || p.name : p.name}
-                              </Text>
-                              <TouchableOpacity
-                                onPress={() => {
-                                  AppHaptics.light();
-                                  if (isEditingThisPocket) {
-                                    setEditingPocketId(null);
-                                  } else {
-                                    setEditingPocketId(p.id);
-                                    setPocketEditName(p.name);
-                                    setPocketEditIcon(p.icon || 'Briefcase');
-                                    setPocketEditTarget(
-                                      p.targetAmount && p.targetAmount > 0
-                                        ? formatCurrencyNumberForInput(
-                                            p.targetAmount,
-                                            wallet.currency
-                                          )
-                                        : ''
-                                    );
-                                    setPocketIconGroupKey('all');
-                                  }
-                                }}
-                                style={{ marginLeft: 6, padding: 3 }}
-                                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                              >
-                                <Edit3
-                                  size={12}
-                                  color={isEditingThisPocket ? Palette.primary : Palette.muted}
-                                />
-                              </TouchableOpacity>
-                            </View>
-                          </View>
-                        </View>
-
-                        <TouchableOpacity
-                          style={styles.deletePocketBtn}
-                          onPress={() => onDeletePocket(p)}
-                          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                      <TouchableOpacity
+                        style={[
+                          styles.pocketIconFilterChip,
+                          pocketIconGroupKey === 'all' && styles.pocketIconFilterChipActive,
+                        ]}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          setPocketIconGroupKey('all');
+                        }}
+                        activeOpacity={0.7}
+                      >
+                        <Text
+                          style={[
+                            styles.pocketIconFilterChipText,
+                            pocketIconGroupKey === 'all' &&
+                              styles.pocketIconFilterChipTextActive,
+                          ]}
                         >
-                          <Trash2 size={16} color={Palette.error} />
-                        </TouchableOpacity>
-                      </View>
-
-                      {isEditingThisPocket && (
-                        <View style={styles.pocketEditPanel}>
-                          <Text style={styles.editFieldLabel}>Pocket Name <Text style={styles.requiredStar}>*</Text></Text>
-                          <StableTextInput
-                            style={styles.editInput}
-                            value={pocketEditName}
-                            onChangeText={setPocketEditName}
-                            placeholder="Enter pocket name"
-                            placeholderTextColor={Palette.mutedSoft}
-                            returnKeyType="done"
-                            onSubmitEditing={Keyboard.dismiss}
-                            maxLength={30}
-                          />
-
-                          <Text style={styles.editFieldLabel}>Target Goal (Optional)</Text>
-                          <View style={styles.pocketTargetPickerRow}>
-                            <TouchableOpacity
-                              style={styles.pocketTargetPickerBox}
-                              onPress={() => {
-                                AppHaptics.light();
-                                Keyboard.dismiss();
-                                setShowPocketTargetModal(true);
-                              }}
-                              activeOpacity={0.8}
-                              accessibilityRole="button"
-                              accessibilityLabel={`Target goal, ${pocketEditTarget || 'none'} ${wallet.currency}`}
-                            >
-                              <View style={styles.pocketTargetPrefixTag}>
-                                <Text style={styles.pocketTargetPrefixText}>
-                                  {wallet.currency === 'IDR' ? 'Rp' : '$'}
-                                </Text>
-                              </View>
-                              <Text
-                                style={[
-                                  styles.pocketTargetValue,
-                                  !pocketEditTarget && styles.pocketTargetPlaceholder,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {pocketEditTarget ||
-                                  (wallet.currency === 'IDR'
-                                    ? '0 (no target)'
-                                    : '0.00 (no target)')}
-                              </Text>
-                            </TouchableOpacity>
-                            {pocketEditTarget ? (
-                              <TouchableOpacity
-                                style={styles.pocketTargetClearBtn}
-                                onPress={() => {
-                                  AppHaptics.selection();
-                                  setPocketEditTarget('');
-                                }}
-                                activeOpacity={0.75}
-                                accessibilityRole="button"
-                                accessibilityLabel="Clear target goal"
-                                hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                              >
-                                <X size={15} color={Palette.muted} />
-                              </TouchableOpacity>
-                            ) : null}
-                          </View>
-
-                          <Text style={styles.editFieldLabel}>Pocket Icon <Text style={styles.requiredStar}>*</Text></Text>
-                          <ScrollView
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            keyboardShouldPersistTaps="handled"
-                            style={styles.pocketIconFilterScroll}
-                            contentContainerStyle={styles.pocketIconFilterContent}
+                          All
+                        </Text>
+                      </TouchableOpacity>
+                      {POCKET_ICON_CATEGORIES.map((cat) => {
+                        const isActive = pocketIconGroupKey === cat.key;
+                        return (
+                          <TouchableOpacity
+                            key={cat.key}
+                            style={[
+                              styles.pocketIconFilterChip,
+                              isActive && styles.pocketIconFilterChipActive,
+                            ]}
+                            onPress={() => {
+                              AppHaptics.selection();
+                              setPocketIconGroupKey(cat.key);
+                            }}
+                            activeOpacity={0.7}
                           >
-                            <TouchableOpacity
+                            <Text
                               style={[
-                                styles.pocketIconFilterChip,
-                                pocketIconGroupKey === 'all' && styles.pocketIconFilterChipActive,
+                                styles.pocketIconFilterChipText,
+                                isActive && styles.pocketIconFilterChipTextActive,
                               ]}
-                              onPress={() => {
-                                AppHaptics.selection();
-                                setPocketIconGroupKey('all');
-                              }}
-                              activeOpacity={0.7}
                             >
-                              <Text
-                                style={[
-                                  styles.pocketIconFilterChipText,
-                                  pocketIconGroupKey === 'all' &&
-                                    styles.pocketIconFilterChipTextActive,
-                                ]}
-                              >
-                                All
-                              </Text>
-                            </TouchableOpacity>
-                            {POCKET_ICON_CATEGORIES.map((cat) => {
-                              const isActive = pocketIconGroupKey === cat.key;
+                              {cat.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+
+                    <View style={styles.pocketIconScrollBox}>
+                      <ScrollView
+                        style={styles.pocketIconScrollView}
+                        contentContainerStyle={styles.pocketIconGridContent}
+                        nestedScrollEnabled={true}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
+                      >
+                        {pocketIconRows.map((row, rowIdx) => (
+                          <View key={`p-icon-row-${rowIdx}`} style={styles.pocketIconRow}>
+                            {row.map((iconName) => {
+                              const isIconSelected = pocketEditIcon === iconName;
                               return (
                                 <TouchableOpacity
-                                  key={cat.key}
+                                  key={iconName}
                                   style={[
-                                    styles.pocketIconFilterChip,
-                                    isActive && styles.pocketIconFilterChipActive,
+                                    styles.pocketIconOptionBtn,
+                                    isIconSelected && styles.pocketIconOptionBtnSelected,
                                   ]}
                                   onPress={() => {
                                     AppHaptics.selection();
-                                    setPocketIconGroupKey(cat.key);
+                                    setPocketEditIcon(iconName);
                                   }}
-                                  activeOpacity={0.7}
+                                  activeOpacity={0.75}
                                 >
-                                  <Text
-                                    style={[
-                                      styles.pocketIconFilterChipText,
-                                      isActive && styles.pocketIconFilterChipTextActive,
-                                    ]}
-                                  >
-                                    {cat.name}
-                                  </Text>
+                                  <CategoryIcon
+                                    name={iconName}
+                                    size={19}
+                                    color={isIconSelected ? Palette.white : Palette.ink}
+                                  />
                                 </TouchableOpacity>
                               );
                             })}
-                          </ScrollView>
-
-                          <View style={styles.pocketIconScrollBox}>
-                            <ScrollView
-                              style={styles.pocketIconScrollView}
-                              contentContainerStyle={styles.pocketIconGridContent}
-                              nestedScrollEnabled={true}
-                              keyboardShouldPersistTaps="handled"
-                              showsVerticalScrollIndicator={false}
-                            >
-                              {pocketIconRows.map((row, rowIdx) => (
-                                <View key={`p-icon-row-${rowIdx}`} style={styles.pocketIconRow}>
-                                  {row.map((iconName) => {
-                                    const isIconSelected = pocketEditIcon === iconName;
-                                    return (
-                                      <TouchableOpacity
-                                        key={iconName}
-                                        style={[
-                                          styles.pocketIconOptionBtn,
-                                          isIconSelected && styles.pocketIconOptionBtnSelected,
-                                        ]}
-                                        onPress={() => {
-                                          AppHaptics.selection();
-                                          setPocketEditIcon(iconName);
-                                        }}
-                                        activeOpacity={0.75}
-                                      >
-                                        <CategoryIcon
-                                          name={iconName}
-                                          size={19}
-                                          color={isIconSelected ? Palette.white : Palette.ink}
-                                        />
-                                      </TouchableOpacity>
-                                    );
-                                  })}
-                                  {row.length < 6 &&
-                                    Array.from({ length: 6 - row.length }).map((_, idx) => (
-                                      <View
-                                        key={`p-icon-placeholder-${idx}`}
-                                        style={styles.pocketIconPlaceholder}
-                                      />
-                                    ))}
-                                </View>
+                            {row.length < 6 &&
+                              Array.from({ length: 6 - row.length }).map((_, idx) => (
+                                <View
+                                  key={`p-icon-placeholder-${idx}`}
+                                  style={styles.pocketIconPlaceholder}
+                                />
                               ))}
-                            </ScrollView>
                           </View>
-
-                          <View style={[styles.editActionRow, { marginTop: 10 }]}>
-                            <TouchableOpacity
-                              style={styles.cancelEditBtn}
-                              onPress={() => {
-                                Keyboard.dismiss();
-                                setEditingPocketId(null);
-                              }}
-                              activeOpacity={0.7}
-                            >
-                              <Text style={styles.cancelEditBtnText}>Cancel</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={[styles.saveEditBtn, !canSavePocket && { opacity: 0.5 }]}
-                              onPress={() => handleSavePocketRename(p.id)}
-                              disabled={!canSavePocket}
-                              activeOpacity={0.8}
-                              accessibilityState={{ disabled: !canSavePocket }}
-                            >
-                              <Check size={14} color={Palette.white} />
-                              <Text style={styles.saveEditBtnText}>Save Pocket</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      )}
-
-                      <View style={styles.pocketMiddleRow}>
-                        <Text style={styles.pocketCaption}>Allocated Balance</Text>
-                        <Text style={styles.pocketBalanceText}>
-                          {formatCurrency(p.balance, wallet.currency, privacyMode)}
-                        </Text>
-                      </View>
-
-                      {p.targetAmount && p.targetAmount > 0 ? (
-                        <View style={styles.pocketGoalSection}>
-                          <View style={styles.pocketGoalHeader}>
-                            <Text style={styles.pocketGoalLabel}>Target Goal</Text>
-                            <Text style={styles.pocketGoalRatio}>
-                              {Math.min(Math.round((p.balance / p.targetAmount) * 100), 100)}%
-                            </Text>
-                          </View>
-                          <View style={styles.pocketGoalTrack}>
-                            <View
-                              style={[
-                                styles.pocketGoalBar,
-                                {
-                                  width: `${Math.min(Math.max((p.balance / p.targetAmount) * 100, 0), 100)}%`,
-                                  backgroundColor: p.color || Palette.primary,
-                                },
-                              ]}
-                            />
-                          </View>
-                          <View style={styles.pocketGoalFooter}>
-                            <Text style={styles.pocketGoalTargetVal}>
-                              Target: {formatCurrency(p.targetAmount, wallet.currency, privacyMode)}
-                            </Text>
-                            <Text style={styles.pocketGoalRemaining}>
-                              {p.balance >= p.targetAmount
-                                ? 'Goal Reached'
-                                : `${formatCurrency(Math.max(p.targetAmount - p.balance, 0), wallet.currency, privacyMode)} left`}
-                            </Text>
-                          </View>
-                        </View>
-                      ) : null}
-
-                      <View style={styles.pocketActionRow}>
-                        <TouchableOpacity
-                          style={styles.pocketActionBtn}
-                          onPress={() => onAdjustPocket(p, wallet)}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Move funds between pocket and account"
-                        >
-                          <ArrowUpDown size={14} color={Palette.primary} style={{ marginRight: 6 }} />
-                          <Text style={styles.pocketActionBtnText} numberOfLines={1}>
-                            Move Funds
-                          </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          style={styles.pocketActionBtn}
-                          onPress={() => {
-                            AppHaptics.light();
-                            setAdjustingPocket(p);
-                          }}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityLabel="Directly adjust pocket balance"
-                        >
-                          <SlidersHorizontal size={14} color={Palette.ink} style={{ marginRight: 6 }} />
-                          <Text style={styles.pocketActionBtnText} numberOfLines={1}>
-                            Adjust Balance
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
+                        ))}
+                      </ScrollView>
                     </View>
-                  );
-                })
-              )}
 
-              {/* Account Activity / Transactions */}
-              <View style={styles.activityHeaderRow}>
-                <Text style={styles.sectionTitle} numberOfLines={1} textBreakStrategy="simple">
-                  {`Activity (${currentTransactions.length})`}
-                </Text>
-                {currentTransactions.length > 10 ? (
-                  <Text style={styles.activityCountHint}>
-                    {showAllActivity
-                      ? `All ${currentTransactions.length} shown`
-                      : `Latest 10 of ${currentTransactions.length}`}
-                  </Text>
-                ) : null}
-              </View>
+                      <View style={[styles.editActionRow, { marginTop: 12 }]}>
+                        <TouchableOpacity
+                          style={styles.cancelEditBtn}
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setEditingPocketId(null);
+                          }}
+                          activeOpacity={0.7}
+                        >
+                          <Text style={styles.cancelEditBtnText}>Cancel</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.saveEditBtn, !canSavePocket && { opacity: 0.5 }]}
+                          onPress={() => handleSavePocketRename(p.id)}
+                          disabled={!canSavePocket}
+                          activeOpacity={0.8}
+                          accessibilityState={{ disabled: !canSavePocket }}
+                        >
+                          <Check size={14} color={Palette.white} />
+                          <Text style={styles.saveEditBtnText}>Save Pocket</Text>
+                        </TouchableOpacity>
+                      </View>
+                      </View>
+                    </AnimatedDisclosure>
+                  ) : (
+                    <View style={styles.pocketFooterBar}>
+                      <ScalePressable
+                        style={styles.pocketActionWrap}
+                        contentStyle={[styles.pocketActionBtn, styles.pocketMoveBtn]}
+                        scaleTo={0.95}
+                        onPress={() => onAdjustPocket(p, wallet)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Move funds between pocket and account"
+                      >
+                        <ArrowUpDown size={13} color={Palette.primary} style={{ marginRight: 5 }} />
+                        <Text style={styles.pocketMoveBtnText} numberOfLines={1}>
+                          Move Funds
+                        </Text>
+                      </ScalePressable>
 
-              {currentTransactions.length === 0 ? (
-                <View style={styles.emptyCard}>
-                  <CreditCard size={28} color={Palette.mutedSoft} />
-                  <Text style={styles.emptyTitle}>No Transactions Yet</Text>
-                  <Text style={styles.emptyDesc} textBreakStrategy="simple">
-                    {`Transactions linked to ${walletDisplayName} will appear here.`}
-                  </Text>
+                      <ScalePressable
+                        style={styles.pocketActionWrap}
+                        contentStyle={styles.pocketActionBtn}
+                        scaleTo={0.95}
+                        onPress={() => {
+                          AppHaptics.light();
+                          setAdjustingPocket(p);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel="Directly adjust pocket balance"
+                      >
+                        <SlidersHorizontal size={13} color={Palette.ink} style={{ marginRight: 5 }} />
+                        <Text style={styles.pocketActionBtnText} numberOfLines={1}>
+                          Adjust
+                        </Text>
+                      </ScalePressable>
+
+                      <ScalePressable
+                        contentStyle={styles.pocketIconActionBtn}
+                        scaleTo={0.9}
+                        onPress={() => {
+                          AppHaptics.light();
+                          triggerSmoothLayout();
+                          setEditingPocketId(p.id);
+                          setPocketEditName(p.name);
+                          setPocketEditIcon(p.icon || 'Briefcase');
+                          setPocketEditTarget(
+                            p.targetAmount && p.targetAmount > 0
+                              ? formatCurrencyNumberForInput(p.targetAmount, wallet.currency)
+                              : ''
+                          );
+                          setPocketIconGroupKey('all');
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit pocket ${p.name}`}
+                        hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                      >
+                        <Edit3 size={14} color={Palette.muted} />
+                      </ScalePressable>
+
+                      <ScalePressable
+                        contentStyle={[styles.pocketIconActionBtn, styles.pocketDeleteIconBtn]}
+                        scaleTo={0.9}
+                        onPress={() => onDeletePocket(p)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete pocket ${p.name}`}
+                        hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+                      >
+                        <Trash2 size={14} color={Palette.error} />
+                      </ScalePressable>
+                    </View>
+                  )}
                 </View>
-              ) : (
-                <>
-                  {(showAllActivity ? currentTransactions : currentTransactions.slice(0, 10)).map((tx) => (
-                    <TransactionItemRow
-                      key={tx.id}
-                      transaction={tx}
-                      categoryIcon={getCategoryIconName(tx.category, tx.type)}
-                      walletName={walletDisplayName}
-                      pocketName={getPocketName(tx.pocketId)}
-                      privacyMode={privacyMode}
-                      onPress={onSelectTransaction}
-                    />
-                  ))}
-                  {currentTransactions.length > 10 ? (
-                    <TouchableOpacity
-                      style={styles.showAllActivityBtn}
-                      onPress={() => {
-                        AppHaptics.selection();
-                        triggerSmoothLayout();
-                        setShowAllActivity((prev) => !prev);
-                      }}
-                      activeOpacity={0.8}
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        showAllActivity
-                          ? 'Show latest 10 transactions'
-                          : `Show all ${currentTransactions.length} transactions`
-                      }
-                    >
-                      <Text style={styles.showAllActivityBtnText}>
-                        {showAllActivity
-                          ? 'Show Latest 10'
-                          : `Show All ${currentTransactions.length} Transactions`}
-                      </Text>
-                      {showAllActivity ? (
-                        <ChevronUp size={15} color={Palette.primary} />
-                      ) : (
-                        <ChevronDown size={15} color={Palette.primary} />
-                      )}
-                    </TouchableOpacity>
-                  ) : null}
-                </>
-              )}
+              );
+            })
+          )}
+        </StaggeredReveal>
 
-              {/* Delete Account */}
-              <TouchableOpacity
-                style={styles.deleteAccountBtn}
-                onPress={() => onDeleteWallet(wallet)}
-                activeOpacity={0.8}
-              >
-                <Trash2 size={16} color={Palette.error} style={{ marginRight: 6 }} />
-                <Text style={styles.deleteAccountText}>Delete Account</Text>
-              </TouchableOpacity>
-            </KeyboardSafeContainer>
+        {/* 5. Account Activity / Transactions */}
+        <StaggeredReveal visible={isModalOpen} index={3}>
+          <View style={[styles.sectionHeaderRow, { marginTop: 18 }]}>
+            <View style={styles.sectionTitleCluster}>
+              <Text style={styles.sectionTitle}>Activity</Text>
+              <View style={styles.countBadge}>
+                <Text style={styles.countBadgeText}>{currentTransactions.length}</Text>
+              </View>
+            </View>
+            {currentTransactions.length > 10 ? (
+              <Text style={styles.activityCountHint}>
+                {showAllActivity
+                  ? `All ${currentTransactions.length}`
+                  : `Latest 10 of ${currentTransactions.length}`}
+              </Text>
+            ) : null}
+          </View>
+
+          {currentTransactions.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <View style={[styles.emptyIconCircle, { backgroundColor: Palette.surfaceSoft }]}>
+                <CreditCard size={20} color={Palette.muted} />
+              </View>
+              <Text style={styles.emptyTitle}>No Activity Yet</Text>
+              <Text style={styles.emptyDesc} textBreakStrategy="simple">
+                {`Transactions linked to ${walletDisplayName} will appear here.`}
+              </Text>
+            </View>
+          ) : (
+            <>
+              {(showAllActivity ? currentTransactions : currentTransactions.slice(0, 10)).map((tx) => (
+                <TransactionItemRow
+                  key={tx.id}
+                  transaction={tx}
+                  categoryIcon={getCategoryIconName(tx.category, tx.type)}
+                  walletName={walletDisplayName}
+                  pocketName={getPocketName(tx.pocketId)}
+                  privacyMode={privacyMode}
+                  onPress={onSelectTransaction}
+                />
+              ))}
+              {currentTransactions.length > 10 ? (
+                <ScalePressable
+                  contentStyle={styles.showAllActivityBtn}
+                  scaleTo={0.97}
+                  onPress={() => {
+                    AppHaptics.selection();
+                    triggerSmoothLayout();
+                    setShowAllActivity((prev) => !prev);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    showAllActivity
+                      ? 'Show latest 10 transactions'
+                      : `Show all ${currentTransactions.length} transactions`
+                  }
+                >
+                  <Text style={styles.showAllActivityBtnText}>
+                    {showAllActivity
+                      ? 'Show Latest 10'
+                      : `Show All ${currentTransactions.length} Transactions`}
+                  </Text>
+                  {showAllActivity ? (
+                    <ChevronUp size={15} color={Palette.primary} />
+                  ) : (
+                    <ChevronDown size={15} color={Palette.primary} />
+                  )}
+                </ScalePressable>
+              ) : null}
+            </>
+          )}
+        </StaggeredReveal>
+
+        {/* 6. Refined Danger Zone (consistent with SettingsModal) */}
+        <StaggeredReveal visible={isModalOpen} index={4}>
+          <Text style={styles.dangerGroupLabel}>Danger Zone</Text>
+          <View style={styles.dangerCard}>
+            <ScalePressable
+              contentStyle={styles.dangerRow}
+              scaleTo={0.985}
+              onPress={() => onDeleteWallet(wallet)}
+              accessibilityRole="button"
+              accessibilityLabel={`Delete account ${walletDisplayName}`}
+            >
+              <View style={styles.dangerIconTile}>
+                <Trash2 size={16} color={Palette.error} />
+              </View>
+              <View style={styles.dangerTextCol}>
+                <Text style={styles.dangerRowTitle}>Delete Account</Text>
+                <Text style={styles.dangerRowSubtitle}>
+                  Remove account & preserve archived history
+                </Text>
+              </View>
+              <ChevronRight size={16} color={Palette.error} />
+            </ScalePressable>
+          </View>
+        </StaggeredReveal>
+      </KeyboardSafeContainer>
 
       <AmountInputModal
         visible={showAdjustAmountModal}
@@ -889,7 +1096,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           if (allocatedSum > 0 && num < allocatedSum - (wallet.currency === 'USD' ? 0.0001 : 0)) {
             showAlert(
               'Balance Below Allocated Pockets',
-              `${formatCurrency(allocatedSum, wallet.currency)} is allocated inside pockets in "${walletDisplayName}". Release funds from pockets first before setting the account balance below ${formatCurrency(allocatedSum, wallet.currency)}.`,
+              `${formatCurrency(allocatedSum, wallet.currency, privacyMode)} is allocated inside pockets in "${walletDisplayName}". Release funds from pockets first before setting the account balance below ${formatCurrency(allocatedSum, wallet.currency, privacyMode)}.`,
               undefined,
               'warning'
             );
@@ -898,7 +1105,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           // Overwriting a balance is destructive: always confirm the new value
           showAlert(
             'Update Balance',
-            `Set "${walletDisplayName}" balance to ${formatCurrency(num, wallet.currency)}? This replaces the current balance.`,
+            `Set "${walletDisplayName}" balance to ${formatCurrency(num, wallet.currency, privacyMode)}? This replaces the current balance.`,
             [
               { text: 'Cancel', style: 'cancel' },
               {
@@ -931,16 +1138,17 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           setAdjustingPocket(null);
           if (!targetPocket || !onDirectAdjustPocketBalance) return;
           const delta = num - targetPocket.balance;
-          const deltaStr =
-            delta > 0
-              ? `+${formatCurrency(delta, wallet.currency)}`
-              : delta < 0
-              ? `-${formatCurrency(Math.abs(delta), wallet.currency)}`
-              : '0';
+          const deltaStr = privacyMode
+            ? '••••••'
+            : delta > 0
+            ? `+${formatCurrency(delta, wallet.currency)}`
+            : delta < 0
+            ? `-${formatCurrency(Math.abs(delta), wallet.currency)}`
+            : '0';
 
           showAlert(
             'Adjust Pocket Balance',
-            `Set "${targetPocket.name}" balance to ${formatCurrency(num, wallet.currency)}? (${deltaStr})\n\nTotal ${walletDisplayName} balance will automatically adjust by ${deltaStr} while keeping unallocated free balance intact.`,
+            `Set "${targetPocket.name}" balance to ${formatCurrency(num, wallet.currency, privacyMode)}? (${deltaStr})\n\nTotal ${walletDisplayName} balance will automatically adjust by ${deltaStr} while keeping unallocated free balance intact.`,
             [
               { text: 'Cancel', style: 'cancel' },
               {
@@ -987,36 +1195,146 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 16,
+  fullPageCanvas: {
+    backgroundColor: Palette.canvas,
+    paddingTop: 0,
   },
-  summaryCard: {
+  topWashWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  topNavBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 10,
+  },
+  topNavRightCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  navCircleBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: Palette.hairline,
+    shadowColor: '#141413',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    elevation: 2,
   },
-  summaryLabel: {
-    ...Typography.caption,
+  navCircleBtnActive: {
+    backgroundColor: Palette.primary,
+    borderColor: Palette.primary,
+  },
+  currencyBadgePill: {
+    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  currencyBadgeText: {
+    ...Typography.code,
     fontSize: 11,
+    fontWeight: '700',
     color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.4,
   },
-  summaryAmount: {
-    ...Typography.mono,
-    fontSize: 22,
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+  },
+
+  // 1. Account Hero Card
+  heroCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 22,
+    padding: 18,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    shadowColor: '#141413',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.04,
+    shadowRadius: 12,
+    elevation: 2,
+  },
+  heroIdentityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 18,
+  },
+  accountAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  heroIdentityTextCol: {
+    flex: 1,
+  },
+  heroAccountName: {
+    ...Typography.heading,
+    fontSize: 18,
     fontWeight: '700',
     color: Palette.ink,
-    marginTop: 4,
+    lineHeight: 22,
   },
-  divider: {
-    height: 1,
-    backgroundColor: Palette.hairline,
-    marginVertical: 12,
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 5,
+    marginTop: 2,
+  },
+  heroMetaType: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  heroMetaDot: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.mutedSoft,
+  },
+  heroMetaNumber: {
+    ...Typography.code,
+    fontSize: 11.5,
+    color: Palette.muted,
+  },
+  heroBalanceBlock: {
+    marginBottom: 14,
+  },
+  heroBalanceLabel: {
+    ...Typography.label,
+    fontSize: 10.5,
+    color: Palette.muted,
+    marginBottom: 4,
+  },
+  heroBalanceValue: {
+    ...Typography.display,
+    fontSize: 30,
+    fontWeight: '700',
+    color: Palette.ink,
+    letterSpacing: -0.8,
+  },
+  allocationTrack: {
+    marginBottom: 14,
   },
   splitRow: {
     flexDirection: 'row',
@@ -1027,37 +1345,99 @@ const styles = StyleSheet.create({
   },
   splitDivider: {
     width: 1,
-    height: 36,
-    backgroundColor: Palette.hairline,
+    height: 30,
+    backgroundColor: Palette.hairlineSoft,
     marginHorizontal: 12,
+  },
+  splitLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 3,
+  },
+  splitDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   splitLabel: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.muted,
   },
   splitValue: {
     ...Typography.mono,
-    fontSize: 14,
-    fontWeight: '600',
-    marginTop: 2,
+    fontSize: 14.5,
+    fontWeight: '700',
+    color: Palette.ink,
   },
-  splitSub: {
+
+  // 2. Quick Actions Dock
+  quickActionDock: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 20,
+  },
+  quickActionWrap: {
+    flex: 1,
+  },
+  quickActionTile: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    gap: 7,
+  },
+  quickActionIconCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  quickActionLabel: {
     ...Typography.caption,
-    fontSize: 11,
-    color: Palette.mutedSoft,
-    marginTop: 1,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.ink,
   },
-  sectionHeader: {
-    marginBottom: 8,
-  },
-  activityHeaderRow: {
+
+  // 3. Section Headers
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 20,
     marginBottom: 10,
     gap: 8,
+  },
+  sectionTitleCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  sectionTitle: {
+    ...Typography.subheading,
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  countBadge: {
+    backgroundColor: Palette.surfaceSoft,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 7,
+    paddingVertical: 1.5,
+    borderRadius: 999,
+  },
+  countBadgeText: {
+    ...Typography.code,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
   },
   activityCountHint: {
     ...Typography.caption,
@@ -1074,8 +1454,8 @@ const styles = StyleSheet.create({
     borderColor: Palette.hairline,
     borderRadius: 14,
     paddingVertical: 12,
-    marginTop: 4,
-    marginBottom: 6,
+    marginTop: 6,
+    marginBottom: 4,
   },
   showAllActivityBtnText: {
     ...Typography.body,
@@ -1083,41 +1463,32 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.primary,
   },
-  sectionTitle: {
-    ...Typography.subheading,
-    fontSize: 15,
-    fontWeight: '600',
-    color: Palette.ink,
+
+  // Empty States
+  emptyCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingVertical: 22,
+    paddingHorizontal: 18,
+    alignItems: 'center',
+    marginBottom: 10,
   },
-  addPocketBtn: {
-    flexDirection: 'row',
+  emptyIconCircle: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: Palette.tintExpense,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Palette.primary,
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderRadius: 14,
-    marginBottom: 14,
-  },
-  addPocketBtnText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: Palette.white,
-    includeFontPadding: false,
-    flexShrink: 1,
-  },
-  emptyCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    marginVertical: 8,
+    marginBottom: 10,
   },
   emptyTitle: {
     ...Typography.subheading,
     fontSize: 14,
+    fontWeight: '700',
     color: Palette.ink,
-    marginTop: 8,
   },
   emptyDesc: {
     ...Typography.caption,
@@ -1125,77 +1496,124 @@ const styles = StyleSheet.create({
     color: Palette.muted,
     textAlign: 'center',
     marginTop: 4,
+    lineHeight: 17,
   },
+
+  // 4. Redesigned Pocket Cards
   pocketCard: {
     backgroundColor: Palette.white,
-    borderRadius: 14,
+    borderRadius: 18,
     padding: 14,
     marginBottom: 10,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
-  pocketTopRow: {
+  pocketCardEditing: {
+    borderColor: Palette.tintExpenseBorder,
+  },
+  pocketHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    gap: 10,
   },
-  pocketLeft: {
+  pocketIdentityLeft: {
     flexDirection: 'row',
     alignItems: 'center',
     flex: 1,
-    marginRight: 8,
+    minWidth: 0,
   },
   pocketIconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
+    marginRight: 11,
+    flexShrink: 0,
+  },
+  pocketNameCol: {
+    flex: 1,
+    minWidth: 0,
   },
   pocketTitle: {
     ...Typography.body,
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 14.5,
+    fontWeight: '700',
     color: Palette.ink,
   },
-  deletePocketBtn: {
-    padding: 6,
+  pocketSubMeta: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 1,
   },
-  pocketMiddleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  pocketBalanceRight: {
+    alignItems: 'flex-end',
+    flexShrink: 0,
+    maxWidth: '46%',
+  },
+  pocketBalanceText: {
+    ...Typography.mono,
+    fontSize: 15,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  pocketGoalWrap: {
+    marginTop: 12,
+  },
+  pocketGoalTrack: {
     marginBottom: 6,
   },
-  pocketCaption: {
+  pocketGoalFooter: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pocketGoalTargetVal: {
     ...Typography.caption,
     fontSize: 11,
     color: Palette.muted,
   },
-  pocketBalanceText: {
-    ...Typography.mono,
-    fontSize: 14,
+  pocketGoalRemaining: {
+    ...Typography.caption,
+    fontSize: 11,
     fontWeight: '600',
     color: Palette.ink,
   },
-  pocketActionRow: {
+  pocketFooterBar: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
-    marginTop: 2,
+    marginTop: 12,
+    paddingTop: 11,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairlineSoft,
+  },
+  pocketActionWrap: {
+    flex: 1,
   },
   pocketActionBtn: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 9,
-    paddingHorizontal: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
     borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
     borderWidth: 1,
     borderColor: Palette.hairline,
+  },
+  pocketMoveBtn: {
+    backgroundColor: Palette.tintExpense,
+    borderColor: Palette.tintExpenseBorder,
+  },
+  pocketMoveBtnText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '700',
+    color: Palette.primary,
   },
   pocketActionBtnText: {
     ...Typography.caption,
@@ -1203,99 +1621,119 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.ink,
   },
-  deleteAccountBtn: {
-    flexDirection: 'row',
+  pocketIconActionBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: Palette.surfaceSoft,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 14,
-    borderRadius: 14,
-    backgroundColor: '#FDF0ED',
-    marginTop: 20,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: '#F9DCD5',
+    flexShrink: 0,
   },
-  deleteAccountText: {
+  pocketDeleteIconBtn: {
+    backgroundColor: '#FDF2F2',
+    borderColor: '#FADBD8',
+  },
+
+  // 5. Danger Zone (SettingsModal style)
+  dangerGroupLabel: {
+    ...Typography.label,
+    fontSize: 11,
+    color: Palette.error,
+    marginTop: 22,
+    marginBottom: 7,
+    marginLeft: 4,
+  },
+  dangerCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#FADBD8',
+    overflow: 'hidden',
+    marginBottom: 8,
+  },
+  dangerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 12,
+  },
+  dangerIconTile: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#FDF2F2',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  dangerTextCol: {
+    flex: 1,
+  },
+  dangerRowTitle: {
     ...Typography.body,
     fontSize: 14,
     fontWeight: '600',
     color: Palette.error,
   },
-  accountActionRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 10,
+  dangerRowSubtitle: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
+    marginTop: 1,
   },
-  accountActionBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: Palette.white,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  accountActionBtnActive: {
-    borderColor: Palette.primary,
-    backgroundColor: '#EDF5FF',
-  },
-  accountActionBtnText: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  accountActionBtnTextActive: {
-    color: Palette.primary,
-  },
-  importStatementActionBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Palette.white,
-    paddingVertical: 11,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginBottom: 16,
-  },
+
+  // 6. Inline Forms (Edit Account & Edit Pocket)
   editCard: {
     backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 16,
+    borderRadius: 18,
+    padding: 16,
+    marginBottom: 14,
     borderWidth: 1,
-    borderColor: Palette.hairline,
+    borderColor: Palette.tintExpenseBorder,
   },
-  editCardHeader: {
+  editCardHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  editCardTitleCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  editCardIconTile: {
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    backgroundColor: Palette.tintExpense,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   editCardTitle: {
-    ...Typography.heading,
-    fontSize: 14,
+    ...Typography.subheading,
+    fontSize: 14.5,
     fontWeight: '700',
     color: Palette.ink,
   },
   editInput: {
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.canvas,
     borderRadius: 12,
     paddingHorizontal: 12,
     paddingVertical: 10,
     ...Typography.body,
-    fontSize: 15,
+    fontSize: 14.5,
     color: Palette.ink,
     borderWidth: 1,
     borderColor: Palette.hairline,
     marginBottom: 10,
+  },
+  pocketEditInput: {
+    backgroundColor: Palette.white,
   },
   pocketTargetPickerRow: {
     flexDirection: 'row',
@@ -1307,7 +1745,7 @@ const styles = StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.white,
     borderRadius: 12,
     paddingHorizontal: 10,
     paddingVertical: 9,
@@ -1316,7 +1754,7 @@ const styles = StyleSheet.create({
   },
   pocketTargetPrefixTag: {
     width: 42,
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.surfaceSoft,
     paddingVertical: 3,
     borderRadius: 8,
     borderWidth: 1,
@@ -1333,7 +1771,7 @@ const styles = StyleSheet.create({
   },
   pocketTargetValue: {
     ...Typography.body,
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '600',
     color: Palette.ink,
     flex: 1,
@@ -1346,7 +1784,7 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
     alignItems: 'center',
@@ -1360,7 +1798,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: 12,
     backgroundColor: Palette.surfaceSoft,
   },
@@ -1371,12 +1809,12 @@ const styles = StyleSheet.create({
     color: Palette.muted,
   },
   saveEditBtn: {
-    flex: 1,
+    flex: 1.3,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderRadius: 12,
     backgroundColor: Palette.primary,
   },
@@ -1391,12 +1829,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   editFieldLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
+    ...Typography.label,
+    fontSize: 10.5,
     color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
     marginBottom: 6,
     marginTop: 2,
   },
@@ -1415,12 +1850,12 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.canvas,
     marginBottom: 8,
   },
   typeOptionCardSelected: {
     borderColor: Palette.primary,
-    backgroundColor: '#FDF0ED',
+    backgroundColor: Palette.tintExpense,
   },
   typeOptionIconBox: {
     width: 28,
@@ -1442,10 +1877,10 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   pocketEditPanel: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
+    backgroundColor: Palette.canvas,
+    borderRadius: 14,
     padding: 12,
-    marginBottom: 10,
+    marginTop: 12,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
@@ -1501,7 +1936,7 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 10,
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.canvas,
     borderWidth: 1,
     borderColor: Palette.hairline,
     alignItems: 'center',
@@ -1514,59 +1949,5 @@ const styles = StyleSheet.create({
   pocketIconPlaceholder: {
     width: 42,
     height: 42,
-  },
-  pocketGoalSection: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    padding: 10,
-    marginTop: 10,
-    marginBottom: 4,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  pocketGoalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  pocketGoalLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  pocketGoalRatio: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  pocketGoalTrack: {
-    height: 6,
-    backgroundColor: Palette.hairline,
-    borderRadius: 3,
-    overflow: 'hidden',
-    marginBottom: 6,
-  },
-  pocketGoalBar: {
-    height: '100%',
-    borderRadius: 3,
-  },
-  pocketGoalFooter: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  pocketGoalTargetVal: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-  },
-  pocketGoalRemaining: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
-    color: Palette.ink,
   },
 });

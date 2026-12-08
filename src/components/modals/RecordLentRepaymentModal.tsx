@@ -42,6 +42,7 @@ export interface RecordLentRepaymentModalProps {
   visible: boolean;
   parentTransaction: Transaction | null;
   wallets: Wallet[];
+  getUnallocated?: (walletId: string) => number;
   privacyMode: boolean;
   onClose: () => void;
   onSubmit: (params: {
@@ -72,6 +73,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
   visible,
   parentTransaction: tx,
   wallets,
+  getUnallocated,
   privacyMode,
   onClose,
   onSubmit,
@@ -137,7 +139,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
       return;
     }
     if (parsedAmount > remainingDue + tolerance) {
-      setErrorMsg(`Amount cannot exceed the remaining balance of ${formatCurrency(remainingDue, currency, false)}.`);
+      setErrorMsg(`Amount cannot exceed the remaining balance of ${formatCurrency(remainingDue, currency, privacyMode)}.`);
       AppHaptics.error();
       return;
     }
@@ -152,12 +154,17 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
     }
     if (isBorrowed) {
       const sourceWallet = compatibleWallets.find((w) => w.id === selectedWalletId);
-      if (sourceWallet && sourceWallet.balance < parsedAmount - tolerance) {
-        setErrorMsg(
-          `Insufficient balance in ${sourceWallet.name} (${formatCurrency(sourceWallet.balance, currency, false)} available).`
-        );
-        AppHaptics.error();
-        return;
+      if (sourceWallet) {
+        const availableForDebt = getUnallocated
+          ? getUnallocated(sourceWallet.id)
+          : sourceWallet.balance;
+        if (availableForDebt < parsedAmount - tolerance) {
+          setErrorMsg(
+            `Insufficient unallocated Main Balance in ${sourceWallet.name} (${formatCurrency(availableForDebt, currency, privacyMode)} available).`
+          );
+          AppHaptics.error();
+          return;
+        }
       }
     }
 
@@ -216,7 +223,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
             <View
               style={[
                 styles.statusBadge,
-                remainingDue <= 0.01
+                remainingDue <= (currency === 'USD' ? 0.004 : 0.01)
                   ? styles.statusBadgeSettled
                   : repaidAmount > 0
                   ? styles.statusBadgePartial
@@ -226,14 +233,14 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
               <Text
                 style={[
                   styles.statusBadgeText,
-                  remainingDue <= 0.01
+                  remainingDue <= (currency === 'USD' ? 0.004 : 0.01)
                     ? styles.statusBadgeTextSettled
                     : repaidAmount > 0
                     ? styles.statusBadgeTextPartial
                     : styles.statusBadgeTextUnsettled,
                 ]}
               >
-                {remainingDue <= 0.01
+                {remainingDue <= (currency === 'USD' ? 0.004 : 0.01)
                   ? 'Settled'
                   : repaidAmount > 0
                   ? 'Partially Paid'
@@ -320,7 +327,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
             <View style={styles.hintRow}>
               <AlertCircle size={13} color={Palette.error} />
               <Text style={[styles.hintText, { color: Palette.error }]}>
-                Amount exceeds remaining balance of {formatCurrency(remainingDue, currency, false)}
+                Amount exceeds remaining balance of {formatCurrency(remainingDue, currency, privacyMode)}
               </Text>
             </View>
           ) : isFullSettlement ? (
@@ -333,7 +340,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
           ) : isAmountValid ? (
             <View style={styles.hintRow}>
               <Text style={styles.hintText}>
-                Remaining after repayment: {formatCurrency(remainingDue - parsedAmount, currency, false)}
+                Remaining after repayment: {formatCurrency(remainingDue - parsedAmount, currency, privacyMode)}
               </Text>
             </View>
           ) : null}
@@ -399,7 +406,11 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
                     ]}
                     numberOfLines={1}
                   >
-                    {formatCurrency(w.balance, w.currency, privacyMode)}
+                    {formatCurrency(
+                      isBorrowed && getUnallocated ? getUnallocated(w.id) : w.balance,
+                      w.currency,
+                      privacyMode
+                    )}
                   </Text>
                 </TouchableOpacity>
               );
@@ -468,7 +479,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
       <AmountInputModal
         visible={amountModalVisible}
         title={isBorrowed ? 'Set Debt Payment Amount' : 'Set Repayment Amount'}
-        subtitle={`Remaining balance: ${formatCurrency(remainingDue, currency, false)}`}
+        subtitle={`Remaining balance: ${formatCurrency(remainingDue, currency, privacyMode)}`}
         initialAmount={amountStr}
         currency={currency}
         onConfirm={(formatted) => {

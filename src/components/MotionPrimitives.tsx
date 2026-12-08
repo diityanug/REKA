@@ -344,6 +344,130 @@ export const FadeSlideSwitch: React.FC<FadeSlideSwitchProps> = ({
   );
 };
 
+/**
+ * Staggered entrance animation (fade + gentle upward glide) for modal sections.
+ * Replays smoothly whenever `visible` flips to `true`.
+ */
+interface StaggeredRevealProps {
+  visible: boolean;
+  index?: number;
+  delayStep?: number;
+  baseDelay?: number;
+  offsetY?: number;
+  duration?: number;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+export const StaggeredReveal: React.FC<StaggeredRevealProps> = ({
+  visible,
+  index = 0,
+  delayStep = 45,
+  baseDelay = 40,
+  offsetY = 14,
+  duration = 260,
+  style,
+  children,
+}) => {
+  const [anim] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    if (!visible) {
+      anim.stopAnimation();
+      anim.setValue(0);
+      return;
+    }
+    anim.setValue(0);
+    const delay = Math.max(0, baseDelay + index * delayStep);
+    const animation = Animated.timing(anim, {
+      toValue: 1,
+      duration,
+      delay,
+      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => {
+      animation.stop();
+    };
+  }, [visible, index, delayStep, baseDelay, duration, anim]);
+
+  const translateY = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [offsetY, 0],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: anim,
+          transform: [{ translateY }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+/**
+ * Smooth native-driver reveal for inline expanded drawers, edit cards, and sub-panels.
+ */
+interface AnimatedDisclosureProps {
+  offsetY?: number;
+  duration?: number;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
+  offsetY = -8,
+  duration = 210,
+  style,
+  children,
+}) => {
+  const [anim] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    anim.setValue(0);
+    const animation = Animated.timing(anim, {
+      toValue: 1,
+      duration,
+      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+      useNativeDriver: true,
+    });
+    animation.start();
+    return () => {
+      animation.stop();
+    };
+  }, [duration, anim]);
+
+  const translateY = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [offsetY, 0],
+  });
+  const scale = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.985, 1],
+  });
+
+  return (
+    <Animated.View
+      style={[
+        style,
+        {
+          opacity: anim,
+          transform: [{ translateY }, { scale }],
+        },
+      ]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
 const styles = StyleSheet.create({
   tabPaneBase: {
     position: 'absolute',

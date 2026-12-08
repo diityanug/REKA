@@ -16,10 +16,11 @@ import {
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { Transaction, TransactionType, CurrencyType, CategoryBudgetsMap, BillingCycleConfig } from '../../types';
-import { formatCurrency, formatMonthYear, formatMonthShort, getPrevMonthKey, getNextMonthKey } from '../../utils/formatters';
+import { formatCurrency, formatMonthYear, formatMonthShort, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
   getCurrentPeriodKey,
+  getPeriodKeyForTimestamp,
   isTimestampInPeriod,
   getBillingCycleRange,
   getRemainingDaysInPeriod,
@@ -143,27 +144,31 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     );
   }, [currencyTransactions, selectedMonth, billingCycle]);
 
-  // Comprehensive  Intelligence (Best Practice Benchmarks)
+  // Comprehensive Intelligence (Best Practice Benchmarks)
   const financialHealth = useMemo(() => {
-    let income = 0;
-    let expense = 0;
+    let rawIncome = 0;
+    let rawExpense = 0;
     const categoryExpenseMap: Record<string, number> = {};
-    const activeExpenseMonths = new Set<string>();
+    const activeExpensePeriods = new Set<string>();
 
     periodTransactions.forEach((tx) => {
       if (tx.category === 'Transfer' || tx.transferPairId) return;
-      if (tx.type === 'income') income += tx.amount;
+      if (tx.type === 'income') rawIncome += tx.amount;
       if (tx.type === 'expense') {
-        expense += tx.amount;
+        rawExpense += tx.amount;
         categoryExpenseMap[tx.category] = (categoryExpenseMap[tx.category] || 0) + tx.amount;
-        const d = new Date(tx.timestamp);
-        if (!isNaN(d.getTime())) {
-          activeExpenseMonths.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+        const pKey = getPeriodKeyForTimestamp(tx.timestamp, billingCycle);
+        if (pKey) {
+          activeExpensePeriods.add(pKey);
         }
       }
     });
 
-    const net = income - expense;
+    // Round totals to currency precision so IEEE-754 drift (e.g. 100.3 - (50.1 + 50.2) = -1.4e-14)
+    // never misclassifies exact USD break-even as a deficit or displays "- $ 0".
+    const income = roundCurrencyAmount(rawIncome, activeCurrency);
+    const expense = roundCurrencyAmount(rawExpense, activeCurrency);
+    const net = roundCurrencyAmount(income - expense, activeCurrency);
     const hasData = income > 0 || expense > 0;
 
     // Savings Rate (50/30/20 Standard: >= 20%)
@@ -175,6 +180,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     }
 
     // Burn Rate (Standard: <= 80%)
+    const hasUnfundedBurn = income <= 0 && expense > 0;
     let burnRate = 0;
     if (income > 0) {
       burnRate = (expense / income) * 100;
@@ -182,16 +188,15 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       burnRate = 100;
     }
 
-    // Emergency Buffer Runway = Total Liquid Balance / Monthly Expense (average across months when viewing All Time)
+    // Emergency Buffer Runway = Total Liquid Balance / Monthly Expense (averaged by Payday Cycle periods in All Time)
+    // When expense === 0 (e.g. day 1 of a new cycle), runway is null ("No active burn"), never a false "> 12 Months".
     const monthlyExpenseForRunway =
-      selectedMonth === 'all' && activeExpenseMonths.size > 1
-        ? expense / activeExpenseMonths.size
+      selectedMonth === 'all' && activeExpensePeriods.size > 1
+        ? expense / activeExpensePeriods.size
         : expense;
     let runwayMonths: number | null = null;
     if (monthlyExpenseForRunway > 0 && totalBalance > 0) {
       runwayMonths = totalBalance / monthlyExpenseForRunway;
-    } else if (expense === 0 && totalBalance > 0) {
-      runwayMonths = 99;
     }
 
     // Top Expense Category & Concentration
@@ -218,7 +223,11 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     let recommendations: string[] = [];
 
     const maskedSavingsRate = privacyMode ? '••••' : `${savingsRate.toFixed(1)}%`;
-    const maskedBurnRate = privacyMode ? '••••' : `${burnRate.toFixed(0)}%`;
+    const maskedBurnRate = privacyMode
+      ? '••••'
+      : hasUnfundedBurn
+        ? '>100%'
+        : `${burnRate.toFixed(0)}%`;
     const maskedRunway = (months: number) =>
       privacyMode ? '••••' : months > 12 ? 'over 12' : months.toFixed(1);
     const maskedTopShare = privacyMode ? 'a major share' : `${topExpenseShare.toFixed(0)}%`;
@@ -295,8 +304,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       diagnosisSummary,
       recommendations,
       hasData,
+      hasUnfundedBurn,
     };
-  }, [periodTransactions, totalBalance, activeCurrency, privacyMode, selectedMonth]);
+  }, [periodTransactions, totalBalance, activeCurrency, privacyMode, selectedMonth, billingCycle]);
 
   // Month-over-Month (MoM) Journey Comparison with previous period
   const prevMonthKey = useMemo(() => {
@@ -363,18 +373,20 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           if (tx.type === 'expense') exp += tx.amount;
         }
       });
+      const roundedInc = roundCurrencyAmount(inc, activeCurrency);
+      const roundedExp = roundCurrencyAmount(exp, activeCurrency);
       const shortLbl = formatMonthShort(key).split(' ')[0] || key;
       const rangeSuffix = formatCycleRangeShort(key, billingCycle);
       return {
         periodKey: key,
         label: shortLbl,
         fullLabel: rangeSuffix ? `${formatMonthYear(key)} (${rangeSuffix})` : formatMonthYear(key),
-        income: inc,
-        expense: exp,
-        net: inc - exp,
+        income: roundedInc,
+        expense: roundedExp,
+        net: roundCurrencyAmount(roundedInc - roundedExp, activeCurrency),
       };
     });
-  }, [currencyTransactions, budgetMonthKey, billingCycle]);
+  }, [currencyTransactions, budgetMonthKey, billingCycle, activeCurrency]);
 
   // Monthly Budget Computation (always uses the exact period the budget belongs to)
   const { budgetSpent, budgetSpentByCategory } = useMemo(() => {
@@ -388,58 +400,72 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         byCat[catKey] = (byCat[catKey] || 0) + tx.amount;
       }
     });
-    return { budgetSpent: total, budgetSpentByCategory: byCat };
-  }, [currencyTransactions, budgetMonthKey, billingCycle]);
+    const roundedByCat: Record<string, number> = {};
+    Object.entries(byCat).forEach(([k, v]) => {
+      roundedByCat[k] = roundCurrencyAmount(v, activeCurrency);
+    });
+    return {
+      budgetSpent: roundCurrencyAmount(total, activeCurrency),
+      budgetSpentByCategory: roundedByCat,
+    };
+  }, [currencyTransactions, budgetMonthKey, billingCycle, activeCurrency]);
 
   const categoryBudgetRows = useMemo(() => {
     const entries = Object.entries(categoryBudgets || {}).filter(([, limit]) => Number(limit) > 0);
     return entries
-      .map(([catName, limit]) => {
-        const spent = Object.entries(budgetSpentByCategory).reduce(
-          (acc, [k, v]) => (k.toLowerCase() === catName.toLowerCase() ? acc + v : acc),
-          0
+      .map(([catName, rawLimit]) => {
+        const limit = roundCurrencyAmount(Number(rawLimit) || 0, activeCurrency);
+        const spent = roundCurrencyAmount(
+          Object.entries(budgetSpentByCategory).reduce(
+            (acc, [k, v]) => (k.toLowerCase() === catName.toLowerCase() ? acc + v : acc),
+            0
+          ),
+          activeCurrency
         );
+        const remaining = roundCurrencyAmount(limit - spent, activeCurrency);
         const pct = limit > 0 ? (spent / limit) * 100 : 0;
-        return { category: catName, limit, spent, pct, remaining: limit - spent };
+        return { category: catName, limit, spent, pct, remaining };
       })
       .sort((a, b) => b.pct - a.pct);
-  }, [categoryBudgets, budgetSpentByCategory]);
+  }, [categoryBudgets, budgetSpentByCategory, activeCurrency]);
 
   const unbudgetedSpent = useMemo(() => {
     if (categoryBudgetRows.length === 0) return 0;
     const budgetedSet = new Set(categoryBudgetRows.map((r) => r.category.toLowerCase()));
-    return Object.entries(budgetSpentByCategory).reduce(
-      (acc, [k, v]) => (budgetedSet.has(k.toLowerCase()) ? acc : acc + v),
-      0
+    return roundCurrencyAmount(
+      Object.entries(budgetSpentByCategory).reduce(
+        (acc, [k, v]) => (budgetedSet.has(k.toLowerCase()) ? acc : acc + v),
+        0
+      ),
+      activeCurrency
     );
-  }, [categoryBudgetRows, budgetSpentByCategory]);
+  }, [categoryBudgetRows, budgetSpentByCategory, activeCurrency]);
 
-  const budgetPercentage = monthlyBudget > 0 ? (budgetSpent / monthlyBudget) * 100 : 0;
-  const remainingBudget = monthlyBudget - budgetSpent;
-  const budgetColor =
-    budgetPercentage > 100
-      ? Palette.error
-      : budgetPercentage >= 75
-      ? Palette.accentAmber
-      : Palette.success;
-  const budgetStatusLabel =
-    budgetPercentage > 100
-      ? 'Over Budget'
-      : budgetPercentage >= 75
-      ? 'Approaching Limit'
-      : 'Well within limit';
-  const budgetBadgeBg =
-    budgetPercentage > 100
-      ? '#FDF0ED'
-      : budgetPercentage >= 75
-      ? '#FFFBEB'
-      : '#EBF7F4';
+  const safeMonthlyBudget = roundCurrencyAmount(monthlyBudget, activeCurrency);
+  const budgetPercentage = safeMonthlyBudget > 0 ? (budgetSpent / safeMonthlyBudget) * 100 : 0;
+  const remainingBudget = roundCurrencyAmount(safeMonthlyBudget - budgetSpent, activeCurrency);
+  const isOverBudget = remainingBudget < 0;
+  const budgetColor = isOverBudget
+    ? Palette.error
+    : budgetPercentage >= 75
+    ? Palette.accentAmber
+    : Palette.success;
+  const budgetStatusLabel = isOverBudget
+    ? 'Over Budget'
+    : budgetPercentage >= 75
+    ? 'Approaching Limit'
+    : 'Well within limit';
+  const budgetBadgeBg = isOverBudget
+    ? '#FDF0ED'
+    : budgetPercentage >= 75
+    ? '#FFFBEB'
+    : '#EBF7F4';
 
   const isPastBudgetMonth = budgetMonthKey < currentPeriodKey;
 
   // Safe daily spend only makes sense for the current cycle; past cycles show realized average
   const pacing = useMemo(() => {
-    if (monthlyBudget <= 0) return null;
+    if (safeMonthlyBudget <= 0) return null;
     const roundDaily = (v: number) =>
       activeCurrency === 'USD' ? Math.round(v * 100) / 100 : Math.round(v);
     const range = getBillingCycleRange(budgetMonthKey, billingCycle);
@@ -450,11 +476,16 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       };
     }
 
-    const daysRemaining = getRemainingDaysInPeriod(budgetMonthKey, billingCycle);
-    const remaining = monthlyBudget - budgetSpent;
+    const parts = todayStr.split('-');
+    const nowDate =
+      parts.length === 3
+        ? new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
+        : new Date();
+    const daysRemaining = getRemainingDaysInPeriod(budgetMonthKey, billingCycle, nowDate);
+    const remaining = roundCurrencyAmount(safeMonthlyBudget - budgetSpent, activeCurrency);
     if (remaining <= 0) return { kind: 'exhausted' as const, value: 0 };
     return { kind: 'safe' as const, value: roundDaily(remaining / daysRemaining) };
-  }, [monthlyBudget, budgetSpent, budgetMonthKey, isPastBudgetMonth, billingCycle, activeCurrency]);
+  }, [safeMonthlyBudget, budgetSpent, budgetMonthKey, isPastBudgetMonth, billingCycle, activeCurrency, todayStr]);
 
   // Category breakdown for selected period & type
   const categoryBreakdown = useMemo(() => {
@@ -501,12 +532,25 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     }));
   }, [categoryBreakdown]);
 
-  // Stepper navigation logic (bounded to active Payday Cycle)
-  const isNextDisabled = selectedMonth === 'all' || selectedMonth >= currentPeriodKey;
+  // Stepper navigation logic (respects Payday Cycle & reaches any future-dated transactions)
+  const maxPeriodKey = useMemo(() => {
+    let maxKey = currentPeriodKey;
+    transactions.forEach((tx) => {
+      const k = getPeriodKeyForTimestamp(tx.timestamp, billingCycle);
+      if (k && k > maxKey) maxKey = k;
+    });
+    return maxKey;
+  }, [transactions, billingCycle, currentPeriodKey]);
+
+  const isNextDisabled = selectedMonth === 'all' || selectedMonth >= maxPeriodKey;
   const cycleRangeSubtitle = formatCycleRangeShort(selectedMonth, billingCycle);
 
   const handlePrevMonth = () => {
     AppHaptics.selection();
+    if (selectedMonth === 'all') {
+      onSelectMonth(shiftPeriodKey(currentPeriodKey, -1));
+      return;
+    }
     onSelectMonth(getPrevMonthKey(selectedMonth));
   };
 
@@ -929,21 +973,30 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
             style={[
               styles.pillarValue,
               {
-                color:
-                  financialHealth.burnRate <= 80
-                    ? Palette.success
-                    : financialHealth.burnRate <= 100
-                    ? '#F59E0B'
-                    : Palette.error,
+                color: financialHealth.hasUnfundedBurn
+                  ? Palette.error
+                  : financialHealth.burnRate <= 80
+                  ? Palette.success
+                  : financialHealth.burnRate <= 100
+                  ? '#F59E0B'
+                  : Palette.error,
               },
             ]}
             numberOfLines={1}
             adjustsFontSizeToFit
           >
-            {privacyMode ? '••••' : `${financialHealth.burnRate.toFixed(0)}%`}
+            {privacyMode
+              ? '••••'
+              : financialHealth.hasUnfundedBurn
+              ? '>100%'
+              : `${financialHealth.burnRate.toFixed(0)}%`}
           </Text>
           <Text style={styles.pillarBenchmark}>
-            {financialHealth.burnRate <= 80 ? 'Target: ≤ 80% (Within)' : 'Target: ≤ 80% budget'}
+            {financialHealth.hasUnfundedBurn
+              ? 'No income recorded'
+              : financialHealth.burnRate <= 80
+              ? 'Target: ≤ 80% (Within)'
+              : 'Target: ≤ 80% budget'}
           </Text>
         </View>
 
@@ -1130,7 +1183,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                 <View style={{ gap: 10 }}>
                   {categoryBudgetRows.map((row) => {
                     const rowColor =
-                      row.pct > 100
+                      row.remaining < 0
                         ? Palette.error
                         : row.pct >= 75
                         ? Palette.accentAmber

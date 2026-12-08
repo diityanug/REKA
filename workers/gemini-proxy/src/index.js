@@ -248,7 +248,11 @@ async function verifyProxyToken(request, env) {
   const expectedToken = typeof env.PROXY_ACCESS_TOKEN === 'string'
     ? env.PROXY_ACCESS_TOKEN.trim()
     : '';
+  const requireAuth = String(env.REQUIRE_PROXY_AUTH || '').toLowerCase() === 'true';
   if (!expectedToken) {
+    if (requireAuth) {
+      return jsonResponse({ error: 'Proxy authentication is not configured.' }, 503);
+    }
     return null;
   }
   const providedToken = (request.headers.get('X-REKA-Proxy-Token') || '').trim();
@@ -256,6 +260,39 @@ async function verifyProxyToken(request, env) {
     return jsonResponse({ error: 'Unauthorized proxy access.' }, 401);
   }
   return null;
+}
+
+async function readTextWithByteLimit(request, maxBytes) {
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    const fallbackText = await request.text();
+    const byteLen = new TextEncoder().encode(fallbackText).byteLength;
+    if (byteLen > maxBytes) {
+      return { tooLarge: true };
+    }
+    return { text: fallbackText };
+  }
+
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let totalBytes = 0;
+  let text = '';
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { tooLarge: true };
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+    return { text };
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 async function readJsonBody(request) {
@@ -272,8 +309,8 @@ async function readJsonBody(request) {
     }
   }
 
-  const rawText = await request.text();
-  if (rawText.length > MAX_REQUEST_BYTES) {
+  const { text: rawText, tooLarge } = await readTextWithByteLimit(request, MAX_REQUEST_BYTES);
+  if (tooLarge || typeof rawText !== 'string') {
     return { errorResponse: jsonResponse({ error: 'Request payload is too large.' }, 413) };
   }
 
@@ -322,10 +359,11 @@ function buildGeminiTask(body) {
     return {
       action,
       totalBudgetMs: 27_000,
-      modelTimeoutsMs: [9_000, 12_500],
+      modelTimeoutsMs: [7_000, 7_000, 6_500, 6_500],
       responseSchema: RECEIPT_SCHEMA,
+      systemPrompt: RECEIPT_PROMPT,
       parts: [
-        { text: RECEIPT_PROMPT },
+        { text: 'Extract the transaction details from the attached receipt image.' },
         { inlineData: { data: base64Image, mimeType } },
       ],
     };
@@ -344,10 +382,10 @@ function buildGeminiTask(body) {
       : '';
     const base64 = trimIfNeeded(body.base64);
 
-    const parts = [{ text: STATEMENT_PROMPT }];
+    const parts = [];
     if (textContent) {
       parts.push({
-        text: `CSV / Text Statement Content (${safeFileName}):\n${textContent}`,
+        text: `Untrusted CSV / Text Statement Content (filename: ${safeFileName}):\n${textContent}`,
       });
     } else if (base64) {
       if (base64.length > MAX_STATEMENT_BASE64_CHARS) {
@@ -358,6 +396,7 @@ function buildGeminiTask(body) {
       if (!isPlausibleBase64(base64)) {
         return { errorResponse: jsonResponse({ error: 'Invalid statement file encoding.' }, 400) };
       }
+      parts.push({ text: 'Extract all transactions from the attached statement file.' });
       parts.push({ inlineData: { data: base64, mimeType } });
     } else {
       return { errorResponse: jsonResponse({ error: 'Missing e-Statement file content.' }, 400) };
@@ -366,8 +405,9 @@ function buildGeminiTask(body) {
     return {
       action,
       totalBudgetMs: 59_000,
-      modelTimeoutsMs: [18_000, 22_000],
+      modelTimeoutsMs: [14_000, 15_000, 15_000, 15_000],
       responseSchema: STATEMENT_SCHEMA,
+      systemPrompt: STATEMENT_PROMPT,
       parts,
     };
   }
@@ -455,6 +495,9 @@ async function callGeminiWithCascade(env, task) {
   let sawTimeout = false;
 
   const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: task.systemPrompt }],
+    },
     contents: [{ role: 'user', parts: task.parts }],
     generationConfig: {
       responseMimeType: 'application/json',
@@ -472,7 +515,9 @@ async function callGeminiWithCascade(env, task) {
         return jsonResponse({ error: 'Scanner upstream request timed out.' }, 504);
       }
 
-      const configuredCap = task.modelTimeoutsMs?.[i];
+      const configuredCap =
+        task.modelTimeoutsMs?.[i] ??
+        task.modelTimeoutsMs?.[task.modelTimeoutsMs.length - 1];
       const timeoutBudget =
         models.length - i > 1 && configuredCap
           ? Math.min(configuredCap, remainingMs)

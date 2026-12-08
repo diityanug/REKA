@@ -1,9 +1,11 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Transaction, Wallet, CurrencyType, BillingCycleConfig } from '../types';
-import { formatCurrency, getDateStrFromTimestamp } from '../utils/formatters';
+import { formatCurrency, getDateStrFromTimestamp, roundCurrencyAmount } from '../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
+  getCurrentPeriodKey,
   isTimestampInPeriod,
   formatPeriodLabelWithCycle,
 } from '../utils/billingCycle';
@@ -53,21 +55,26 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
   });
 
   // Calculate cash-flow totals (internal transfers are excluded to match Overview & Analytics)
-  let totalIncome = 0;
-  let totalExpense = 0;
+  let rawIncome = 0;
+  let rawExpense = 0;
   const categoryTotals: Record<string, number> = {};
 
   for (const tx of monthTxs) {
     if (tx.category === 'Transfer' || tx.transferPairId) continue;
     if (tx.type === 'income') {
-      totalIncome += tx.amount;
+      rawIncome += tx.amount;
     } else if (tx.type === 'expense') {
-      totalExpense += tx.amount;
+      rawExpense += tx.amount;
       categoryTotals[tx.category] = (categoryTotals[tx.category] || 0) + tx.amount;
     }
   }
 
-  const netSavings = totalIncome - totalExpense;
+  const totalIncome = roundCurrencyAmount(rawIncome, currency);
+  const totalExpense = roundCurrencyAmount(rawExpense, currency);
+  const netSavings = roundCurrencyAmount(totalIncome - totalExpense, currency);
+  const currentPeriodKey = getCurrentPeriodKey(billingCycle);
+  const isHistoricalPeriod = monthKey !== 'all' && monthKey < currentPeriodKey;
+  const balanceCardLabel = isHistoricalPeriod ? 'Current Live Balance' : 'Current Balance';
   const periodLabel =
     monthKey === 'all' ? 'All Time' : formatPeriodLabelWithCycle(monthKey, billingCycle);
   const generatedDate = new Date().toLocaleDateString('en-US', {
@@ -78,12 +85,16 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
 
   // Sort categories by expenditure
   const sortedCategories = Object.entries(categoryTotals)
+    .map(([k, v]): [string, number] => [k, roundCurrencyAmount(v, currency)])
     .sort((a, b) => b[1] - a[1])
     .slice(0, 6);
 
   // Filter wallets with active currency
   const matchingWallets = wallets.filter((w) => w.currency === currency);
-  const totalAccountBalance = matchingWallets.reduce((acc, w) => acc + w.balance, 0);
+  const totalAccountBalance = roundCurrencyAmount(
+    matchingWallets.reduce((acc, w) => acc + w.balance, 0),
+    currency
+  );
 
   // Generate HTML
   const html = `
@@ -278,7 +289,7 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
       <div class="summary-value net">${netSavings >= 0 ? '+' : ''}${escapeHtml(formatCurrency(netSavings, currency))}</div>
     </div>
     <div class="summary-card">
-      <div class="summary-label">Ending Balance</div>
+      <div class="summary-label">${escapeHtml(balanceCardLabel)}</div>
       <div class="summary-value">${escapeHtml(formatCurrency(totalAccountBalance, currency))}</div>
     </div>
   </div>
@@ -402,13 +413,17 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
     base64: false,
   });
 
-  // Share or save via OS dialog
-  if (await Sharing.isAvailableAsync()) {
-    await Sharing.shareAsync(uri, {
-      UTI: '.pdf',
-      mimeType: 'application/pdf',
-      dialogTitle: `REKA Statement - ${periodLabel}`,
-    });
+  // Share or save via OS dialog, then wipe temporary PDF from cache
+  try {
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(uri, {
+        UTI: '.pdf',
+        mimeType: 'application/pdf',
+        dialogTitle: `REKA Statement - ${periodLabel}`,
+      });
+    }
+  } finally {
+    FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
   }
 
   return uri;

@@ -33,6 +33,7 @@ interface AllocationPlanModalProps {
   visible: boolean;
   activeCurrency: CurrencyType;
   plan: AllocationPlan | null;
+  privacyMode?: boolean;
   onSave: (plan: AllocationPlan) => void | Promise<void>;
   onDuplicate?: (plan: AllocationPlan) => void | Promise<void>;
   onDelete?: (planId: string) => void | Promise<void>;
@@ -69,6 +70,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   visible,
   activeCurrency,
   plan,
+  privacyMode = false,
   onSave,
   onDuplicate,
   onDelete,
@@ -219,7 +221,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
                   ? Math.round(base * it.pct) / 100
                   : Math.round((base * it.pct) / 100),
                 planCurrency,
-                9
+                planMaxDigits
               )
             : '',
       }))
@@ -479,9 +481,11 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
                   }}
                   activeOpacity={0.75}
                 >
-                  <Text style={styles.currencyPrefixText}>
-                    {planCurrency === 'IDR' ? 'Rp' : '$'}
-                  </Text>
+                  {!(privacyMode && row.amountStr) && (
+                    <Text style={styles.currencyPrefixText}>
+                      {planCurrency === 'IDR' ? 'Rp' : '$'}
+                    </Text>
+                  )}
                   <Text
                     style={[
                       styles.rightAmountText,
@@ -489,7 +493,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
                     ]}
                     numberOfLines={1}
                   >
-                    {row.amountStr || '0'}
+                    {privacyMode && row.amountStr ? '••••••' : (row.amountStr || '0')}
                   </Text>
                   <Edit3 size={13} color={Palette.muted} style={{ marginLeft: 6 }} />
                 </TouchableOpacity>
@@ -538,7 +542,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
             <View style={styles.totalCard}>
               <Text style={styles.totalLabel}>Total Allocated ({filledRows.length} items):</Text>
               <Text style={styles.totalValue}>
-                {formatCurrency(totalAllocated, planCurrency)}
+                {formatCurrency(totalAllocated, planCurrency, privacyMode)}
               </Text>
             </View>
           </KeyboardSafeContainer>

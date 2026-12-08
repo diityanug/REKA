@@ -22,12 +22,13 @@ import {
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { Wallet, Transaction, CurrencyType, BillingCycleConfig } from '../../types';
-import { formatCurrency, formatMonthYear, getPrevMonthKey, getNextMonthKey } from '../../utils/formatters';
+import { formatCurrency, formatMonthYear, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
   getCurrentPeriodKey,
   isTimestampInPeriod,
   formatCycleRangeShort,
+  shiftPeriodKey,
 } from '../../utils/billingCycle';
 import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { AppHaptics } from '../../utils/haptics';
@@ -153,19 +154,23 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
 
   // Monthly stats for the active currency in the Hero Card (excluding internal transfers from In vs Out)
   const currentMonthlyStats = useMemo(() => {
-    let income = 0;
-    let expense = 0;
+    let rawIncome = 0;
+    let rawExpense = 0;
     monthTransactions.forEach((tx) => {
       if (tx.category === 'Transfer' || tx.transferPairId) return;
       if (tx.currency === activeCurrency) {
-        if (tx.type === 'income') income += tx.amount;
-        if (tx.type === 'expense') expense += tx.amount;
+        if (tx.type === 'income') rawIncome += tx.amount;
+        if (tx.type === 'expense') rawExpense += tx.amount;
       }
     });
-    const totalVolume = income + expense;
+    const income = roundCurrencyAmount(rawIncome, activeCurrency);
+    const expense = roundCurrencyAmount(rawExpense, activeCurrency);
+    const totalVolume = roundCurrencyAmount(income + expense, activeCurrency);
     const incomePct = totalVolume > 0 ? (income / totalVolume) * 100 : 50;
     const expensePct = totalVolume > 0 ? (expense / totalVolume) * 100 : 50;
-    const net = income - expense;
+    const incomePctLabel = totalVolume > 0 ? Math.round(incomePct) : 50;
+    const expensePctLabel = totalVolume > 0 ? 100 - incomePctLabel : 50;
+    const net = roundCurrencyAmount(income - expense, activeCurrency);
     const savingsRate = income > 0 ? Math.max((net / income) * 100, -100) : 0;
     return {
       income,
@@ -174,6 +179,8 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
       totalVolume,
       incomePct,
       expensePct,
+      incomePctLabel,
+      expensePctLabel,
       savingsRate,
     };
   }, [monthTransactions, activeCurrency]);
@@ -182,14 +189,26 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     return monthTransactions.slice(0, 10);
   }, [monthTransactions]);
 
-  // Stepper navigation logic (Clean period math, bounded to active payday cycle)
-  const isNextDisabled = selectedMonth === 'all' || selectedMonth >= currentPeriodKey;
+  // Stepper navigation logic (respects Payday Cycle & reaches any future-dated transactions)
+  const maxPeriodKey = useMemo(() => {
+    let maxKey = currentPeriodKey;
+    availableMonths.forEach((k) => {
+      if (k && k !== 'all' && k > maxKey) maxKey = k;
+    });
+    return maxKey;
+  }, [availableMonths, currentPeriodKey]);
+
+  const isNextDisabled = selectedMonth === 'all' || selectedMonth >= maxPeriodKey;
   const isPrevDisabled =
     selectedMonth !== 'all' && oldestMonthKey !== null && selectedMonth <= oldestMonthKey;
 
   const handlePrevMonth = () => {
     if (isPrevDisabled) return;
     AppHaptics.selection();
+    if (selectedMonth === 'all') {
+      onSelectMonth(shiftPeriodKey(currentPeriodKey, -1));
+      return;
+    }
     onSelectMonth(getPrevMonthKey(selectedMonth));
   };
 
@@ -394,7 +413,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             </Text>
             <Text style={[styles.flowRatioMetaText, styles.flowRatioPctText]} numberOfLines={1}>
               {currentMonthlyStats.totalVolume > 0
-                ? `${currentMonthlyStats.incomePct.toFixed(0)}% In / ${currentMonthlyStats.expensePct.toFixed(0)}% Out`
+                ? `${currentMonthlyStats.incomePctLabel}% In / ${currentMonthlyStats.expensePctLabel}% Out`
                 : 'No monthly flow'}
             </Text>
           </View>

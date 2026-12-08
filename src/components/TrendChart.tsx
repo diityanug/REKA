@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import Svg, { G, Rect, Line, Path, Circle, Text as SvgText } from 'react-native-svg';
 import { FontFamily, Palette, Typography } from '../theme/tokens';
 import { CurrencyType } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, roundCurrencyAmount } from '../utils/formatters';
 import { AppHaptics } from '../utils/haptics';
 import { FadeSlideSwitch } from './MotionPrimitives';
 
@@ -24,16 +24,17 @@ export interface TrendChartProps {
 
 function formatCompactAxis(val: number, currency: CurrencyType): string {
   const abs = Math.abs(val);
-  if (abs === 0) return '0';
+  if (abs < 0.005) return '0';
   const sign = val < 0 ? '-' : '';
   if (currency === 'IDR') {
-    if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
-    if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (abs >= 999_500_000) return `${sign}${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+    if (abs >= 999_500) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
     if (abs >= 1_000) return `${sign}${Math.round(abs / 1_000)}k`;
     return `${sign}${Math.round(abs)}`;
   }
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (abs >= 999_500) return `${sign}$${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
+  if (abs < 1) return `${sign}$${abs.toFixed(2).replace(/0$/, '')}`;
   return `${sign}$${Math.round(abs)}`;
 }
 
@@ -49,6 +50,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
   const safeIndex = Math.min(Math.max(0, selectedIndex), Math.max(0, data.length - 1));
   const activePoint = data[safeIndex] || null;
   const hasAnyActivity = data.some((d) => d.income > 0 || d.expense > 0);
+  const activeNet = activePoint ? roundCurrencyAmount(activePoint.net, currency) : 0;
 
   const chartHeight = 196;
   const padLeft = 56;
@@ -175,14 +177,14 @@ export const TrendChart: React.FC<TrendChartProps> = ({
                 <Text
                   style={[
                     styles.detailNetVal,
-                    { color: activePoint.net >= 0 ? Palette.success : Palette.error },
+                    { color: activeNet >= 0 ? Palette.success : Palette.error },
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.82}
                 >
-                  {activePoint.net >= 0 ? '+' : '-'}
-                  {formatCurrency(Math.abs(activePoint.net), currency, privacyMode)}
+                  {activeNet >= 0 ? '+' : '-'}
+                  {formatCurrency(Math.abs(activeNet), currency, privacyMode)}
                 </Text>
               </View>
             </View>
@@ -360,7 +362,8 @@ export const TrendChart: React.FC<TrendChartProps> = ({
                   {/* Data Nodes */}
                   {netPoints.map((pt, idx) => {
                     const isSelected = idx === safeIndex;
-                    const dotColor = pt.net >= 0 ? Palette.success : Palette.error;
+                    const roundedPtNet = roundCurrencyAmount(pt.net, currency);
+                    const dotColor = roundedPtNet >= 0 ? Palette.success : Palette.error;
                     return (
                       <G key={`net-pt-${pt.periodKey}`}>
                         {isSelected ? (

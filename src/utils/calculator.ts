@@ -25,19 +25,34 @@ export function evaluateMathExpression(
   }
   if (tokens.length === 0) return 0;
 
-  // Handle leading negative number (e.g. ["-", "5", "+", "10"] -> ["-5", "+", "10"])
-  if (tokens[0] === '-' && tokens.length > 1) {
-    tokens.shift();
-    tokens[0] = '-' + tokens[0];
+  // Merge leading +/- and post-operator unary +/- onto the following number token
+  // (e.g. "+50000" -> "50000", "5 * -2" -> ["5", "*", "-2"], "10 - -5" -> ["10", "-", "-5"])
+  const mergedTokens: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = mergedTokens[mergedTokens.length - 1];
+    const isUnaryPos = mergedTokens.length === 0 || ['+', '-', '*', '/'].includes(prev);
+    if (
+      isUnaryPos &&
+      (t === '-' || t === '+') &&
+      i + 1 < tokens.length &&
+      /^\d/.test(tokens[i + 1])
+    ) {
+      mergedTokens.push(t === '-' ? '-' + tokens[i + 1] : tokens[i + 1]);
+      i++;
+    } else {
+      mergedTokens.push(t);
+    }
   }
+  if (mergedTokens.length === 0) return 0;
 
   // Pass 1: Multiplication and Division (* and /)
   const pass1: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
+  for (let i = 0; i < mergedTokens.length; i++) {
+    const token = mergedTokens[i];
     if (token === '*' || token === '/') {
       const prevVal = parseFloat(pass1.pop() || '0');
-      const nextVal = parseFloat(tokens[++i] || '0');
+      const nextVal = parseFloat(mergedTokens[++i] || '0');
       if (isNaN(nextVal)) {
         pass1.push(prevVal.toString());
         break;
@@ -294,6 +309,7 @@ export function calculateNextExpressionWithCursor(
     const before2 = expr.slice(Math.max(0, validCursor - 2), validCursor);
     let deleteCount = 1;
     let rightStart = validCursor;
+    let keepLeadingOpSpace = false;
     if ([' + ', ' - ', ' × ', ' ÷ '].includes(before3)) {
       deleteCount = 3;
     } else if ([' +', ' -', ' ×', ' ÷'].includes(before2)) {
@@ -301,9 +317,17 @@ export function calculateNextExpressionWithCursor(
       if (expr[validCursor] === ' ') {
         rightStart = validCursor + 1;
       }
+    } else if (
+      expr[validCursor - 1] === ' ' &&
+      /^[+\-×÷]/.test(expr.slice(validCursor)) &&
+      validCursor >= 2
+    ) {
+      // Cursor is after the space before an operator ("50 |+ 20"): delete the digit before the space
+      deleteCount = 2;
+      keepLeadingOpSpace = true;
     }
     const left = expr.slice(0, validCursor - deleteCount);
-    const right = expr.slice(rightStart);
+    const right = (keepLeadingOpSpace ? ' ' : '') + expr.slice(rightStart);
     const rawCombined = left + right;
     const nextExpr = sanitizeExpressionForCurrency(rawCombined, currency, maxDigits);
     const nextRawCursor =
@@ -375,30 +399,53 @@ export function calculateNextExpressionWithCursor(
     };
   }
 
+  // Helper: normalize cursor sitting immediately after or right before an operator
+  // ("50 +| 20" -> left="50 + ", right="20"; "50 |+ 20" -> left="50", right=" + 20")
+  const splitForInsert = () => {
+    const rawLeft = expr.slice(0, validCursor);
+    const rawRight = expr.slice(validCursor);
+    if (/\s[+\-×÷]$/.test(rawLeft)) {
+      return {
+        left: rawLeft + ' ',
+        right: rawRight.startsWith(' ') ? rawRight.slice(1) : rawRight,
+      };
+    }
+    if (rawLeft.endsWith(' ') && /^[+\-×÷]/.test(rawRight)) {
+      return {
+        left: rawLeft.slice(0, -1),
+        right: ' ' + rawRight,
+      };
+    }
+    return { left: rawLeft, right: rawRight };
+  };
+
   // Decimal Point (USD only, max 2 decimals)
   if (key === '.') {
     if (currency === 'IDR') return { nextExpr: expr, nextRawCursor: validCursor };
-    const rawLeft = expr.slice(0, validCursor);
-    const left = /\s[+\-×÷]$/.test(rawLeft) ? rawLeft + ' ' : rawLeft;
-    const right = expr.slice(validCursor);
+    if (expr === '0') {
+      return { nextExpr: '0.', nextRawCursor: 2 };
+    }
+    const { left, right } = splitForInsert();
     const leftPart = left.split(/ [+\-×÷] /).pop() || '';
     const rightPart = right.split(/ [+\-×÷] /)[0] || '';
     if ((leftPart + rightPart).includes('.')) {
       return { nextExpr: expr, nextRawCursor: validCursor };
     }
+    // Truncate any digits after the inserted decimal point to max 2 USD decimal places
+    const cappedRightDecimals = rightPart.slice(0, 2);
+    const tailAfterRightPart = right.slice(rightPart.length);
+    const cleanRight = cappedRightDecimals + tailAfterRightPart;
     if (!leftPart || leftPart === '0') {
       const nextLeft = (left === '0' ? '' : left.endsWith('0') ? left.slice(0, -1) : left) + '0.';
-      return { nextExpr: nextLeft + right, nextRawCursor: nextLeft.length };
+      return { nextExpr: nextLeft + cleanRight, nextRawCursor: nextLeft.length };
     }
-    return { nextExpr: left + '.' + right, nextRawCursor: left.length + 1 };
+    return { nextExpr: left + '.' + cleanRight, nextRawCursor: left.length + 1 };
   }
 
   // Thousand Shortcut (IDR only, maxDigits limit)
   if (key === '000') {
     if (expr === '0' || currency !== 'IDR') return { nextExpr: expr, nextRawCursor: validCursor };
-    const rawLeft = expr.slice(0, validCursor);
-    const left = /\s[+\-×÷]$/.test(rawLeft) ? rawLeft + ' ' : rawLeft;
-    const right = expr.slice(validCursor);
+    const { left, right } = splitForInsert();
     const leftPart = left.split(/ [+\-×÷] /).pop() || '';
     const rightPart = right.split(/ [+\-×÷] /)[0] || '';
     if (!leftPart || leftPart === '0') {
@@ -420,17 +467,15 @@ export function calculateNextExpressionWithCursor(
     if (expr === '0') {
       return { nextExpr: key, nextRawCursor: 1 };
     }
-    const rawLeft = expr.slice(0, validCursor);
-    const left = /\s[+\-×÷]$/.test(rawLeft) ? rawLeft + ' ' : rawLeft;
-    const right = expr.slice(validCursor);
+    const { left, right } = splitForInsert();
     const leftPart = left.split(/ [+\-×÷] /).pop() || '';
     const rightPart = right.split(/ [+\-×÷] /)[0] || '';
 
-    // Prevent leading "00" or "05" on a new operand or at index 0 before non-zero digits
+    // Prevent leading "00" or "05" on a new operand, before non-zero digits, or before ".5"
     if (leftPart === '' && rightPart.length > 0 && !rightPart.startsWith('.') && key === '0') {
       return { nextExpr: expr, nextRawCursor: validCursor };
     }
-    if (leftPart === '0' && !rightPart.startsWith('.')) {
+    if (leftPart === '0') {
       if (key === '0') {
         return { nextExpr: expr, nextRawCursor: validCursor };
       }

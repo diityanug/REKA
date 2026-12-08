@@ -58,7 +58,7 @@ import {
   InsufficientFundsError,
 } from '../services/database';
 import { AppHaptics } from '../utils/haptics';
-import { parseAmount, formatCurrency } from '../utils/formatters';
+import { parseAmount, formatCurrency, roundCurrencyAmount } from '../utils/formatters';
 import { toUserFriendlyErrorMessage } from '../utils/errorHandling';
 import { getUniqueEntityColor } from '../utils/colors';
 import { useCurrentDate } from './useCurrentDate';
@@ -319,6 +319,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   });
 
   // App Lock & Biometrics security settings
+  const [lockSettingsLoaded, setLockSettingsLoaded] = useState<boolean>(false);
   const [lockSettings, setLockSettings] = useState<LockSettings>({
     isLockEnabled: false,
     isBiometricsEnabled: true,
@@ -350,14 +351,32 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   const monthlyBudget = useMemo(() => {
     const catValues = Object.values(categoryBudgets);
     if (catValues.length > 0) {
-      const sum = catValues.reduce((acc, v) => acc + (Number(v) || 0), 0);
+      const sum = roundCurrencyAmount(
+        catValues.reduce((acc, v) => acc + (Number(v) || 0), 0),
+        activeCurrency
+      );
       if (sum > 0) return sum;
     }
-    return monthlyBudgetsMap[activeCurrency] || 0;
+    return roundCurrencyAmount(monthlyBudgetsMap[activeCurrency] || 0, activeCurrency);
   }, [categoryBudgets, monthlyBudgetsMap, activeCurrency]);
 
   // Load database state (pre-populating both currencies for instant switching)
   const loadData = useCallback(async () => {
+    // Load app lock settings FIRST in an isolated try/catch so a SQLite or network error
+    // can never skip or delay the startup lock gate.
+    try {
+      const [fetchedLockSettings, fetchedBioCaps] = await Promise.all([
+        getLockSettings(),
+        checkBiometricCapabilities(),
+      ]);
+      setLockSettings(fetchedLockSettings);
+      setBiometricCaps(fetchedBioCaps);
+    } catch {
+      // Keep safe defaults if SecureStore is unavailable
+    } finally {
+      setLockSettingsLoaded(true);
+    }
+
     try {
       const cycleCfg = await getBillingCycleConfig();
       setBillingCycle(cycleCfg);
@@ -401,14 +420,6 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         setExchangeRate(rateResult.rate);
         setExchangeRateInfo(rateResult);
       }
-
-      // Load app lock security settings and biometric hardware capabilities
-      const [fetchedLockSettings, fetchedBioCaps] = await Promise.all([
-        getLockSettings(),
-        checkBiometricCapabilities(),
-      ]);
-      setLockSettings(fetchedLockSettings);
-      setBiometricCaps(fetchedBioCaps);
     } catch (err: any) {
       showAlert('Storage Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
     } finally {
@@ -434,7 +445,11 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
           setMonthlyBudgetsMap({ IDR: idrB, USD: usdB });
           setCategoryBudgetsMap({ IDR: idrCatB, USD: usdCatB });
         })
-        .catch((err) => console.warn('Failed to update month budgets:', err));
+        .catch((err) => {
+          if (__DEV__) {
+            console.warn('Failed to update month budgets:', err);
+          }
+        });
     }
   }, [budgetMonthKey, loadData]);
 
@@ -1172,10 +1187,27 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
             style: 'destructive',
             onPress: async () => {
               try {
-                if (onDeleted) onDeleted();
-                await deleteTransactionsBatch(ids);
+                const { deletedCount, skippedCount } = await deleteTransactionsBatch(ids);
+                if (deletedCount === 0 && skippedCount > 0) {
+                  showAlert(
+                    'Cannot Delete Archived Link',
+                    'Selected transaction(s) are linked to archived records on a deleted account and cannot be deleted.',
+                    undefined,
+                    'warning'
+                  );
+                  return;
+                }
                 await loadData();
+                if (onDeleted) onDeleted();
                 AppHaptics.success();
+                if (skippedCount > 0) {
+                  showAlert(
+                    'Partially Deleted',
+                    `${skippedCount} transaction${skippedCount === 1 ? ' was' : 's were'} skipped because ${skippedCount === 1 ? 'it is' : 'they are'} linked to an archived account.`,
+                    undefined,
+                    'info'
+                  );
+                }
               } catch (err: any) {
                 showAlert('Error', err.message || 'Failed to delete selected transactions.', undefined, 'error');
               }
@@ -1260,7 +1292,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   );
 
   const handleSaveCategoryBudgets = useCallback(
-    async (nextBudgets: CategoryBudgetsMap) => {
+    async (nextBudgets: CategoryBudgetsMap): Promise<boolean> => {
       try {
         AppHaptics.heavy();
         const { categoryBudgets: saved, totalBudget } = await setCategoryBudgets(
@@ -1271,8 +1303,10 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         setCategoryBudgetsMap((prev) => ({ ...prev, [activeCurrency]: saved }));
         setMonthlyBudgetsMap((prev) => ({ ...prev, [activeCurrency]: totalBudget }));
         AppHaptics.success();
+        return true;
       } catch (err: any) {
         showAlert('Error', err.message || 'Failed to save category budgets.', undefined, 'error');
+        return false;
       }
     },
     [activeCurrency, budgetMonthKey, showAlert]
@@ -1283,15 +1317,17 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     return await getCategoryBudgets(activeCurrency, prevKey);
   }, [activeCurrency, budgetMonthKey]);
 
-  const handleRemoveBudget = useCallback(async () => {
+  const handleRemoveBudget = useCallback(async (): Promise<boolean> => {
     try {
       AppHaptics.light();
       await setCategoryBudgets({}, activeCurrency, budgetMonthKey);
       await setMonthlyBudget(0, activeCurrency, budgetMonthKey);
       setCategoryBudgetsMap((prev) => ({ ...prev, [activeCurrency]: {} }));
       setMonthlyBudgetsMap((prev) => ({ ...prev, [activeCurrency]: 0 }));
+      return true;
     } catch (err: any) {
       showAlert('Error', err.message || 'Failed to remove budget.', undefined, 'error');
+      return false;
     }
   }, [activeCurrency, budgetMonthKey, showAlert]);
 
@@ -1498,19 +1534,31 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   }, []);
 
   const handleToggleAppLock = useCallback(
-    async (enabled: boolean) => {
-      await setLockEnabled(enabled);
-      await handleReloadLockSettings();
+    async (enabled: boolean): Promise<boolean> => {
+      try {
+        await setLockEnabled(enabled);
+        await handleReloadLockSettings();
+        return true;
+      } catch (err: any) {
+        showAlert('Security Notice', err?.message || 'Could not update App Lock setting.', undefined, 'error');
+        return false;
+      }
     },
-    [handleReloadLockSettings]
+    [handleReloadLockSettings, showAlert]
   );
 
   const handleToggleBiometrics = useCallback(
-    async (enabled: boolean) => {
-      await setBiometricsEnabled(enabled);
-      await handleReloadLockSettings();
+    async (enabled: boolean): Promise<boolean> => {
+      try {
+        await setBiometricsEnabled(enabled);
+        await handleReloadLockSettings();
+        return true;
+      } catch (err: any) {
+        showAlert('Security Notice', err?.message || 'Could not update biometric setting.', undefined, 'error');
+        return false;
+      }
     },
-    [handleReloadLockSettings]
+    [handleReloadLockSettings, showAlert]
   );
 
   const handleExportStatementPdf = useCallback(
@@ -1547,6 +1595,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     budgetMonthKey,
     exchangeRate,
     exchangeRateInfo,
+    lockSettingsLoaded,
     lockSettings,
     biometricCaps,
     totalBalance,
@@ -1617,6 +1666,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     budgetMonthKey,
     exchangeRate,
     exchangeRateInfo,
+    lockSettingsLoaded,
     lockSettings,
     biometricCaps,
     totalBalance,

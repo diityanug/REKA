@@ -29,11 +29,19 @@ export const KeyboardSafeContainer: React.FC<KeyboardSafeContainerProps> = ({
 }) => {
   const keyboardHeight = useUncompensatedKeyboardHeight();
 
+  // Preserve caller's safe-area paddingBottom (e.g. adaptive sheets without sticky footers)
+  const flattenedContent = StyleSheet.flatten(contentContainerStyle);
+  const callerPaddingBottom =
+    typeof flattenedContent?.paddingBottom === 'number'
+      ? flattenedContent.paddingBottom
+      : 0;
+  const baseBottomPadding = Math.max(extraBottomSpace, callerPaddingBottom);
+
   // Dynamic bottom padding for iOS and unresized Android layouts so fields can scroll into view
   const dynamicBottomPadding =
     keyboardHeight > 0
-      ? keyboardHeight + extraBottomSpace
-      : extraBottomSpace;
+      ? keyboardHeight + baseBottomPadding
+      : baseBottomPadding;
 
   return (
     <View style={adaptive ? styles.outerContainerAdaptive : styles.outerContainer}>

@@ -169,25 +169,38 @@ export function sanitizeAiPaymentMethod(
 export const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+export function isValidProxyUrl(url: string): boolean {
+  if (!url) return false;
+  if (url.startsWith('https://')) return true;
+  if (typeof __DEV__ !== 'undefined' && __DEV__ && url.startsWith('http://')) {
+    return true;
+  }
+  return false;
+}
+
 export function getGeminiScannerConfig() {
   const proxyUrl = (process.env.EXPO_PUBLIC_GEMINI_PROXY_URL || '').trim();
   const proxyToken = (process.env.EXPO_PUBLIC_GEMINI_PROXY_TOKEN || '').trim();
-  const apiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
+  const isDev = typeof __DEV__ !== 'undefined' && __DEV__;
+  // Direct API key fallback is strictly restricted to local __DEV__ builds; release builds must use the proxy
+  const apiKey = isDev ? (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim() : '';
 
   return {
     proxyUrl,
     proxyToken,
     apiKey,
-    isConfigured: Boolean(proxyUrl || apiKey),
+    isConfigured: Boolean(isValidProxyUrl(proxyUrl) || apiKey),
   };
 }
+
+const MAX_SAFE_AI_AMOUNT = 1e13;
 
 /**
  * Normalizes AI-extracted currency values (both numeric and formatted strings) safely.
  */
 export function parseSafeAmount(val: unknown, currency: 'IDR' | 'USD' = 'IDR'): number {
   if (typeof val === 'number') {
-    if (!Number.isFinite(val)) return 0;
+    if (!Number.isFinite(val) || Math.abs(val) > MAX_SAFE_AI_AMOUNT) return 0;
     return currency === 'IDR'
       ? Math.round(Math.abs(val))
       : Math.round(Math.abs(val) * 100) / 100;
@@ -198,12 +211,16 @@ export function parseSafeAmount(val: unknown, currency: 'IDR' | 'USD' = 'IDR'): 
     // Strip trailing sen/decimal cents (.00, ,00, .50) before stripping dots
     str = str.replace(/[.,]\d{1,2}$/, '');
     const cleaned = str.replace(/\./g, '').replace(/[^0-9]/g, '');
+    if (!cleaned || cleaned.length > 14) return 0;
     const parsed = parseInt(cleaned, 10);
-    return isNaN(parsed) ? 0 : Math.abs(parsed);
+    if (!Number.isFinite(parsed) || Math.abs(parsed) > MAX_SAFE_AI_AMOUNT) return 0;
+    return Math.abs(parsed);
   }
   const cleaned = str.replace(/,/g, '').replace(/[^0-9.]/g, '');
+  if (!cleaned) return 0;
   const parsed = parseFloat(cleaned);
-  return isNaN(parsed) ? 0 : Math.round(Math.abs(parsed) * 100) / 100;
+  if (!Number.isFinite(parsed) || Math.abs(parsed) > MAX_SAFE_AI_AMOUNT) return 0;
+  return Math.round(Math.abs(parsed) * 100) / 100;
 }
 
 /**
@@ -260,7 +277,7 @@ export async function postToGeminiProxy<T extends Record<string, unknown>>(
   options: ProxyRequestOptions
 ): Promise<T> {
   const { proxyUrl, proxyToken } = getGeminiScannerConfig();
-  if (!proxyUrl || (!proxyUrl.startsWith('https://') && !proxyUrl.startsWith('http://'))) {
+  if (!isValidProxyUrl(proxyUrl)) {
     throw new Error(`${options.serviceName} proxy URL is invalid or not configured.`);
   }
 

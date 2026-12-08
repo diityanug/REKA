@@ -390,7 +390,7 @@ export function buildDevDummyBackupJson(): string {
       type: 'income',
       amount: 4500,
       currency: 'USD',
-      timestamp: makeLocalIso(year, month, safeDay(6), 11, 0),
+      timestamp: makeLocalIso(year, month, safeDay(6), 11, 25),
       paymentMethod: 'Bank Transfer',
       notes: 'Remote advisory invoice',
     });
@@ -403,7 +403,7 @@ export function buildDevDummyBackupJson(): string {
       type: 'expense',
       amount: Number((149.99 * scale).toFixed(2)),
       currency: 'USD',
-      timestamp: makeLocalIso(year, month, safeDay(11), 8, 30),
+      timestamp: makeLocalIso(year, month, safeDay(11), 8, 40),
       paymentMethod: 'Debit Card',
       notes: 'Monthly cloud & dev tools',
     });
@@ -576,21 +576,21 @@ export function buildDevDummyBackupJson(): string {
     { merchantName: 'Apotek Guardian & Vitamin', category: 'Health & Medical', type: 'expense', amount: 342500, day: 5, hour: 16, minute: 25, method: 'Debit Card', notes: 'Supplements' },
     { merchantName: 'Fitness First Platinum', category: 'Fitness & Gym', type: 'expense', amount: 980000, day: 6, hour: 7, minute: 30, method: 'Debit Card', notes: 'Monthly membership' },
     { merchantName: 'Sushi Tei Weekend Dinner', category: 'Food & Dining', type: 'expense', amount: 645000, day: 7, hour: 19, minute: 45, method: 'Debit Card', notes: 'Family dinner' },
-    { merchantName: 'Dental Scaling & Checkup', category: 'Health & Medical', type: 'expense', amount: 1250000, day: 8, hour: 11, minute: 0, method: 'Debit Card', pocketId: 'p_dummy_personal', notes: '6-month checkup' },
+    { merchantName: 'Dental Scaling & Checkup', category: 'Health & Medical', type: 'expense', amount: 1250000, day: 8, hour: 11, minute: 15, method: 'Debit Card', pocketId: 'p_dummy_personal', notes: '6-month checkup' },
     { merchantName: 'Garuda Indonesia JKT-DPS', category: 'Travel', type: 'expense', amount: 4850000, day: 9, hour: 14, minute: 50, method: 'Bank Transfer', notes: 'Round-trip Bali tickets' },
-    { merchantName: 'The Mulia Resort Bali', category: 'Travel', type: 'expense', amount: 14200000, day: 10, hour: 15, minute: 10, method: 'Debit Card', notes: '3 nights family staycation' },
+    { merchantName: 'The Mulia Resort Bali', category: 'Travel', type: 'expense', amount: 14200000, day: 10, hour: 15, minute: 20, method: 'Debit Card', notes: '3 nights family staycation' },
     { merchantName: 'MacBook Pro M4 Upgrade', category: 'Shopping', type: 'expense', amount: 32999000, day: 11, hour: 18, minute: 0, method: 'Bank Transfer', notes: 'iBox official store' },
-    { merchantName: 'Quarterly Performance Bonus', category: 'Bonus', type: 'income', amount: 28500000, day: 11, hour: 10, minute: 0, method: 'Bank Transfer', notes: 'KPI achievement bonus' },
+    { merchantName: 'Quarterly Performance Bonus', category: 'Bonus', type: 'income', amount: 28500000, day: 11, hour: 10, minute: 20, method: 'Bank Transfer', notes: 'KPI achievement bonus' },
     { merchantName: 'XXI IMAX & Popcorn', category: 'Entertainment', type: 'expense', amount: 285000, day: 12, hour: 20, minute: 15, method: 'QRIS', notes: 'Movie night' },
     { merchantName: 'Starbucks Reserve', category: 'Coffee & Snacks', type: 'expense', amount: 118000, day: 13, hour: 14, minute: 5, method: 'QRIS', notes: 'Client catchup' },
     { merchantName: 'Servis Berkala Mobil', category: 'Vehicle & Fuel', type: 'expense', amount: 3650000, day: 14, hour: 10, minute: 40, method: 'Debit Card', notes: 'Ganti oli & rem' },
     { merchantName: 'Nafkah & Belanja Istri', category: 'Family', type: 'expense', amount: 15000000, day: 15, hour: 13, minute: 15, method: 'Bank Transfer', notes: 'Transfer bulanan keluarga' },
-    { merchantName: 'Cashback Kartu Kredit', category: 'Gift', type: 'income', amount: 475000, day: 16, hour: 9, minute: 0, method: 'Bank Transfer', notes: 'Monthly statement rebate' },
+    { merchantName: 'Cashback Kartu Kredit', category: 'Gift', type: 'income', amount: 475000, day: 16, hour: 9, minute: 25, method: 'Bank Transfer', notes: 'Monthly statement rebate' },
     { merchantName: 'Laundry & Dry Clean', category: 'Personal', type: 'expense', amount: 195000, day: 17, hour: 17, minute: 0, method: 'QRIS', pocketId: 'p_dummy_personal', notes: 'Suits & bedding' },
     { merchantName: 'Telkomsel Halo Pascabayar', category: 'Bills & Utilities', type: 'expense', amount: 265000, day: 18, hour: 12, minute: 0, method: 'Bank Transfer', notes: 'Mobile plan' },
     { merchantName: 'Beli Kursi Ergonomis Kerja', category: 'Shopping', type: 'expense', amount: 8750000, day: 19, hour: 16, minute: 15, method: 'Bank Transfer', notes: 'Home office upgrade' },
     { merchantName: 'Bibit Obligasi Kupon', category: 'Investments', type: 'income', amount: 6250000, day: 20, hour: 8, minute: 30, method: 'Bank Transfer', pocketId: 'p_dummy_emerg', notes: 'FR bond coupon' },
-    { merchantName: 'Martabak Pecenongan', category: 'Coffee & Snacks', type: 'expense', amount: 92000, day: 21, hour: 21, minute: 0, method: 'QRIS', notes: 'Late night treat' },
+    { merchantName: 'Martabak Pecenongan', category: 'Coffee & Snacks', type: 'expense', amount: 92000, day: 21, hour: 21, minute: 25, method: 'QRIS', notes: 'Late night treat' },
     { merchantName: 'Asuransi Kesehatan Tahunan', category: 'Insurance & Tax', type: 'expense', amount: 18400000, day: 22, hour: 10, minute: 10, method: 'Bank Transfer', notes: 'Allianz family policy', monthTarget: m1 },
     { merchantName: 'Zakat & Donasi Pendidikan', category: 'Charity & Gifts', type: 'expense', amount: 7500000, day: 15, hour: 11, minute: 30, method: 'Bank Transfer', notes: 'Beasiswa anak yatim', monthTarget: m1 },
   ];
@@ -621,7 +621,7 @@ export function buildDevDummyBackupJson(): string {
     type: 'expense',
     amount: 64500,
     currency: 'IDR',
-    timestamp: makeLocalIso(curr.year, curr.month, dCurr(11), 15, 10),
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(11), 15, 35),
     paymentMethod: 'QRIS',
     notes: 'Afternoon snack',
   });
@@ -633,13 +633,13 @@ export function buildDevDummyBackupJson(): string {
     type: 'expense',
     amount: 15000,
     currency: 'IDR',
-    timestamp: makeLocalIso(curr.year, curr.month, dCurr(12), 18, 0),
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(12), 18, 25),
     paymentMethod: 'Cash',
     notes: 'Parkir',
   });
 
   // Same-Account Pocket-to-Pocket Transfer (BCA: Personal Care -> Tabungan Emas)
-  const pocketTrTs = makeLocalIso(curr.year, curr.month, dCurr(14), 12, 0);
+  const pocketTrTs = makeLocalIso(curr.year, curr.month, dCurr(14), 12, 40);
   pushTx({
     id: 'tx_dummy_tr_p_out',
     walletId: 'w_dummy_bca',
@@ -731,6 +731,110 @@ export function buildDevDummyBackupJson(): string {
     paymentMethod: 'Bank Transfer',
     notes: 'Cicilan pertama talangan dinner',
     lentParentTxId: 'tx_dummy_lent_parent',
+  });
+
+  // =========================================================================
+  // DELETED-ACCOUNT (ARCHIVED) TEST CASES IN DECEMBER (Income, Expense, Transfer)
+  // =========================================================================
+  const decYear = curr.month === 12 ? curr.year : curr.year - 1;
+  const decDay = (d: number) => (curr.month === 12 ? dCurr(d) : d);
+
+  // 1. Archived Expense on deleted account ("OVO Legacy")
+  pushTx({
+    id: 'tx_dummy_del_exp',
+    walletId: 'w_dummy_deleted_ovo',
+    deletedWalletName: 'OVO Legacy',
+    pocketId: '',
+    merchantName: 'GrabFood Malam & Martabak',
+    category: 'Food & Dining',
+    type: 'expense',
+    amount: 135000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(decYear, 12, decDay(6), 19, 45),
+    paymentMethod: 'E-Wallet',
+    notes: 'Transaksi expense sebelum akun OVO Legacy dihapus',
+  });
+
+  // 2. Archived Income on deleted account ("OVO Legacy")
+  pushTx({
+    id: 'tx_dummy_del_inc',
+    walletId: 'w_dummy_deleted_ovo',
+    deletedWalletName: 'OVO Legacy',
+    pocketId: '',
+    merchantName: 'Refund Cashback Tokopedia',
+    category: 'Gift',
+    type: 'income',
+    amount: 275000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(decYear, 12, decDay(5), 11, 20),
+    paymentMethod: 'E-Wallet',
+    notes: 'Cashback masuk sebelum akun OVO Legacy dihapus',
+  });
+
+  // 3a. Archived Transfer: Deleted Source ("OVO Legacy") -> Active Destination ("BCA Primary")
+  const delTr1Ts = makeLocalIso(decYear, 12, decDay(7), 14, 30);
+  pushTx({
+    id: 'tx_dummy_del_tr1_out',
+    walletId: 'w_dummy_deleted_ovo',
+    deletedWalletName: 'OVO Legacy',
+    pocketId: '',
+    merchantName: 'OVO Legacy to BCA Primary',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 1250000,
+    currency: 'IDR',
+    timestamp: delTr1Ts,
+    paymentMethod: 'Transfer',
+    notes: 'Kuras saldo terakhir sebelum hapus akun OVO Legacy',
+    transferPairId: 'tx_dummy_del_tr1_in',
+  });
+  pushTx({
+    id: 'tx_dummy_del_tr1_in',
+    walletId: 'w_dummy_bca',
+    pocketId: '',
+    merchantName: 'OVO Legacy to BCA Primary',
+    category: 'Transfer',
+    type: 'income',
+    amount: 1250000,
+    currency: 'IDR',
+    timestamp: delTr1Ts,
+    paymentMethod: 'Transfer',
+    notes: 'Kuras saldo terakhir sebelum hapus akun OVO Legacy',
+    transferPairId: 'tx_dummy_del_tr1_out',
+    pairedDeletedWalletName: 'OVO Legacy',
+  });
+
+  // 3b. Archived Transfer: Active Source ("BCA Primary") -> Deleted Destination ("BNI Lama")
+  const delTr2Ts = makeLocalIso(decYear, 12, decDay(4), 16, 10);
+  pushTx({
+    id: 'tx_dummy_del_tr2_out',
+    walletId: 'w_dummy_bca',
+    pocketId: '',
+    merchantName: 'BCA Primary to BNI Lama',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 2500000,
+    currency: 'IDR',
+    timestamp: delTr2Ts,
+    paymentMethod: 'Transfer',
+    notes: 'Transfer ke rekening BNI Lama sebelum ditutup',
+    transferPairId: 'tx_dummy_del_tr2_in',
+    pairedDeletedWalletName: 'BNI Lama',
+  });
+  pushTx({
+    id: 'tx_dummy_del_tr2_in',
+    walletId: 'w_dummy_deleted_bni',
+    deletedWalletName: 'BNI Lama',
+    pocketId: '',
+    merchantName: 'BCA Primary to BNI Lama',
+    category: 'Transfer',
+    type: 'income',
+    amount: 2500000,
+    currency: 'IDR',
+    timestamp: delTr2Ts,
+    paymentMethod: 'Transfer',
+    notes: 'Transfer ke rekening BNI Lama sebelum ditutup',
+    transferPairId: 'tx_dummy_del_tr2_out',
   });
 
   const prev = getMonthPair(now, -1);

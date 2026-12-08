@@ -8,10 +8,12 @@ import {
   StyleSheet,
   AppState,
   AppStateStatus,
+  Platform,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ShieldCheck } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
+import * as ScreenCapture from 'expo-screen-capture';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import {
@@ -58,6 +60,7 @@ import {
 } from './src/utils/formatters';
 import { isTimestampInPeriod } from './src/utils/billingCycle';
 import { saveReceiptImage } from './src/utils/receiptStorage';
+import { deleteTempCacheUri } from './src/utils/fileStorage';
 import { PAYMENT_METHODS } from './src/constants/presets';
 import { AppHaptics } from './src/utils/haptics';
 import { toUserFriendlyErrorMessage } from './src/utils/errorHandling';
@@ -111,7 +114,8 @@ import { CustomAlertModal } from './src/components/CustomAlertModal';
 import { AnimatedSplashScreen } from './src/components/AnimatedSplashScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
 import { AppLockScreen } from './src/components/AppLockScreen';
-import { PinSetupModal } from './src/components/modals/PinSetupModal';
+import { PinSetupModal, PinModalMode } from './src/components/modals/PinSetupModal';
+import { authenticateWithBiometrics } from './src/services/authService';
 
 // Pastikan splash bawaan tetap tampil sampai layar React siap
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -276,6 +280,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     setActiveCurrency,
     setSelectedMonth,
     monthlyBudget,
+    lockSettingsLoaded,
     lockSettings,
     availableCategories,
     availableExpenseCategories,
@@ -287,6 +292,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     handleDuplicateAllocationPlan,
     handleDeleteTransactionsBatch,
   } = finance;
+
+  const reloadPrivacyMode = useCallback(async () => {
+    try {
+      const value = await getSetting('privacy_mode', '0');
+      setPrivacyMode(value === '1');
+    } catch {
+      // Keep current state on storage error
+    }
+  }, []);
 
   // Persist privacy mode so hidden amounts stay hidden after a restart
   useEffect(() => {
@@ -313,18 +327,60 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
   const [isAppInactive, setIsAppInactive] = useState<boolean>(false);
   const [pinSetupVisible, setPinSetupVisible] = useState<boolean>(false);
-  const [isChangingPin, setIsChangingPin] = useState<boolean>(false);
+  const [pinModalMode, setPinModalMode] = useState<PinModalMode>('setup');
+  const [pinModalMeta, setPinModalMeta] = useState<{ title?: string; subtitle?: string }>({});
+  const pendingReauthResolveRef = useRef<((ok: boolean) => void) | null>(null);
 
-  // Auto-lock on app launch once lockSettings are loaded
+  const settlePendingReauth = useCallback((ok: boolean) => {
+    const resolve = pendingReauthResolveRef.current;
+    pendingReauthResolveRef.current = null;
+    if (resolve) resolve(ok);
+  }, []);
+
+  const requestSecurityReauth = useCallback(
+    async (promptMessage: string, modalSubtitle?: string): Promise<boolean> => {
+      if (!lockSettings.isLockEnabled) return true;
+
+      if (
+        lockSettings.isBiometricsEnabled &&
+        finance.biometricCaps.hasHardware &&
+        finance.biometricCaps.isEnrolled
+      ) {
+        const bioOk = await authenticateWithBiometrics(promptMessage);
+        if (bioOk) return true;
+      }
+
+      // Cancel any superseded re-auth promise before opening PIN verification
+      settlePendingReauth(false);
+      return new Promise<boolean>((resolve) => {
+        pendingReauthResolveRef.current = resolve;
+        setPinModalMode('verify');
+        setPinModalMeta({
+          title: 'Verify PIN',
+          subtitle: modalSubtitle || promptMessage,
+        });
+        setPinSetupVisible(true);
+      });
+    },
+    [
+      lockSettings.isLockEnabled,
+      lockSettings.isBiometricsEnabled,
+      finance.biometricCaps.hasHardware,
+      finance.biometricCaps.isEnrolled,
+      settlePendingReauth,
+    ]
+  );
+
+  // Auto-lock on app launch once lockSettings have been loaded from SecureStore
   const initialLockChecked = useRef<boolean>(false);
   useEffect(() => {
-    if (initialAppReady && !initialLockChecked.current) {
+    if (lockSettingsLoaded && !initialLockChecked.current) {
       initialLockChecked.current = true;
       if (lockSettings.isLockEnabled) {
         setIsAppLocked(true);
       }
     }
-  }, [initialAppReady, lockSettings.isLockEnabled]);
+  }, [lockSettingsLoaded, lockSettings.isLockEnabled]);
 
   // Lock only on full background; use transient Privacy Curtain during OS app-switcher ('inactive')
   useEffect(() => {
@@ -341,29 +397,88 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     };
   }, [lockSettings.isLockEnabled]);
 
+  // Native anti-screenshot & recents-snapshot protection (FLAG_SECURE on Android, blur overlay on iOS)
+  // Active automatically whenever App Lock or Privacy Mode is enabled
+  const shouldProtectScreen = lockSettings.isLockEnabled || privacyMode || isAppLocked;
+  useEffect(() => {
+    const SCREEN_CAPTURE_KEY = 'reka-privacy-shield';
+    if (shouldProtectScreen) {
+      ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
+      if (Platform.OS === 'ios') {
+        ScreenCapture.enableAppSwitcherProtectionAsync(0.85).catch(() => {});
+      }
+    } else {
+      ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
+      if (Platform.OS === 'ios') {
+        ScreenCapture.disableAppSwitcherProtectionAsync().catch(() => {});
+      }
+    }
+    return () => {
+      ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
+      if (Platform.OS === 'ios') {
+        ScreenCapture.disableAppSwitcherProtectionAsync().catch(() => {});
+      }
+    };
+  }, [shouldProtectScreen]);
+
   const handleToggleLock = useCallback(async () => {
     if (lockSettings.isLockEnabled) {
-      await handleToggleAppLock(false);
-      setIsAppLocked(false);
-      AppHaptics.light();
+      const verified = await requestSecurityReauth(
+        'Confirm identity to disable App Lock',
+        'Disable App Lock'
+      );
+      if (!verified) return;
+      const ok = await handleToggleAppLock(false);
+      if (ok) {
+        setIsAppLocked(false);
+        AppHaptics.light();
+      }
     } else {
-      setIsChangingPin(false);
+      settlePendingReauth(false);
+      setPinModalMode('setup');
+      setPinModalMeta({});
       setPinSetupVisible(true);
     }
-  }, [lockSettings.isLockEnabled, handleToggleAppLock]);
+  }, [lockSettings.isLockEnabled, requestSecurityReauth, handleToggleAppLock, settlePendingReauth]);
 
   const handleChangePin = useCallback(() => {
-    setIsChangingPin(true);
+    settlePendingReauth(false);
+    setPinModalMode('change');
+    setPinModalMeta({});
     setPinSetupVisible(true);
-  }, []);
+  }, [settlePendingReauth]);
 
-  const handlePinSetupSuccess = useCallback(async () => {
+  const handleToggleBiometricsGuarded = useCallback(async () => {
+    const nextEnabled = !lockSettings.isBiometricsEnabled;
+    if (lockSettings.isLockEnabled) {
+      const verified = await requestSecurityReauth(
+        nextEnabled ? 'Confirm identity to enable biometric unlock' : 'Confirm identity to disable biometric unlock',
+        nextEnabled ? 'Enable Biometric Unlock' : 'Disable Biometric Unlock'
+      );
+      if (!verified) return;
+    }
+    await finance.handleToggleBiometrics(nextEnabled);
+  }, [lockSettings.isBiometricsEnabled, lockSettings.isLockEnabled, requestSecurityReauth, finance]);
+
+  const handlePinModalSuccess = useCallback(async () => {
+    if (pinModalMode === 'verify') {
+      settlePendingReauth(true);
+      return;
+    }
     if (!lockSettings.isLockEnabled) {
-      await handleToggleAppLock(true);
+      const ok = await handleToggleAppLock(true);
+      if (!ok) return;
     }
     AppHaptics.success();
     showAlert('Security Updated', 'Your 4-digit PIN is now active.', undefined, 'success');
-  }, [lockSettings.isLockEnabled, handleToggleAppLock, showAlert]);
+  }, [pinModalMode, settlePendingReauth, lockSettings.isLockEnabled, handleToggleAppLock, showAlert]);
+
+  const handlePinModalClose = useCallback(() => {
+    setPinSetupVisible(false);
+    if (pinModalMode === 'verify') {
+      settlePendingReauth(false);
+    }
+  }, [pinModalMode, settlePendingReauth]);
 
   // Whether a "undo last restore" snapshot is available
   const [canUndoRestore, setCanUndoRestore] = useState<boolean>(false);
@@ -844,6 +959,9 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
         setReviewModalVisible(true);
       } catch (err: any) {
+        if (sourceUri) {
+          void deleteTempCacheUri(sourceUri);
+        }
         if (controller.signal.aborted) return;
         AppHaptics.error();
         showAlert(
@@ -1188,7 +1306,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         if (validPocket && finalAmount > validPocket.balance + eps) {
           modals.showAlert(
             'Not Enough Pocket Funds',
-            `"${validPocket.name}" only has ${formatCurrency(validPocket.balance, targetWallet.currency)}. Release funds from this pocket first or choose another pocket.`,
+            `"${validPocket.name}" only has ${formatCurrency(validPocket.balance, targetWallet.currency, privacyMode)}. Release funds from this pocket first or choose another pocket.`,
             undefined,
             'warning'
           );
@@ -1202,7 +1320,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           if (allocated > 0 && finalAmount > unallocated + eps) {
             modals.showAlert(
               'Not Enough Unallocated Funds',
-              `Only ${formatCurrency(unallocated, targetWallet.currency)} is unallocated in ${targetWallet.name} because ${formatCurrency(allocated, targetWallet.currency)} is reserved in pockets. Select a pocket or release pocket funds first.`,
+              `Only ${formatCurrency(unallocated, targetWallet.currency, privacyMode)} is unallocated in ${targetWallet.name} because ${formatCurrency(allocated, targetWallet.currency, privacyMode)} is reserved in pockets. Select a pocket or release pocket funds first.`,
               undefined,
               'warning'
             );
@@ -1364,19 +1482,39 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       currentAllocated + oldPocketRevertForAllocated + newPocketImpactForAllocated
     );
 
-    // Main Balance operations must leave allocated pocket funds untouched
-    if (!validPocket && projectedAllocated > 0 && projectedWalletBal < projectedAllocated - eps) {
-      const maxUnallocated = Math.max(
-        0,
-        effectiveWalletBeforeNew - Math.max(0, currentAllocated + oldPocketRevertForAllocated)
-      );
-      modals.showAlert(
-        'Not Enough Unallocated Funds',
-        `Only ${formatCurrency(maxUnallocated, targetWallet.currency)} is unallocated in ${targetWallet.name} because ${formatCurrency(projectedAllocated, targetWallet.currency)} is reserved in pockets. Select a pocket or release pocket funds first.`,
-        undefined,
-        'warning'
-      );
-      return;
+    // Enforce `wallet.balance >= sum(pockets)`: neither Main Balance spending nor editing/crediting
+    // a pocket may leave sum(pockets) > wallet.balance.
+    if (projectedAllocated > 0 && projectedWalletBal < projectedAllocated - eps) {
+      if (validPocket) {
+        if (newPocketImpactForAllocated > 0) {
+          modals.showAlert(
+            'Negative Main Balance',
+            `${targetWallet.name} has a negative Main Balance. Settle the Main Balance deficit before adding funds into "${validPocket.name}".`,
+            undefined,
+            'warning'
+          );
+          return;
+        }
+        modals.showAlert(
+          'Not Enough Unallocated Funds',
+          `This change would leave ${targetWallet.name} with less balance than the ${formatCurrency(projectedAllocated, targetWallet.currency, privacyMode)} reserved in pockets. Release pocket funds first.`,
+          undefined,
+          'warning'
+        );
+        return;
+      } else {
+        const maxUnallocated = Math.max(
+          0,
+          effectiveWalletBeforeNew - Math.max(0, currentAllocated + oldPocketRevertForAllocated)
+        );
+        modals.showAlert(
+          'Not Enough Unallocated Funds',
+          `Only ${formatCurrency(maxUnallocated, targetWallet.currency, privacyMode)} is unallocated in ${targetWallet.name} because ${formatCurrency(projectedAllocated, targetWallet.currency, privacyMode)} is reserved in pockets. Select a pocket or release pocket funds first.`,
+          undefined,
+          'warning'
+        );
+        return;
+      }
     }
 
     const persistTransaction = async () => {
@@ -1443,7 +1581,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     if (modals.manType === 'expense' && projectedWalletBal < -eps) {
       modals.showAlert(
         'Balance Will Go Negative',
-        `${targetWallet.name} has ${formatCurrency(effectiveWalletBeforeNew, targetWallet.currency)} available. Saving this expense will make the balance negative.`,
+        `${targetWallet.name} has ${formatCurrency(effectiveWalletBeforeNew, targetWallet.currency, privacyMode)} available. Saving this expense will make the balance negative.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Save Anyway', style: 'destructive', onPress: () => { persistTransaction(); } },
@@ -1903,6 +2041,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         visible={modals.repaymentModalVisible}
         parentTransaction={modals.repaymentParentTx}
         wallets={finance.wallets}
+        getUnallocated={finance.getUnallocated}
         privacyMode={privacyMode}
         onClose={modals.closeRecordRepayment}
         onSubmit={async (params) => {
@@ -2076,6 +2215,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           finance.wallets.find((w) => w.id === modals.selectedWalletId)?.currency ||
           finance.activeCurrency
         }
+        privacyMode={privacyMode}
         name={modals.newPocketName}
         balance={modals.newPocketBalance}
         target={modals.newPocketTarget}
@@ -2132,12 +2272,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onExportBackup={finance.handleExportBackup}
         onExportCSV={finance.handleExportCSV}
         onExportStatementPdf={() => finance.handleExportStatementPdf(finance.selectedMonth)}
-        onImportBackup={finance.handleImportBackup}
-        onWipeAllData={finance.handleWipeAllData}
+        onImportBackup={async (jsonString) => {
+          await finance.handleImportBackup(jsonString);
+          await reloadPrivacyMode();
+          setCanUndoRestore(await checkPreRestoreSnapshot());
+        }}
+        onWipeAllData={async () => {
+          const verified = await requestSecurityReauth(
+            'Confirm identity to wipe all data',
+            'Wipe All Data'
+          );
+          if (!verified) return false;
+          await finance.handleWipeAllData();
+          await reloadPrivacyMode();
+          setIsAppLocked(false);
+          setCanUndoRestore(await checkPreRestoreSnapshot());
+          return true;
+        }}
         canUndoRestore={canUndoRestore}
         onUndoRestore={async () => {
           await finance.handleUndoRestore();
-          setCanUndoRestore(false);
+          await reloadPrivacyMode();
+          setCanUndoRestore(await checkPreRestoreSnapshot());
         }}
         exchangeRate={finance.exchangeRate}
         exchangeRateInfo={finance.exchangeRateInfo}
@@ -2148,7 +2304,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         hasPin={finance.lockSettings.hasPin}
         onToggleLock={handleToggleLock}
         onChangePin={handleChangePin}
-        onToggleBiometrics={() => finance.handleToggleBiometrics(!finance.lockSettings.isBiometricsEnabled)}
+        onToggleBiometrics={handleToggleBiometricsGuarded}
         billingCycle={finance.billingCycle}
         onChangeBillingCycle={finance.handleSaveBillingCycle}
         appVersion={APP_VERSION}
@@ -2183,12 +2339,10 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         currentBudget={finance.monthlyBudget}
         categoryBudgets={finance.categoryBudgets}
         categories={finance.categories}
+        privacyMode={privacyMode}
         onSaveCategoryBudgets={finance.handleSaveCategoryBudgets}
         onCopyPrevMonth={finance.handleCopyPrevMonthBudgets}
-        onRemove={async () => {
-          await finance.handleRemoveBudget();
-          modals.closeSetBudget();
-        }}
+        onRemove={finance.handleRemoveBudget}
         onClose={modals.closeSetBudget}
       />
 
@@ -2197,6 +2351,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         visible={modals.allocationPlanModalVisible}
         activeCurrency={finance.activeCurrency}
         plan={modals.selectedAllocationPlan}
+        privacyMode={privacyMode}
         onSave={async (plan) => {
           await finance.handleSaveAllocationPlan(plan);
           modals.closeAllocationPlan();
@@ -2238,9 +2393,12 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       {/* Modal 15: PIN Setup & Security Configuration */}
       <PinSetupModal
         visible={pinSetupVisible}
-        isChanging={isChangingPin}
-        onSuccess={handlePinSetupSuccess}
-        onClose={() => setPinSetupVisible(false)}
+        mode={pinModalMode}
+        hasExistingPin={finance.lockSettings.hasPin}
+        title={pinModalMeta.title}
+        subtitle={pinModalMeta.subtitle}
+        onSuccess={handlePinModalSuccess}
+        onClose={handlePinModalClose}
       />
 
       {/* Custom Global Alert Dialog (portaled into OverlayHost) */}
