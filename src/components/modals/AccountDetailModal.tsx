@@ -250,6 +250,8 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [pocketEditTarget, setPocketEditTarget] = useState<string>('');
   const [showPocketTargetModal, setShowPocketTargetModal] = useState<boolean>(false);
   const [pocketIconGroupKey, setPocketIconGroupKey] = useState<string>('all');
+  // Measured width of the icon viewport so the 6-column grid always fits narrow phones
+  const [pocketIconBoxWidth, setPocketIconBoxWidth] = useState<number>(0);
   const [visibleActivityCount, setVisibleActivityCount] = useState<number>(10);
   const savingRenameRef = useRef<boolean>(false);
   const accountNumberInputRef = useRef<React.ComponentRef<typeof StableTextInput>>(null);
@@ -270,6 +272,16 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     }
     return rows;
   }, [displayedPocketIcons]);
+
+  // 6 columns per row: derive the cell size from the measured viewport instead of
+  // hardcoding 42px, otherwise 6 cells (252px) overflow narrow screens and the row
+  // paints outside the bordered box.
+  const pocketIconCellSize = useMemo(() => {
+    if (!pocketIconBoxWidth) return 42;
+    const innerWidth = pocketIconBoxWidth - 16; // box horizontal padding (8 + 8)
+    const raw = Math.floor((innerWidth - 5 * 8) / 6); // 5 gaps of 8px
+    return Math.max(30, Math.min(raw, 42));
+  }, [pocketIconBoxWidth]);
 
   const propWalletOpen = Boolean(propWallet);
 
@@ -968,8 +980,22 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                       })}
                     </ScrollView>
 
-                    <View style={styles.pocketIconScrollBox}>
-                      <View style={styles.pocketIconGridContent}>
+                    <View
+                      style={styles.pocketIconScrollBox}
+                      onLayout={(e) => {
+                        const w = Math.round(e.nativeEvent.layout.width);
+                        if (w > 0 && Math.abs(w - pocketIconBoxWidth) > 1) {
+                          setPocketIconBoxWidth(w);
+                        }
+                      }}
+                    >
+                      <ScrollView
+                        style={styles.pocketIconScrollView}
+                        contentContainerStyle={styles.pocketIconGridContent}
+                        nestedScrollEnabled={true}
+                        keyboardShouldPersistTaps="handled"
+                        showsVerticalScrollIndicator={false}
+                      >
                         {pocketIconRows.map((row, rowIdx) => (
                           <View key={`p-icon-row-${rowIdx}`} style={styles.pocketIconRow}>
                             {row.map((iconName) => {
@@ -979,6 +1005,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                                   key={iconName}
                                   style={[
                                     styles.pocketIconOptionBtn,
+                                    { width: pocketIconCellSize, height: pocketIconCellSize },
                                     isIconSelected && styles.pocketIconOptionBtnSelected,
                                   ]}
                                   onPress={() => {
@@ -993,7 +1020,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                                 >
                                   <CategoryIcon
                                     name={iconName}
-                                    size={19}
+                                    size={Math.min(19, Math.floor(pocketIconCellSize * 0.46))}
                                     color={isIconSelected ? Palette.white : Palette.ink}
                                   />
                                 </TouchableOpacity>
@@ -1003,12 +1030,15 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                               Array.from({ length: 6 - row.length }).map((_, idx) => (
                                 <View
                                   key={`p-icon-placeholder-${idx}`}
-                                  style={styles.pocketIconPlaceholder}
+                                  style={[
+                                    styles.pocketIconPlaceholder,
+                                    { width: pocketIconCellSize, height: pocketIconCellSize },
+                                  ]}
                                 />
                               ))}
                           </View>
                         ))}
-                      </View>
+                      </ScrollView>
                     </View>
 
                       <View style={[styles.editActionRow, { marginTop: 12 }]}>
@@ -1949,6 +1979,9 @@ const styles = StyleSheet.create({
     marginTop: 12,
     borderWidth: 1,
     borderColor: Palette.hairline,
+    // Containment guard: the icon chips row + grid are bounded viewports, so nothing
+    // inside this panel may paint outside its border.
+    overflow: 'hidden',
   },
   pocketIconFilterScroll: {
     marginBottom: 8,
@@ -1985,6 +2018,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Palette.hairline,
     padding: 8,
+    // Fixed-height viewport: clip, and let the inner ScrollView reveal the remaining rows
+    overflow: 'hidden',
   },
   pocketIconScrollView: {
     flex: 1,

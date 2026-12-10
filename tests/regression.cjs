@@ -347,7 +347,19 @@ async function main() {
 
     const accDetail = readRepo('src/components/modals/AccountDetailModal.tsx');
     assert(accDetail.includes('AccountActivityList = React.memo'));
-    assert(!accDetail.includes('nestedScrollEnabled'));
+    // The Edit Pocket icon viewport is fixed-height, so its rows MUST live in their own
+    // ScrollView and the box MUST clip; otherwise the 30+ icon rows paint outside the
+    // bordered box and cover the save/cancel row below it.
+    assert(accDetail.includes('style={styles.pocketIconScrollView}'));
+    assert(
+      /pocketIconScrollBox:\s*\{[^}]*overflow:\s*'hidden'/.test(accDetail),
+      'pocketIconScrollBox must clip its overflow'
+    );
+    assert(/pocketIconScrollBox:\s*\{[^}]*height:\s*162/.test(accDetail));
+    assert(
+      /pocketEditPanel:\s*\{[^}]*overflow:\s*'hidden'/.test(accDetail),
+      'pocketEditPanel must remain a clipped container'
+    );
   });
 
   await test('PrivacyMode, support mailto link & a11y invariants hold across hooks & tabs', () => {
