@@ -1,10 +1,11 @@
-import { useState, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Keyboard } from 'react-native';
 import {
   Wallet,
   Pocket,
   Transaction,
   AllocationPlan,
+  RoutineBundle,
   CurrencyType,
   AccountType,
   TransactionType,
@@ -154,6 +155,59 @@ export function useAppModals() {
   const closeApplyPlan = useCallback(() => {
     Keyboard.dismiss();
     setApplyPlanModalVisible(false);
+  }, []);
+
+  // Daily Routines (Create / Edit & 1-Tap Run with parent-context return stack)
+  const [routineModalVisible, setRoutineModalVisible] = useState<boolean>(false);
+  const [editingRoutine, setEditingRoutine] = useState<RoutineBundle | null>(null);
+  const [runRoutineModalVisible, setRunRoutineModalVisible] = useState<boolean>(false);
+  const [activeRunRoutine, setActiveRunRoutine] = useState<RoutineBundle | null>(null);
+  const returnToRunRoutineRef = useRef<boolean>(false);
+
+  const openCreateRoutine = useCallback(() => {
+    AppHaptics.light();
+    returnToRunRoutineRef.current = false;
+    setEditingRoutine(null);
+    setRoutineModalVisible(true);
+  }, []);
+
+  const openEditRoutine = useCallback((routine: RoutineBundle, returnToRun: boolean = false) => {
+    AppHaptics.light();
+    returnToRunRoutineRef.current = returnToRun;
+    if (returnToRun) {
+      setActiveRunRoutine(routine);
+      setRunRoutineModalVisible(false);
+    }
+    setEditingRoutine(routine);
+    setRoutineModalVisible(true);
+  }, []);
+
+  const closeRoutineModal = useCallback((options?: { skipReturn?: boolean }) => {
+    Keyboard.dismiss();
+    setRoutineModalVisible(false);
+    if (options?.skipReturn) {
+      returnToRunRoutineRef.current = false;
+      setRunRoutineModalVisible(false);
+      setActiveRunRoutine(null);
+      return;
+    }
+    if (returnToRunRoutineRef.current) {
+      returnToRunRoutineRef.current = false;
+      setRunRoutineModalVisible(true);
+    }
+  }, []);
+
+  const openRunRoutine = useCallback((routine: RoutineBundle) => {
+    AppHaptics.light();
+    returnToRunRoutineRef.current = false;
+    setActiveRunRoutine(routine);
+    setRunRoutineModalVisible(true);
+  }, []);
+
+  const closeRunRoutine = useCallback(() => {
+    Keyboard.dismiss();
+    returnToRunRoutineRef.current = false;
+    setRunRoutineModalVisible(false);
   }, []);
 
   // Account Detail
@@ -383,16 +437,38 @@ export function useAppModals() {
   const [extractedData, setExtractedData] = useState<ExtractedReceiptData | null>(null);
   const [scannedReceiptImageUri, setScannedReceiptImageUri] = useState<string>('');
   const [scannedReceiptBase64, setScannedReceiptBase64] = useState<string>('');
+  const scannedReceiptImageUriRef = useRef<string>('');
+  const deleteTempTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    scannedReceiptImageUriRef.current = scannedReceiptImageUri;
+  }, [scannedReceiptImageUri]);
+
+  useEffect(() => {
+    return () => {
+      if (deleteTempTimerRef.current) {
+        clearTimeout(deleteTempTimerRef.current);
+        deleteTempTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const closeReviewModal = useCallback(() => {
+    const uriToDelete = scannedReceiptImageUriRef.current;
+    scannedReceiptImageUriRef.current = '';
     setReviewModalVisible(false);
-    setScannedReceiptImageUri((prevUri) => {
-      if (prevUri) {
-        void deleteTempCacheUri(prevUri);
-      }
-      return '';
-    });
+    setScannedReceiptImageUri('');
     setScannedReceiptBase64('');
+    // Defer temp file removal until after BottomSheetModal exit animation finishes
+    if (uriToDelete) {
+      if (deleteTempTimerRef.current) {
+        clearTimeout(deleteTempTimerRef.current);
+      }
+      deleteTempTimerRef.current = setTimeout(() => {
+        deleteTempTimerRef.current = null;
+        void deleteTempCacheUri(uriToDelete);
+      }, 320);
+    }
   }, []);
 
   // Review e-Statement Modal
@@ -465,6 +541,15 @@ export function useAppModals() {
     selectedApplyPlan,
     openApplyPlan,
     closeApplyPlan,
+    routineModalVisible,
+    editingRoutine,
+    openCreateRoutine,
+    openEditRoutine,
+    closeRoutineModal,
+    runRoutineModalVisible,
+    activeRunRoutine,
+    openRunRoutine,
+    closeRunRoutine,
     viewingWallet,
     setViewingWallet,
     openAccountDetail,
@@ -601,6 +686,15 @@ export function useAppModals() {
     selectedApplyPlan,
     openApplyPlan,
     closeApplyPlan,
+    routineModalVisible,
+    editingRoutine,
+    openCreateRoutine,
+    openEditRoutine,
+    closeRoutineModal,
+    runRoutineModalVisible,
+    activeRunRoutine,
+    openRunRoutine,
+    closeRunRoutine,
     viewingWallet,
     openAccountDetail,
     closeAccountDetail,

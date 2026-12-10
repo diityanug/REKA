@@ -29,52 +29,61 @@ export const formatCurrency = (
   return `${isNegative ? '- ' : ''}$ ${intFormatted}${dec}`;
 };
 
-export const formatDate = (timestamp: string): string => {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp)) {
-    const [y, m, d] = timestamp.split('-').map(Number);
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
-      return `${d} ${months[m - 1]} ${y}`;
-    }
-  }
-  const date = new Date(timestamp);
-  if (isNaN(date.getTime())) return timestamp;
-  const day = date.getDate();
-  const months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-  ];
-  return `${day} ${months[date.getMonth()]} ${date.getFullYear()}`;
-};
-
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December'
+  'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
 const MONTH_SHORT = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
+function isValidCalendarYMD(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const check = new Date(y, m - 1, d);
+  return check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d;
+}
+
+export const formatDate = (timestamp: string): string => {
+  const trimmed = (timestamp || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, m, d] = trimmed.split('-').map(Number);
+    if (isValidCalendarYMD(y, m, d)) {
+      return `${d} ${MONTH_SHORT[m - 1]} ${y}`;
+    }
+    return timestamp;
+  }
+  const date = new Date(trimmed);
+  if (isNaN(date.getTime())) return timestamp;
+  return `${date.getDate()} ${MONTH_SHORT[date.getMonth()]} ${date.getFullYear()}`;
+};
+
 export const formatMonthYear = (timestampOrKey: string): string => {
-  if (timestampOrKey.length === 7 && timestampOrKey.includes('-')) {
-    const [year, monthStr] = timestampOrKey.split('-');
+  const trimmed = (timestampOrKey || '').trim();
+  if (/^\d{4}-\d{2}$/.test(trimmed)) {
+    const [year, monthStr] = trimmed.split('-');
     const mIdx = parseInt(monthStr, 10) - 1;
     if (mIdx >= 0 && mIdx < 12) {
       return `${MONTH_NAMES[mIdx]} ${year}`;
     }
+    return timestampOrKey;
   }
-  const date = new Date(timestampOrKey);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, m, d] = trimmed.split('-').map(Number);
+    if (isValidCalendarYMD(y, m, d)) {
+      return `${MONTH_NAMES[m - 1]} ${y}`;
+    }
+    return timestampOrKey;
+  }
+  const date = new Date(trimmed);
   if (isNaN(date.getTime())) return timestampOrKey;
   return `${MONTH_NAMES[date.getMonth()]} ${date.getFullYear()}`;
 };
 
 export const formatMonthShort = (monthKey: string): string => {
-  if (monthKey.length === 7 && monthKey.includes('-')) {
+  if (/^\d{4}-\d{2}$/.test(monthKey)) {
     const [year, monthStr] = monthKey.split('-');
     const mIdx = parseInt(monthStr, 10) - 1;
     if (mIdx >= 0 && mIdx < 12) {
@@ -99,7 +108,7 @@ export const getPrevMonthKey = (currentKey?: string): string => {
     const parts = currentKey.split('-');
     y = parseInt(parts[0], 10);
     m = parseInt(parts[1], 10);
-    if (isNaN(y) || isNaN(m)) {
+    if (isNaN(y) || isNaN(m) || m < 1 || m > 12) {
       const now = new Date();
       y = now.getFullYear();
       m = now.getMonth() + 1;
@@ -130,7 +139,7 @@ export const getNextMonthKey = (currentKey?: string): string => {
     const parts = currentKey.split('-');
     y = parseInt(parts[0], 10);
     m = parseInt(parts[1], 10);
-    if (isNaN(y) || isNaN(m)) {
+    if (isNaN(y) || isNaN(m) || m < 1 || m > 12) {
       const now = new Date();
       y = now.getFullYear();
       m = now.getMonth() + 1;
@@ -212,10 +221,12 @@ export const parsePastedAmountInput = (
   if (!numericCore) return '';
 
   if (currency === 'IDR') {
-    // Discard trailing 1-2 digit decimal cents (.00 / ,00 / .50 / ,50) consistently with parseAmount
-    // (3-digit groups like "15.000" are thousand separators and kept intact)
-    const withoutCents = numericCore.replace(/[.,]\d{1,2}$/, '');
-    const digits = withoutCents.replace(/\D/g, '').replace(/^0+/, '').slice(0, maxDigits);
+    // Discard trailing Indonesian comma cents (,00 / ,50) ONLY — never strip dot groups like "500.00"
+    // produced when backspacing or pasting partial thousand-grouped IDR values.
+    const withoutCents = /,\d{1,2}$/.test(numericCore)
+      ? numericCore.replace(/,\d{1,2}$/, '')
+      : numericCore;
+    const digits = withoutCents.replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, maxDigits);
     return digits;
   }
 
@@ -251,7 +262,7 @@ export const parsePastedAmountInput = (
 
   const hasDot = normalized.includes('.');
   const parts = normalized.split('.');
-  const intRaw = (parts[0] || '').replace(/\D/g, '').replace(/^0+/, '').slice(0, maxDigits);
+  const intRaw = (parts[0] || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '').slice(0, maxDigits);
   if (!hasDot) {
     return intRaw;
   }
@@ -314,20 +325,31 @@ export const extractPastedSubstring = (
   return nextText.slice(prefixLen, nextText.length - suffixLen);
 };
 
-// Parse user-typed amount ("5.000.000", "1,250.50", "15000 + 25000") into a number
+// Parse user-typed amount ("5.000.000", "1,250.50", "15000 + 25000", "Rp 50.000 + Rp 25.000") into a number
 export const parseAmount = (value: string, currency: CurrencyType = 'IDR'): number => {
   if (!value) return 0;
   const str = String(value).trim();
+  // Strip currency labels/symbols before detecting math expressions so "Rp 50.000 + Rp 25.000" evaluates cleanly
+  const strippedCurrency = str
+    .replace(/\b(?:U\.S\.|US|USD|IDR|Rp\.?)\b/gi, ' ')
+    .replace(/\$/g, ' ')
+    .trim();
+
   // Only route to math evaluator when an operator sits between operands or leads a signed number
   // (avoids treating trailing bank-slip hyphen like "Rp 250.000,00-" as subtraction)
-  if (/\d\s*[+\-×÷*/]\s*[+\-]?\s*\d/.test(str) || /^[+\-]\s*\d/.test(str)) {
-    const res = evaluateMathExpression(str, currency);
+  if (
+    /\d\s*[+\-×÷*/]\s*[+\-]?\s*(?:\d|\.\d)/.test(strippedCurrency) ||
+    /^[+\-]\s*(?:\d|\.\d)/.test(strippedCurrency)
+  ) {
+    const res = evaluateMathExpression(strippedCurrency, currency);
     return Number.isFinite(res) ? res : 0;
   }
   const numericCore = str.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
   if (!numericCore) return 0;
   if (currency === 'IDR') {
-    const intOnly = numericCore.replace(/[.,]\d{1,2}$/, '');
+    const intOnly = /,\d{1,2}$/.test(numericCore)
+      ? numericCore.replace(/,\d{1,2}$/, '')
+      : numericCore;
     const cleaned = intOnly.replace(/\./g, '').replace(/[^0-9]/g, '');
     const parsed = parseInt(cleaned, 10);
     return isNaN(parsed) ? 0 : parsed;
@@ -369,21 +391,33 @@ export const formatCurrencyNumberForInput = (
 };
 
 /**
- * Re-parses and reformats an amount string when switching currencies so
- * IDR dot-grouped values like "1.500.000" never become "$ 1.50" under USD rules.
+ * Re-parses, optionally converts via FX rate (IDR per 1 USD), and reformats an amount string
+ * when switching currencies so IDR values like "1.600.000" convert accurately to "$ 100"
+ * instead of silently inflating by 16,000x or losing digits under USD rules.
  */
 export const convertAmountInputForCurrency = (
   rawInput: string,
   prevCurrency: CurrencyType,
   nextCurrency: CurrencyType,
+  exchangeRate?: number,
   maxDigits?: number
 ): string => {
   if (prevCurrency === nextCurrency) return rawInput;
   if (!rawInput || !rawInput.trim()) return '';
   const numeric = parseAmount(rawInput, prevCurrency);
   if (!Number.isFinite(numeric) || numeric <= 0) return '';
+
+  let converted = numeric;
+  if (typeof exchangeRate === 'number' && Number.isFinite(exchangeRate) && exchangeRate > 0) {
+    if (prevCurrency === 'IDR' && nextCurrency === 'USD') {
+      converted = numeric / exchangeRate;
+    } else if (prevCurrency === 'USD' && nextCurrency === 'IDR') {
+      converted = numeric * exchangeRate;
+    }
+  }
+
   return formatCurrencyNumberForInput(
-    numeric,
+    converted,
     nextCurrency,
     maxDigits ?? (nextCurrency === 'IDR' ? 13 : 9)
   );
@@ -423,10 +457,12 @@ export const getCurrentTimeStr = (): string => {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 };
 
-// Extract local HH:mm from an ISO timestamp, falling back to the current time
+// Extract local HH:mm from an ISO timestamp, falling back to '00:00' for date-only strings or current time
 export const getTimeStrFromTimestamp = (timestamp?: string): string => {
   if (!timestamp) return getCurrentTimeStr();
-  const date = new Date(timestamp);
+  const trimmed = timestamp.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return '00:00';
+  const date = new Date(trimmed);
   if (isNaN(date.getTime())) return getCurrentTimeStr();
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
 };

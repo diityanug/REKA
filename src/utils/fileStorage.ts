@@ -4,6 +4,32 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
 
 const MAX_BACKUP_FILE_BYTES = 15 * 1024 * 1024; // 15 MB safety cap before loading into memory
+const MAX_EXTERNAL_FLOW_GRACE_MS = 3 * 60 * 1000;
+
+let externalSystemFlowCount = 0;
+let externalSystemFlowStartedAt = 0;
+
+/**
+ * Tracks active intentional OS picker/share flows (Camera, Gallery, DocumentPicker, SAF, Share sheet)
+ * so AppState 'background' transitions caused by system sheets do not unexpectedly trigger App Lock.
+ */
+export async function withExternalSystemFlow<T>(fn: () => Promise<T>): Promise<T> {
+  externalSystemFlowCount += 1;
+  externalSystemFlowStartedAt = Date.now();
+  try {
+    return await fn();
+  } finally {
+    externalSystemFlowCount = Math.max(0, externalSystemFlowCount - 1);
+    if (externalSystemFlowCount === 0) {
+      externalSystemFlowStartedAt = 0;
+    }
+  }
+}
+
+export function isExternalSystemFlowActive(): boolean {
+  if (externalSystemFlowCount <= 0) return false;
+  return Date.now() - externalSystemFlowStartedAt < MAX_EXTERNAL_FLOW_GRACE_MS;
+}
 
 /**
  * Safely deletes a single temporary file URI only if it resides inside `FileSystem.cacheDirectory`.
@@ -45,6 +71,15 @@ export async function clearSensitiveTempFiles(): Promise<void> {
   }
 }
 
+function sanitizeExportFilename(filename: string): string {
+  const cleaned = String(filename || 'REKA_export.txt')
+    .replace(/[/\\]/g, '_')
+    .replace(/\.\./g, '_')
+    .replace(/[\x00-\x1f<>:"|?*]/g, '_')
+    .trim();
+  return cleaned || 'REKA_export.txt';
+}
+
 /**
  * Saves a file by letting the user choose a target folder directly via StorageAccessFramework (Android)
  * or via system file sharing / save to files (iOS / Fallback).
@@ -54,18 +89,24 @@ export async function saveTextFileDirectly(
   content: string,
   mimeType: string = 'application/json'
 ): Promise<{ success: boolean; uri?: string; cancelled?: boolean }> {
+  const safeFilename = sanitizeExportFilename(filename);
+
   if (Platform.OS === 'android') {
     try {
       // 1. Request user to pick a folder in My Files / File Manager
-      const permissions = await FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync();
+      const permissions = await withExternalSystemFlow(() =>
+        FileSystem.StorageAccessFramework.requestDirectoryPermissionsAsync()
+      );
       if (!permissions.granted) {
         return { success: false, cancelled: true };
       }
 
-      // 2. Create the file inside user-selected folder
+      // 2. Per expo-file-system SAF docs, pass filename WITHOUT extension because Android
+      // appends the extension automatically from mimeType (prevents `.json.json` / `.csv.csv`).
+      const safBaseName = safeFilename.replace(/\.[^.]+$/, '') || safeFilename;
       const fileUri = await FileSystem.StorageAccessFramework.createFileAsync(
         permissions.directoryUri,
-        filename,
+        safBaseName,
         mimeType
       );
 
@@ -84,7 +125,10 @@ export async function saveTextFileDirectly(
   }
 
   // iOS or Android Fallback: Clear stale export artifacts first, write to cacheDirectory, then open Share sheet
-  const tempUri = `${FileSystem.cacheDirectory}${filename}`;
+  if (!FileSystem.cacheDirectory) {
+    throw new Error('Temporary cache directory is unavailable.');
+  }
+  const tempUri = `${FileSystem.cacheDirectory}${safeFilename}`;
   try {
     await clearSensitiveTempFiles();
     await FileSystem.writeAsStringAsync(tempUri, content, {
@@ -92,12 +136,14 @@ export async function saveTextFileDirectly(
     });
 
     if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(tempUri, {
-        mimeType,
-        dialogTitle: `Save ${filename}`,
-        UTI: mimeType === 'application/json' ? 'public.json' : 'public.comma-separated-values-text',
-      });
-      return { success: true, uri: tempUri };
+      await withExternalSystemFlow(() =>
+        Sharing.shareAsync(tempUri, {
+          mimeType,
+          dialogTitle: `Save ${safeFilename}`,
+          UTI: mimeType === 'application/json' ? 'public.json' : 'public.comma-separated-values-text',
+        })
+      );
+      return { success: true };
     }
 
     return { success: false };
@@ -118,11 +164,13 @@ export async function pickBackupFile(): Promise<{
   cancelled?: boolean;
 }> {
   try {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ['application/json', 'text/*', '*/*'],
-      copyToCacheDirectory: true,
-      multiple: false,
-    });
+    const result = await withExternalSystemFlow(() =>
+      DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/*', '*/*'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      })
+    );
 
     if (result.canceled || !result.assets || result.assets.length === 0) {
       return { success: false, cancelled: true };

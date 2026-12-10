@@ -41,12 +41,13 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
 
   useEffect(() => {
     // Fade in seluruh konten dengan sangat cepat dan mulus
-    Animated.timing(contentFade, {
+    const contentFadeAnim = Animated.timing(contentFade, {
       toValue: 1,
       duration: 200,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start();
+    });
+    contentFadeAnim.start();
 
     // Rotasi ring loader
     const spinAnim = Animated.loop(
@@ -100,6 +101,7 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
 
     return () => {
       clearTimeout(timer);
+      contentFadeAnim.stop();
       spinAnim.stop();
       pulseAnim.stop();
       dotsAnim.stop();
@@ -110,14 +112,20 @@ export const AnimatedSplashScreen: React.FC<AnimatedSplashScreenProps> = ({
   useEffect(() => {
     if (!minDurationElapsed || !ready || finishTriggeredRef.current) return;
     finishTriggeredRef.current = true;
-    Animated.timing(screenFade, {
+    const exitAnim = Animated.timing(screenFade, {
       toValue: 0,
       duration: 250,
       easing: Easing.in(Easing.cubic),
       useNativeDriver: true,
-    }).start(() => {
-      onAnimationFinishRef.current?.();
     });
+    exitAnim.start(({ finished }) => {
+      if (finished) {
+        onAnimationFinishRef.current?.();
+      }
+    });
+    return () => {
+      exitAnim.stop();
+    };
   }, [minDurationElapsed, ready, screenFade]);
 
   const spin = spinValue.interpolate({

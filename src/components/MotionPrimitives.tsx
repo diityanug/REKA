@@ -74,8 +74,10 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
       if (pressDelayTimerRef.current) {
         clearTimeout(pressDelayTimerRef.current);
       }
+      scaleAnim.stopAnimation();
+      opacityAnim.stopAnimation();
     };
-  }, []);
+  }, [scaleAnim, opacityAnim]);
 
   const handlePressIn: PressableProps['onPressIn'] = (e) => {
     if (pressDelayTimerRef.current) {
@@ -186,7 +188,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
     if (active) {
       slideOffset.setValue(direction === 0 ? 0 : direction > 0 ? 16 : -16);
       progress.setValue(0);
-      Animated.parallel([
+      const enterAnim = Animated.parallel([
         Animated.timing(progress, {
           toValue: 1,
           duration: 210,
@@ -199,18 +201,26 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
           easing: Easing.bezier(0.2, 0.85, 0.25, 1),
           useNativeDriver: true,
         }),
-      ]).start();
+      ]);
+      enterAnim.start();
+      return () => {
+        enterAnim.stop();
+      };
     } else {
-      Animated.timing(progress, {
+      const exitAnim = Animated.timing(progress, {
         toValue: 0,
         duration: 130,
         easing: Easing.out(Easing.quad),
         useNativeDriver: true,
-      }).start(({ finished }) => {
+      });
+      exitAnim.start(({ finished }) => {
         if (finished && !wasActiveRef.current) {
           setRenderVisible(false);
         }
       });
+      return () => {
+        exitAnim.stop();
+      };
     }
   }, [active, direction, progress, slideOffset]);
 
@@ -255,12 +265,16 @@ export const AnimatedProgressBar: React.FC<AnimatedProgressBarProps> = ({
   const [animWidth] = useState(() => new Animated.Value(clamped));
 
   useEffect(() => {
-    Animated.timing(animWidth, {
+    const animation = Animated.timing(animWidth, {
       toValue: clamped,
       duration: 320,
       easing: Easing.bezier(0.2, 0.85, 0.25, 1),
       useNativeDriver: false,
-    }).start();
+    });
+    animation.start();
+    return () => {
+      animation.stop();
+    };
   }, [clamped, animWidth]);
 
   const widthInterpolated = animWidth.interpolate({
@@ -316,12 +330,16 @@ export const FadeSlideSwitch: React.FC<FadeSlideSwitchProps> = ({
     if (prevKeyRef.current === transitionKey) return;
     prevKeyRef.current = transitionKey;
     anim.setValue(0);
-    Animated.timing(anim, {
+    const animation = Animated.timing(anim, {
       toValue: 1,
       duration,
       easing: Easing.bezier(0.2, 0.85, 0.25, 1),
       useNativeDriver: true,
-    }).start();
+    });
+    animation.start();
+    return () => {
+      animation.stop();
+    };
   }, [transitionKey, duration, anim]);
 
   const translateY = anim.interpolate({

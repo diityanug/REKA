@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -37,6 +37,7 @@ import {
   formatCurrency,
   formatCurrencyNumberForInput,
   parseAmount,
+  roundCurrencyAmount,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { useLastDefined } from '../../hooks/useLastDefined';
@@ -107,6 +108,109 @@ interface AccountDetailModalProps {
   onClose: () => void;
 }
 
+interface AccountActivityListProps {
+  transactions: Transaction[];
+  visibleCount: number;
+  walletDisplayName: string;
+  privacyMode: boolean;
+  getCategoryIconName: (category: string, type?: Transaction['type']) => string;
+  getPocketName: (pocketId?: string) => string;
+  onSelectTransaction: (tx: Transaction) => void;
+  onLoadMore: () => void;
+  onCollapse: () => void;
+}
+
+const AccountActivityList = React.memo<AccountActivityListProps>(
+  ({
+    transactions,
+    visibleCount,
+    walletDisplayName,
+    privacyMode,
+    getCategoryIconName,
+    getPocketName,
+    onSelectTransaction,
+    onLoadMore,
+    onCollapse,
+  }) => {
+    const displayed = transactions.slice(0, visibleCount);
+    const remaining = Math.max(0, transactions.length - displayed.length);
+    const nextBatchSize = Math.min(30, remaining);
+
+    return (
+      <>
+        <View style={[styles.sectionHeaderRow, { marginTop: 18 }]}>
+          <View style={styles.sectionTitleCluster}>
+            <Text style={styles.sectionTitle}>Activity</Text>
+            <View style={styles.countBadge}>
+              <Text style={styles.countBadgeText}>{transactions.length}</Text>
+            </View>
+          </View>
+          {transactions.length > 10 ? (
+            <Text style={styles.activityCountHint}>
+              {remaining === 0
+                ? `All ${transactions.length}`
+                : `Showing ${displayed.length} of ${transactions.length}`}
+            </Text>
+          ) : null}
+        </View>
+
+        {transactions.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <View style={[styles.emptyIconCircle, { backgroundColor: Palette.surfaceSoft }]}>
+              <CreditCard size={20} color={Palette.muted} />
+            </View>
+            <Text style={styles.emptyTitle}>No Activity Yet</Text>
+            <Text style={styles.emptyDesc} textBreakStrategy="simple">
+              {`Transactions linked to ${walletDisplayName} will appear here.`}
+            </Text>
+          </View>
+        ) : (
+          <>
+            {displayed.map((tx) => (
+              <TransactionItemRow
+                key={tx.id}
+                transaction={tx}
+                categoryIcon={getCategoryIconName(tx.category, tx.type)}
+                walletName={walletDisplayName}
+                pocketName={getPocketName(tx.pocketId)}
+                privacyMode={privacyMode}
+                onPress={onSelectTransaction}
+              />
+            ))}
+            {remaining > 0 ? (
+              <ScalePressable
+                contentStyle={styles.showAllActivityBtn}
+                scaleTo={0.97}
+                onPress={onLoadMore}
+                accessibilityRole="button"
+                accessibilityLabel={`Load ${nextBatchSize} more transactions`}
+              >
+                <Text style={styles.showAllActivityBtnText}>
+                  {`Load ${nextBatchSize} More (${remaining} left)`}
+                </Text>
+                <ChevronDown size={15} color={Palette.primary} />
+              </ScalePressable>
+            ) : null}
+            {transactions.length > 10 && displayed.length > 10 ? (
+              <ScalePressable
+                contentStyle={[styles.showAllActivityBtn, remaining > 0 && { marginTop: 8 }]}
+                scaleTo={0.97}
+                onPress={onCollapse}
+                accessibilityRole="button"
+                accessibilityLabel="Show latest 10 transactions"
+              >
+                <Text style={styles.showAllActivityBtnText}>Show Latest 10</Text>
+                <ChevronUp size={15} color={Palette.primary} />
+              </ScalePressable>
+            ) : null}
+          </>
+        )}
+      </>
+    );
+  }
+);
+AccountActivityList.displayName = 'AccountActivityList';
+
 export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   wallet: propWallet,
   pockets,
@@ -146,7 +250,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [pocketEditTarget, setPocketEditTarget] = useState<string>('');
   const [showPocketTargetModal, setShowPocketTargetModal] = useState<boolean>(false);
   const [pocketIconGroupKey, setPocketIconGroupKey] = useState<string>('all');
-  const [showAllActivity, setShowAllActivity] = useState<boolean>(false);
+  const [visibleActivityCount, setVisibleActivityCount] = useState<number>(10);
   const savingRenameRef = useRef<boolean>(false);
   const accountNumberInputRef = useRef<React.ComponentRef<typeof StableTextInput>>(null);
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
@@ -167,8 +271,10 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     return rows;
   }, [displayedPocketIcons]);
 
+  const propWalletOpen = Boolean(propWallet);
+
   // Reset modal UI state only when switching to a different wallet or reopening (not on every balance reload)
-  useSyncOnChange([propWallet?.id, Boolean(propWallet)], () => {
+  useSyncOnChange([propWallet?.id, propWalletOpen], () => {
     if (propWallet) {
       setEditName(propWallet.name);
       setEditType(normalizeAccountType(propWallet.type));
@@ -178,10 +284,24 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       setAdjustingPocket(null);
       setShowAdjustAmountModal(false);
       setShowPocketTargetModal(false);
-      setShowAllActivity(false);
-      savingRenameRef.current = false;
+      setVisibleActivityCount(10);
     }
   });
+
+  useEffect(() => {
+    savingRenameRef.current = false;
+  }, [propWallet?.id, propWalletOpen]);
+
+  const handleLoadMoreActivity = useCallback(() => {
+    AppHaptics.selection();
+    setVisibleActivityCount((prev) => prev + 30);
+  }, []);
+
+  const handleCollapseActivity = useCallback(() => {
+    AppHaptics.selection();
+    triggerSmoothLayout();
+    setVisibleActivityCount(10);
+  }, []);
 
   if (!wallet) return null;
 
@@ -189,8 +309,12 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     wallet.name?.trim() ||
     (wallet.type ? `${wallet.type} Account` : 'Account');
 
-  const allocatedSum = currentPockets.reduce((sum, p) => sum + p.balance, 0);
-  const unallocatedBal = Math.max(wallet.balance - allocatedSum, 0);
+  const allocatedSum = roundCurrencyAmount(
+    currentPockets.reduce((sum, p) => sum + p.balance, 0),
+    wallet.currency
+  );
+  const rawMainBal = roundCurrencyAmount(wallet.balance - allocatedSum, wallet.currency);
+  const isMainBalNegative = rawMainBal < 0;
   const allocatedPct =
     wallet.balance > 0 ? Math.min(Math.max((allocatedSum / wallet.balance) * 100, 0), 100) : 0;
 
@@ -372,12 +496,12 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                   <Text style={styles.splitLabel}>Main Balance</Text>
                 </View>
                 <Text
-                  style={styles.splitValue}
+                  style={[styles.splitValue, isMainBalNegative && { color: Palette.error }]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.75}
                 >
-                  {formatCurrency(unallocatedBal, wallet.currency, privacyMode)}
+                  {formatCurrency(rawMainBal, wallet.currency, privacyMode)}
                 </Text>
               </View>
 
@@ -760,10 +884,12 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                           ]}
                           numberOfLines={1}
                         >
-                          {pocketEditTarget ||
-                            (wallet.currency === 'IDR'
-                              ? '0 (no target)'
-                              : '0.00 (no target)')}
+                          {privacyMode && pocketEditTarget
+                            ? '••••••'
+                            : pocketEditTarget ||
+                              (wallet.currency === 'IDR'
+                                ? '0 (no target)'
+                                : '0.00 (no target)')}
                         </Text>
                       </TouchableOpacity>
                       {pocketEditTarget ? (
@@ -843,13 +969,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                     </ScrollView>
 
                     <View style={styles.pocketIconScrollBox}>
-                      <ScrollView
-                        style={styles.pocketIconScrollView}
-                        contentContainerStyle={styles.pocketIconGridContent}
-                        nestedScrollEnabled={true}
-                        keyboardShouldPersistTaps="handled"
-                        showsVerticalScrollIndicator={false}
-                      >
+                      <View style={styles.pocketIconGridContent}>
                         {pocketIconRows.map((row, rowIdx) => (
                           <View key={`p-icon-row-${rowIdx}`} style={styles.pocketIconRow}>
                             {row.map((iconName) => {
@@ -866,6 +986,10 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                                     setPocketEditIcon(iconName);
                                   }}
                                   activeOpacity={0.75}
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Select icon ${iconName}`}
+                                  accessibilityState={{ selected: isIconSelected }}
+                                  hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
                                 >
                                   <CategoryIcon
                                     name={iconName}
@@ -884,7 +1008,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                               ))}
                           </View>
                         ))}
-                      </ScrollView>
+                      </View>
                     </View>
 
                       <View style={[styles.editActionRow, { marginTop: 12 }]}>
@@ -985,77 +1109,19 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
           )}
         </StaggeredReveal>
 
-        {/* 5. Account Activity / Transactions */}
+        {/* 5. Account Activity / Transactions (memoized + progressively paginated) */}
         <StaggeredReveal visible={isModalOpen} index={3}>
-          <View style={[styles.sectionHeaderRow, { marginTop: 18 }]}>
-            <View style={styles.sectionTitleCluster}>
-              <Text style={styles.sectionTitle}>Activity</Text>
-              <View style={styles.countBadge}>
-                <Text style={styles.countBadgeText}>{currentTransactions.length}</Text>
-              </View>
-            </View>
-            {currentTransactions.length > 10 ? (
-              <Text style={styles.activityCountHint}>
-                {showAllActivity
-                  ? `All ${currentTransactions.length}`
-                  : `Latest 10 of ${currentTransactions.length}`}
-              </Text>
-            ) : null}
-          </View>
-
-          {currentTransactions.length === 0 ? (
-            <View style={styles.emptyCard}>
-              <View style={[styles.emptyIconCircle, { backgroundColor: Palette.surfaceSoft }]}>
-                <CreditCard size={20} color={Palette.muted} />
-              </View>
-              <Text style={styles.emptyTitle}>No Activity Yet</Text>
-              <Text style={styles.emptyDesc} textBreakStrategy="simple">
-                {`Transactions linked to ${walletDisplayName} will appear here.`}
-              </Text>
-            </View>
-          ) : (
-            <>
-              {(showAllActivity ? currentTransactions : currentTransactions.slice(0, 10)).map((tx) => (
-                <TransactionItemRow
-                  key={tx.id}
-                  transaction={tx}
-                  categoryIcon={getCategoryIconName(tx.category, tx.type)}
-                  walletName={walletDisplayName}
-                  pocketName={getPocketName(tx.pocketId)}
-                  privacyMode={privacyMode}
-                  onPress={onSelectTransaction}
-                />
-              ))}
-              {currentTransactions.length > 10 ? (
-                <ScalePressable
-                  contentStyle={styles.showAllActivityBtn}
-                  scaleTo={0.97}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    triggerSmoothLayout();
-                    setShowAllActivity((prev) => !prev);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    showAllActivity
-                      ? 'Show latest 10 transactions'
-                      : `Show all ${currentTransactions.length} transactions`
-                  }
-                >
-                  <Text style={styles.showAllActivityBtnText}>
-                    {showAllActivity
-                      ? 'Show Latest 10'
-                      : `Show All ${currentTransactions.length} Transactions`}
-                  </Text>
-                  {showAllActivity ? (
-                    <ChevronUp size={15} color={Palette.primary} />
-                  ) : (
-                    <ChevronDown size={15} color={Palette.primary} />
-                  )}
-                </ScalePressable>
-              ) : null}
-            </>
-          )}
+          <AccountActivityList
+            transactions={currentTransactions}
+            visibleCount={visibleActivityCount}
+            walletDisplayName={walletDisplayName}
+            privacyMode={privacyMode}
+            getCategoryIconName={getCategoryIconName}
+            getPocketName={getPocketName}
+            onSelectTransaction={onSelectTransaction}
+            onLoadMore={handleLoadMoreActivity}
+            onCollapse={handleCollapseActivity}
+          />
         </StaggeredReveal>
 
         {/* 6. Refined Danger Zone (consistent with SettingsModal) */}

@@ -17,10 +17,35 @@ const SECURE_BIOMETRICS_ENABLED = 'reka.app_lock_biometrics_enabled';
 const SECURE_PIN_RECORD = 'reka.pin_record_v2';
 const SECURE_FAILED_ATTEMPTS = 'reka.pin_failed_attempts';
 const SECURE_LOCKOUT_UNTIL = 'reka.pin_lockout_until';
+const SECURE_LOCKOUT_SET_AT = 'reka.pin_lockout_set_at';
 
-const PIN_STRETCH_ROUNDS = 2500;
+const PIN_STRETCH_ROUNDS = 10000;
+const PIN_STRETCH_YIELD_EVERY = 2000;
 const PIN_DOMAIN_TAG = 'reka_vault_v2';
 const MAX_FREE_ATTEMPTS = 5;
+const MAX_LOCKOUT_MS = 300 * 1000;
+
+let pinVerifyQueue: Promise<void> = Promise.resolve();
+let sessionLockoutMeta: { setMonoMs: number; durationMs: number } | null = null;
+
+function getMonotonicMs(): number {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
+  return typeof perf?.now === 'function' ? perf.now() : Date.now();
+}
+
+async function runSerializedPinCheck<T>(task: () => Promise<T>): Promise<T> {
+  const previous = pinVerifyQueue;
+  let release!: () => void;
+  pinVerifyQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await task();
+  } finally {
+    release();
+  }
+}
 
 interface PinRecordV2 {
   salt: string;
@@ -175,6 +200,10 @@ async function deriveStretchedPinHash(pin: string, salt: string, rounds: number)
   let acc = sha256(`${PIN_DOMAIN_TAG}:${salt}:${pin}`);
   for (let i = 1; i < rounds; i++) {
     acc = sha256(`${salt}:${acc}:${i}`);
+    // Yield periodically so higher iteration counts never freeze UI animations on mid-range Android devices
+    if (i % PIN_STRETCH_YIELD_EVERY === 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   }
   try {
     return await Crypto.digestStringAsync(
@@ -234,19 +263,42 @@ function getLockoutDurationMs(failedAttempts: number): number {
 }
 
 export async function getLockoutState(): Promise<LockoutState> {
-  const [attemptsRaw, untilRaw] = await Promise.all([
+  const [attemptsRaw, untilRaw, setAtRaw] = await Promise.all([
     secureGet(SECURE_FAILED_ATTEMPTS),
     secureGet(SECURE_LOCKOUT_UNTIL),
+    secureGet(SECURE_LOCKOUT_SET_AT),
   ]);
+  const now = Date.now();
   const failedAttempts = Math.max(0, Number(attemptsRaw) || 0);
-  const lockedUntilMs = Math.max(0, Number(untilRaw) || 0);
+  let lockedUntilMs = Math.max(0, Number(untilRaw) || 0);
+  const lockoutSetAtMs = Math.max(0, Number(setAtRaw) || 0);
+
+  // Guard against backward wall-clock manipulation between restarts
+  if (lockedUntilMs > 0 && lockoutSetAtMs > 0 && now < lockoutSetAtMs) {
+    const originalDuration = Math.min(Math.max(lockedUntilMs - lockoutSetAtMs, 0), MAX_LOCKOUT_MS);
+    lockedUntilMs = Math.max(lockedUntilMs, now + originalDuration);
+  }
+
+  // Guard against forward wall-clock manipulation during the active session via monotonic timer
+  if (sessionLockoutMeta) {
+    const elapsedMono = Math.max(0, getMonotonicMs() - sessionLockoutMeta.setMonoMs);
+    const monoRemaining = sessionLockoutMeta.durationMs - elapsedMono;
+    if (monoRemaining > 0) {
+      lockedUntilMs = Math.max(lockedUntilMs, now + monoRemaining);
+    } else {
+      sessionLockoutMeta = null;
+    }
+  }
+
   return { failedAttempts, lockedUntilMs };
 }
 
 export async function resetPinLockout(): Promise<void> {
+  sessionLockoutMeta = null;
   await Promise.all([
     secureDelete(SECURE_FAILED_ATTEMPTS),
     secureDelete(SECURE_LOCKOUT_UNTIL),
+    secureDelete(SECURE_LOCKOUT_SET_AT),
   ]);
 }
 
@@ -363,15 +415,27 @@ export async function getLockSettings(): Promise<LockSettings> {
       };
     }
 
-    const [legacyEnabled, legacyBio, legacyHash] = await Promise.all([
+    const [legacyEnabled, legacyBio, legacyHash, hintEnabled] = await Promise.all([
       getSetting(LEGACY_LOCK_ENABLED, 'false'),
       getSetting(LEGACY_BIOMETRICS_ENABLED, 'true'),
       getSetting(LEGACY_PIN_HASH, ''),
+      getSetting(HINT_LOCK_ENABLED, 'false'),
     ]);
 
     const hasLegacyPin = legacyHash.length > 0;
-    const isEnabled = (secureEnabled !== null ? secureEnabled === 'true' : legacyEnabled === 'true') && hasLegacyPin;
     const isBioEnabled = secureBio !== null ? secureBio !== 'false' : legacyBio !== 'false';
+
+    // OWASP MASVS-AUTH fail-closed: if SecureStore returned null without throwing (e.g. Keystore reset/corrupted record)
+    // while this device previously enabled v2 App Lock, keep the lock gate closed instead of failing open.
+    if (!hasLegacyPin && (hintEnabled === 'true' || secureEnabled === 'true')) {
+      return {
+        isLockEnabled: true,
+        isBiometricsEnabled: isBioEnabled,
+        hasPin: true,
+      };
+    }
+
+    const isEnabled = (secureEnabled !== null ? secureEnabled === 'true' : legacyEnabled === 'true') && hasLegacyPin;
 
     return {
       isLockEnabled: isEnabled,
@@ -394,8 +458,8 @@ export async function getLockSettings(): Promise<LockSettings> {
  */
 export async function setPin(pin: string): Promise<void> {
   const cleanPin = pin.trim();
-  if (cleanPin.length < 4) {
-    throw new Error('PIN must be at least 4 digits');
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new Error('PIN must be exactly 4 digits');
   }
 
   // Carry over existing v1 flags if upgrading via Change PIN
@@ -419,82 +483,94 @@ export async function setPin(pin: string): Promise<void> {
 }
 
 /**
- * Verify entered PIN with brute-force lockout protection and transparent v1->v2 SecureStore migration.
+ * Verify entered PIN with serialized brute-force lockout protection and transparent v1->v2 SecureStore migration.
  */
 export async function verifyPinDetailed(enteredPin: string): Promise<PinVerificationResult> {
-  const now = Date.now();
-  const { failedAttempts, lockedUntilMs } = await getLockoutState();
-  if (lockedUntilMs > now) {
-    const remainingSeconds = Math.max(1, Math.ceil((lockedUntilMs - now) / 1000));
-    return {
-      ok: false,
-      isLockedOut: true,
-      remainingSeconds,
-      failedAttempts,
-      lockedUntilMs,
-    };
-  }
+  return runSerializedPinCheck(async () => {
+    const now = Date.now();
+    const { failedAttempts, lockedUntilMs } = await getLockoutState();
+    if (lockedUntilMs > now) {
+      const remainingSeconds = Math.max(1, Math.ceil((lockedUntilMs - now) / 1000));
+      return {
+        ok: false,
+        isLockedOut: true,
+        remainingSeconds,
+        failedAttempts,
+        lockedUntilMs,
+      };
+    }
 
-  const cleanPin = enteredPin.trim();
-  let matched = false;
+    const cleanPin = enteredPin.trim();
+    let matched = false;
 
-  try {
-    const v2Record = await readPinRecord();
-    if (v2Record) {
-      const computed = await deriveStretchedPinHash(cleanPin, v2Record.salt, v2Record.rounds);
-      matched = timingSafeEqual(computed, v2Record.hash);
-    } else {
-      const legacyHash = await getSetting(LEGACY_PIN_HASH, '');
-      if (legacyHash) {
-        const legacyComputed = sha256(LEGACY_PIN_SALT + cleanPin);
-        matched = timingSafeEqual(legacyComputed, legacyHash);
-        if (matched) {
-          // Seamlessly upgrade legacy v1 PIN into SecureStore v2 and wipe plaintext SQLite hash
-          const [legacyEnabled, legacyBio] = await Promise.all([
-            getSetting(LEGACY_LOCK_ENABLED, 'false'),
-            getSetting(LEGACY_BIOMETRICS_ENABLED, 'true'),
-          ]);
-          await writePinV2(cleanPin);
-          await secureSet(SECURE_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false');
-          await setSetting(HINT_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false').catch(() => {});
-          await secureSet(SECURE_BIOMETRICS_ENABLED, legacyBio !== 'false' ? 'true' : 'false');
-          await cleanupLegacySqliteLockKeys();
+    try {
+      const v2Record = await readPinRecord();
+      if (v2Record) {
+        const computed = await deriveStretchedPinHash(cleanPin, v2Record.salt, v2Record.rounds);
+        matched = timingSafeEqual(computed, v2Record.hash);
+      } else {
+        const legacyHash = await getSetting(LEGACY_PIN_HASH, '');
+        if (legacyHash) {
+          const legacyComputed = sha256(LEGACY_PIN_SALT + cleanPin);
+          matched = timingSafeEqual(legacyComputed, legacyHash);
+          if (matched) {
+            // Seamlessly upgrade legacy v1 PIN into SecureStore v2 and wipe plaintext SQLite hash
+            const [legacyEnabled, legacyBio] = await Promise.all([
+              getSetting(LEGACY_LOCK_ENABLED, 'false'),
+              getSetting(LEGACY_BIOMETRICS_ENABLED, 'true'),
+            ]);
+            await writePinV2(cleanPin);
+            await secureSet(SECURE_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false');
+            await setSetting(HINT_LOCK_ENABLED, legacyEnabled === 'true' ? 'true' : 'false').catch(() => {});
+            await secureSet(SECURE_BIOMETRICS_ENABLED, legacyBio !== 'false' ? 'true' : 'false');
+            await cleanupLegacySqliteLockKeys();
+          }
         }
       }
+    } catch {
+      matched = false;
     }
-  } catch {
-    matched = false;
-  }
 
-  if (matched) {
-    await resetPinLockout();
+    if (matched) {
+      await resetPinLockout();
+      return {
+        ok: true,
+        isLockedOut: false,
+        remainingSeconds: 0,
+        failedAttempts: 0,
+        lockedUntilMs: 0,
+      };
+    }
+
+    const nextAttempts = failedAttempts + 1;
+    const cooldownMs = getLockoutDurationMs(nextAttempts);
+    const lockSetAt = Date.now();
+    const nextLockedUntil = cooldownMs > 0 ? lockSetAt + cooldownMs : 0;
+
+    if (cooldownMs > 0) {
+      sessionLockoutMeta = { setMonoMs: getMonotonicMs(), durationMs: cooldownMs };
+    } else {
+      sessionLockoutMeta = null;
+    }
+
+    await Promise.all([
+      secureSet(SECURE_FAILED_ATTEMPTS, String(nextAttempts)),
+      nextLockedUntil > 0
+        ? secureSet(SECURE_LOCKOUT_UNTIL, String(nextLockedUntil))
+        : secureDelete(SECURE_LOCKOUT_UNTIL),
+      nextLockedUntil > 0
+        ? secureSet(SECURE_LOCKOUT_SET_AT, String(lockSetAt))
+        : secureDelete(SECURE_LOCKOUT_SET_AT),
+    ]);
+
     return {
-      ok: true,
-      isLockedOut: false,
-      remainingSeconds: 0,
-      failedAttempts: 0,
-      lockedUntilMs: 0,
+      ok: false,
+      isLockedOut: cooldownMs > 0,
+      remainingSeconds: cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : 0,
+      failedAttempts: nextAttempts,
+      lockedUntilMs: nextLockedUntil,
     };
-  }
-
-  const nextAttempts = failedAttempts + 1;
-  const cooldownMs = getLockoutDurationMs(nextAttempts);
-  const nextLockedUntil = cooldownMs > 0 ? Date.now() + cooldownMs : 0;
-
-  await Promise.all([
-    secureSet(SECURE_FAILED_ATTEMPTS, String(nextAttempts)),
-    nextLockedUntil > 0
-      ? secureSet(SECURE_LOCKOUT_UNTIL, String(nextLockedUntil))
-      : secureDelete(SECURE_LOCKOUT_UNTIL),
-  ]);
-
-  return {
-    ok: false,
-    isLockedOut: cooldownMs > 0,
-    remainingSeconds: cooldownMs > 0 ? Math.ceil(cooldownMs / 1000) : 0,
-    failedAttempts: nextAttempts,
-    lockedUntilMs: nextLockedUntil,
-  };
+  });
 }
 
 /**

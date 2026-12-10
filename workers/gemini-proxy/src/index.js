@@ -10,7 +10,6 @@ const DEFAULT_CANDIDATE_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
-  'gemini-3.5-flash',
 ];
 
 const MAX_REQUEST_BYTES = 22_000_000;
@@ -210,6 +209,84 @@ function isPlausibleBase64(value) {
 }
 
 /**
+ * Decodes only the leading 16 bytes of a Base64 payload in O(1) time to verify file magic bytes
+ * against the declared MIME type before forwarding to Gemini.
+ */
+function decodeBase64PrefixBytes(base64Str, maxBytes = 16) {
+  try {
+    const cleanHead = base64Str.slice(0, 64).replace(/\s+/g, '');
+    const usableLen = Math.floor(Math.min(cleanHead.length, 32) / 4) * 4;
+    if (usableLen < 8) return null;
+    const bin = atob(cleanHead.slice(0, usableLen));
+    const bytes = new Uint8Array(Math.min(bin.length, maxBytes));
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function matchesDeclaredMime(base64Str, mimeType) {
+  const bytes = decodeBase64PrefixBytes(base64Str, 16);
+  if (!bytes || bytes.length < 8) return false;
+
+  if (mimeType === 'application/pdf') {
+    // %PDF-
+    return (
+      bytes[0] === 0x25 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x44 &&
+      bytes[3] === 0x46 &&
+      bytes[4] === 0x2d
+    );
+  }
+  if (mimeType === 'image/jpeg') {
+    // JPEG SOI + marker
+    return bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mimeType === 'image/png') {
+    // PNG signature
+    return (
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/webp') {
+    // RIFF....WEBP
+    return (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  if (mimeType === 'image/heic' || mimeType === 'image/heif') {
+    // ISO BMFF box header ('ftyp' at byte offset 4)
+    return (
+      bytes.length >= 12 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70
+    );
+  }
+  return true;
+}
+
+/**
  * Compares two secrets via SHA-256 digests + constant-time byte XOR so
  * string lengths and prefixes are never leaked through timing side channels.
  */
@@ -352,14 +429,15 @@ function buildGeminiTask(body) {
     if (base64Image.length > MAX_RECEIPT_BASE64_CHARS) {
       return { errorResponse: jsonResponse({ error: 'Receipt image exceeds maximum allowed size.' }, 413) };
     }
-    if (!isPlausibleBase64(base64Image)) {
-      return { errorResponse: jsonResponse({ error: 'Invalid receipt image encoding.' }, 400) };
+    if (!isPlausibleBase64(base64Image) || !matchesDeclaredMime(base64Image, mimeType)) {
+      return { errorResponse: jsonResponse({ error: 'Invalid or mismatched receipt image format.' }, 400) };
     }
 
     return {
       action,
       totalBudgetMs: 27_000,
-      modelTimeoutsMs: [7_000, 7_000, 6_500, 6_500],
+      modelTimeoutsMs: [9_000, 9_000, 8_500],
+      maxOutputTokens: 4096,
       responseSchema: RECEIPT_SCHEMA,
       systemPrompt: RECEIPT_PROMPT,
       parts: [
@@ -393,8 +471,8 @@ function buildGeminiTask(body) {
           errorResponse: jsonResponse({ error: 'Statement file exceeds maximum allowed size.' }, 413),
         };
       }
-      if (!isPlausibleBase64(base64)) {
-        return { errorResponse: jsonResponse({ error: 'Invalid statement file encoding.' }, 400) };
+      if (!isPlausibleBase64(base64) || !matchesDeclaredMime(base64, mimeType)) {
+        return { errorResponse: jsonResponse({ error: 'Invalid or mismatched statement file format.' }, 400) };
       }
       parts.push({ text: 'Extract all transactions from the attached statement file.' });
       parts.push({ inlineData: { data: base64, mimeType } });
@@ -405,7 +483,8 @@ function buildGeminiTask(body) {
     return {
       action,
       totalBudgetMs: 59_000,
-      modelTimeoutsMs: [14_000, 15_000, 15_000, 15_000],
+      modelTimeoutsMs: [20_000, 19_000, 19_000],
+      maxOutputTokens: 16384,
       responseSchema: STATEMENT_SCHEMA,
       systemPrompt: STATEMENT_PROMPT,
       parts,
@@ -502,6 +581,7 @@ async function callGeminiWithCascade(env, task) {
     generationConfig: {
       responseMimeType: 'application/json',
       responseSchema: task.responseSchema,
+      maxOutputTokens: task.maxOutputTokens || 8192,
     },
   });
 
@@ -548,6 +628,7 @@ async function callGeminiWithCascade(env, task) {
 
       if (res.ok) {
         const data = await res.json();
+        const finishReason = data?.candidates?.[0]?.finishReason;
         const cleanedText = extractGeminiJsonText(data);
         if (cleanedText) {
           try {
@@ -556,10 +637,14 @@ async function callGeminiWithCascade(env, task) {
               return jsonResponse(parsed, 200);
             }
           } catch {
-            // Try fallback model if response JSON was malformed
+            // Try fallback model if response JSON was malformed or truncated by MAX_TOKENS
+            if (finishReason === 'MAX_TOKENS') {
+              lastStatus = 422;
+              break;
+            }
           }
         }
-        lastStatus = 502;
+        lastStatus = finishReason === 'MAX_TOKENS' ? 422 : 502;
         break;
       }
 
@@ -600,6 +685,12 @@ async function callGeminiWithCascade(env, task) {
       lastStatus === 503 ? 503 : 504
     );
   }
+  if (lastStatus === 422) {
+    return jsonResponse(
+      { error: 'The document contains too many records for a single scan. Please try fewer pages.' },
+      422
+    );
+  }
   return jsonResponse(
     { error: 'Could not extract structured transaction data from the provided file.' },
     502
@@ -614,15 +705,30 @@ export default {
       return jsonResponse({ ok: true, service: 'reka-gemini-proxy' }, 200);
     }
 
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 405,
+        headers: {
+          ...SECURITY_HEADERS,
+          Allow: 'GET, POST',
+        },
+      });
+    }
+
     if (request.method !== 'POST') {
       return jsonResponse({ error: 'Method not allowed.' }, 405, { Allow: 'GET, POST' });
     }
 
-    const rateLimitResponse = await enforceRateLimit(request, env);
-    if (rateLimitResponse) return rateLimitResponse;
+    if (url.pathname !== '/' && url.pathname !== '/scan') {
+      return jsonResponse({ error: 'Endpoint not found.' }, 404);
+    }
 
+    // Verify access token BEFORE consuming shared IP rate-limit quota
     const authResponse = await verifyProxyToken(request, env);
     if (authResponse) return authResponse;
+
+    const rateLimitResponse = await enforceRateLimit(request, env);
+    if (rateLimitResponse) return rateLimitResponse;
 
     const { body, errorResponse: bodyError } = await readJsonBody(request);
     if (bodyError) return bodyError;

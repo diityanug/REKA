@@ -10,9 +10,11 @@ export interface ExchangeRateResult {
   fromCache: boolean;
 }
 
+let inFlightRatePromise: Promise<ExchangeRateResult> | null = null;
+
 /**
  * Fetches the live USD to IDR exchange rate.
- * Uses a 6-hour SQLite cache for offline resilience and minimal network overhead.
+ * Uses a 6-hour SQLite cache for offline resilience and deduplicates concurrent network fetches.
  */
 export async function getLiveExchangeRate(forceRefresh = false): Promise<ExchangeRateResult> {
   const cachedRateStr = await getSetting('usd_idr_rate', '16000');
@@ -40,46 +42,55 @@ export async function getLiveExchangeRate(forceRefresh = false): Promise<Exchang
     };
   }
 
-  // Fetch latest rate from open exchange rate API
-  try {
+  if (inFlightRatePromise) {
+    return inFlightRatePromise;
+  }
+
+  const fetchTask = (async (): Promise<ExchangeRateResult> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 6000);
+    try {
+      const response = await fetch(EXCHANGE_RATE_API_URL, {
+        signal: controller.signal,
+      });
 
-    const response = await fetch(EXCHANGE_RATE_API_URL, {
-      signal: controller.signal,
-    });
-    clearTimeout(timeoutId);
+      if (!response.ok) {
+        throw new Error(`Exchange rate provider returned status ${response.status}`);
+      }
 
-    if (!response.ok) {
-      throw new Error(`Exchange rate provider returned status ${response.status}`);
-    }
+      const data = await response.json();
+      const rawRate = data?.rates?.IDR;
 
-    const data = await response.json();
-    const rawRate = data?.rates?.IDR;
+      if (typeof rawRate === 'number' && rawRate > 5000 && rawRate < 100000) {
+        const roundedRate = Math.round(rawRate);
+        const isoNow = new Date().toISOString();
 
-    if (typeof rawRate === 'number' && rawRate > 5000 && rawRate < 100000) {
-      const roundedRate = Math.round(rawRate);
-      const isoNow = new Date().toISOString();
+        await setSetting('usd_idr_rate', String(roundedRate));
+        await setSetting('usd_idr_rate_updated_at', isoNow);
 
-      await setSetting('usd_idr_rate', String(roundedRate));
-      await setSetting('usd_idr_rate_updated_at', isoNow);
+        return {
+          rate: roundedRate,
+          lastUpdated: isoNow,
+          isLive: true,
+          fromCache: false,
+        };
+      }
 
+      throw new Error('Invalid rate format received from provider');
+    } catch {
+      // Offline or network error: gracefully fall back to cached rate without fabricating a fresh timestamp
       return {
-        rate: roundedRate,
-        lastUpdated: isoNow,
-        isLive: true,
-        fromCache: false,
+        rate: cachedRate,
+        lastUpdated: cachedTimestamp || '',
+        isLive: false,
+        fromCache: true,
       };
+    } finally {
+      clearTimeout(timeoutId);
+      inFlightRatePromise = null;
     }
+  })();
 
-    throw new Error('Invalid rate format received from provider');
-  } catch {
-    // Offline or network error: gracefully fall back to cached rate
-    return {
-      rate: cachedRate,
-      lastUpdated: cachedTimestamp || new Date().toISOString(),
-      isLive: false,
-      fromCache: true,
-    };
-  }
+  inFlightRatePromise = fetchTask;
+  return fetchTask;
 }

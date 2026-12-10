@@ -177,7 +177,7 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     latestTx?.lentStatus,
     latestTx?.amount,
     latestTx?.timestamp,
-    transactions.length,
+    transactions,
   ]);
 
   if (!currentTx) return null;
@@ -620,6 +620,7 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   })();
 
   return (
+    <>
     <BottomSheetModal
       visible={!!tx}
       onClose={onClose}
@@ -1278,35 +1279,36 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
           </View>
         )}
       </View>
-
-      {/* Fullscreen Receipt Photo Lightbox */}
-      {safeReceiptUri ? (
-        <OverlayPortal id={photoViewerOverlayId} active={photoViewerVisible}>
-          <View
-            accessibilityViewIsModal={photoViewerVisible}
-            style={styles.photoLightboxBackdrop}
-          >
-            <TouchableOpacity
-              style={[
-                styles.photoLightboxCloseBtn,
-                { top: Math.max(insets.top, 20) + 10 },
-              ]}
-              onPress={() => setPhotoViewerVisible(false)}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel="Close receipt viewer"
-            >
-              <X size={20} color={Palette.white} />
-            </TouchableOpacity>
-            <Image
-              source={{ uri: safeReceiptUri }}
-              style={styles.photoLightboxImg}
-              resizeMode="contain"
-            />
-          </View>
-        </OverlayPortal>
-      ) : null}
     </BottomSheetModal>
+
+    {/* Fullscreen Receipt Photo Lightbox (sibling of BottomSheetModal so FrozenContent never traps it open) */}
+    {safeReceiptUri ? (
+      <OverlayPortal id={photoViewerOverlayId} active={photoViewerVisible && !!tx}>
+        <View
+          accessibilityViewIsModal={photoViewerVisible && !!tx}
+          style={styles.photoLightboxBackdrop}
+        >
+          <TouchableOpacity
+            style={[
+              styles.photoLightboxCloseBtn,
+              { top: Math.max(insets.top, 20) + 10 },
+            ]}
+            onPress={() => setPhotoViewerVisible(false)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Close receipt viewer"
+          >
+            <X size={20} color={Palette.white} />
+          </TouchableOpacity>
+          <Image
+            source={{ uri: safeReceiptUri }}
+            style={styles.photoLightboxImg}
+            resizeMode="contain"
+          />
+        </View>
+      </OverlayPortal>
+    ) : null}
+    </>
   );
 };
 

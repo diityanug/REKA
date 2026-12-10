@@ -154,12 +154,18 @@ export const PinSetupModal: React.FC<PinSetupModalProps> = ({
             setLockedUntilMs(0);
             setRemainingSec(0);
             setInputPin('');
-            isBusyRef.current = false;
             if (resolvedMode === 'verify') {
               AppHaptics.success();
-              void Promise.resolve(onSuccess());
-              onClose();
+              try {
+                await Promise.resolve(onSuccess());
+              } finally {
+                isBusyRef.current = false;
+              }
+              if (sessionIdRef.current === opSession && isOpenRef.current) {
+                onClose();
+              }
             } else {
+              isBusyRef.current = false;
               AppHaptics.light();
               setStep('enter_new');
             }
@@ -204,11 +210,16 @@ export const PinSetupModal: React.FC<PinSetupModalProps> = ({
           isBusyRef.current = true;
           try {
             await setPin(nextPin);
-            if (sessionIdRef.current !== opSession || !isOpenRef.current) return;
+            if (sessionIdRef.current !== opSession || !isOpenRef.current) {
+              isBusyRef.current = false;
+              return;
+            }
             AppHaptics.success();
-            void Promise.resolve(onSuccess());
-            onClose();
+            await Promise.resolve(onSuccess());
             isBusyRef.current = false;
+            if (sessionIdRef.current === opSession && isOpenRef.current) {
+              onClose();
+            }
           } catch (err: any) {
             if (sessionIdRef.current !== opSession || !isOpenRef.current) return;
             AppHaptics.error();

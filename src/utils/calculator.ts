@@ -11,12 +11,23 @@ export function evaluateMathExpression(
   maxDigits?: number
 ): number {
   if (!expr) return 0;
-  let clean = expr.replace(/×/g, '*').replace(/÷/g, '/').replace(/,/g, '');
-  // For IDR, treat thousand-grouped dots like "15.000" or "1.500.000" as integer separators
+  let clean = expr
+    .replace(/\b(?:U\.S\.|US|USD|IDR|Rp\.?)\b/gi, ' ')
+    .replace(/\$/g, ' ')
+    .replace(/×/g, '*')
+    .replace(/÷/g, '/');
+
   if (currency === 'IDR') {
+    // Discard Indonesian trailing comma cents (,00 / ,50) per operand BEFORE removing thousand commas
+    clean = clean.replace(/(\d),\d{1,2}(?=\s|$|[+\-*\/])/g, '$1');
+    clean = clean.replace(/,/g, '');
+    // Treat thousand-grouped dots like "15.000" or "1.500.000" as integer separators
     clean = clean.replace(/\b\d{1,3}(?:\.\d{3})+\b/g, (m) => m.replace(/\./g, ''));
+  } else {
+    clean = clean.replace(/,/g, '');
   }
-  const tokens = clean.match(/(\d+(?:\.\d+)?|[+\-*\/])/g);
+
+  const tokens = clean.match(/(?:\d+(?:\.\d+)?|\.\d+|[+\-*\/])/g);
   if (!tokens || tokens.length === 0) return 0;
 
   // Drop dangling trailing operator(s) if present (e.g. "1 + 2 +" -> "1 + 2")
@@ -26,7 +37,7 @@ export function evaluateMathExpression(
   if (tokens.length === 0) return 0;
 
   // Merge leading +/- and post-operator unary +/- onto the following number token
-  // (e.g. "+50000" -> "50000", "5 * -2" -> ["5", "*", "-2"], "10 - -5" -> ["10", "-", "-5"])
+  // (e.g. "+50000" -> "50000", "5 * -2" -> ["5", "*", "-2"], "-.5 * 10" -> ["-0.5", "*", "10"])
   const mergedTokens: string[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
@@ -36,15 +47,30 @@ export function evaluateMathExpression(
       isUnaryPos &&
       (t === '-' || t === '+') &&
       i + 1 < tokens.length &&
-      /^\d/.test(tokens[i + 1])
+      /^(?:\d|\.\d)/.test(tokens[i + 1])
     ) {
-      mergedTokens.push(t === '-' ? '-' + tokens[i + 1] : tokens[i + 1]);
+      const numTok = tokens[i + 1].startsWith('.') ? `0${tokens[i + 1]}` : tokens[i + 1];
+      mergedTokens.push(t === '-' ? '-' + numTok : numTok);
       i++;
+    } else if (t.startsWith('.')) {
+      mergedTokens.push(`0${t}`);
     } else {
       mergedTokens.push(t);
     }
   }
   if (mergedTokens.length === 0) return 0;
+
+  // Enforce strict alternating operand / binary-operator structure so malformed expressions
+  // such as "10 + * 5" or "* 5" return NaN instead of silently dropping terms.
+  const isOp = (tok: string) => tok === '+' || tok === '-' || tok === '*' || tok === '/';
+  if (mergedTokens.length % 2 === 0) return NaN;
+  for (let i = 0; i < mergedTokens.length; i++) {
+    if (i % 2 === 0) {
+      if (isOp(mergedTokens[i]) || isNaN(parseFloat(mergedTokens[i]))) return NaN;
+    } else if (!isOp(mergedTokens[i])) {
+      return NaN;
+    }
+  }
 
   // Pass 1: Multiplication and Division (* and /)
   const pass1: string[] = [];
@@ -54,8 +80,7 @@ export function evaluateMathExpression(
       const prevVal = parseFloat(pass1.pop() || '0');
       const nextVal = parseFloat(mergedTokens[++i] || '0');
       if (isNaN(nextVal)) {
-        pass1.push(prevVal.toString());
-        break;
+        return NaN;
       }
       if (token === '/' && nextVal === 0) {
         return NaN;
@@ -69,12 +94,12 @@ export function evaluateMathExpression(
 
   // Pass 2: Addition and Subtraction (+ and -)
   let result = parseFloat(pass1[0] || '0');
-  if (isNaN(result)) return 0;
+  if (isNaN(result)) return NaN;
 
   for (let i = 1; i < pass1.length; i += 2) {
     const op = pass1[i];
     const val = parseFloat(pass1[i + 1] || '0');
-    if (isNaN(val)) break;
+    if (isNaN(val)) return NaN;
 
     if (op === '+') result += val;
     else if (op === '-') result -= val;
@@ -288,11 +313,25 @@ export function calculateNextExpressionWithCursor(
   rawCursor: number,
   maxDigits: number = currency === 'IDR' ? 13 : 9
 ): { nextExpr: string; nextRawCursor: number } {
-  let expr = normalizeExpressionSpacing(currentExpr || '0');
+  const rawInput = currentExpr || '0';
+  const clampedInputCursor = Math.max(0, Math.min(rawCursor, rawInput.length));
+  let expr = normalizeExpressionSpacing(rawInput);
   if (currency === 'IDR' && expr.includes('.')) {
-    expr = sanitizeExpressionForCurrency(expr, 'IDR');
+    expr = sanitizeExpressionForCurrency(expr, 'IDR', maxDigits);
   }
-  const validCursor = Math.max(0, Math.min(rawCursor, expr.length));
+  let validCursor = Math.max(0, Math.min(clampedInputCursor, expr.length));
+  if (expr !== rawInput) {
+    if (clampedInputCursor === 0) {
+      validCursor = 0;
+    } else {
+      const prefixNorm = normalizeExpressionSpacing(rawInput.slice(0, clampedInputCursor));
+      const adjustedPrefix =
+        currency === 'IDR' && prefixNorm.includes('.')
+          ? sanitizeExpressionForCurrency(prefixNorm, 'IDR', maxDigits)
+          : prefixNorm;
+      validCursor = Math.max(0, Math.min(adjustedPrefix.length, expr.length));
+    }
+  }
 
   // Clear all
   if (key === 'C') {

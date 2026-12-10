@@ -21,7 +21,7 @@ export interface DonutChartProps {
   centerSubtitle?: string;
 }
 
-export const DonutChart: React.FC<DonutChartProps> = ({
+export const DonutChart = React.memo<DonutChartProps>(({
   data,
   size = 190,
   strokeWidth = 22,
@@ -43,23 +43,29 @@ export const DonutChart: React.FC<DonutChartProps> = ({
     selectedLabel && validData.some((d) => d.label === selectedLabel)
   );
 
-  // Compute exact flush arcs + crisp radial divider angles (no bulbous overlapping round caps)
+  // Normalize tiny slices (<0.4%) proportionally so displayed arc lengths sum to `circumference`
+  // with zero overlap between adjacent thin slices.
+  const minVisualArc = validData.length > 1 ? Math.min(2.2, circumference / (validData.length * 2)) : 0;
+  const rawDisplayArcs = validData.map((s) =>
+    Math.max((s.percentage / totalPct) * circumference, minVisualArc)
+  );
+  const rawArcSum = rawDisplayArcs.reduce((sum, a) => sum + a, 0) || circumference;
+  const normalizedArcs = rawDisplayArcs.map((a) => (a / rawArcSum) * circumference);
+
+  // Compute exact flush arcs + crisp radial divider angles from normalized arcs
   const { slices, dividerSpecs } = validData.reduce<{
     slices: (DonutSlice & { dashArray: string; dashOffset: number; arcLength: number })[];
     dividerSpecs: { angle: number; prevArc: number; nextArc: number }[];
-    accumulatedPct: number;
+    accumulatedArc: number;
   }>(
     (acc, slice, idx) => {
-      const normalizedFraction = slice.percentage / totalPct;
-      const arcLength = Math.max(normalizedFraction * circumference, 2.2);
-      const offset = -(acc.accumulatedPct / totalPct) * circumference;
-
-      const prevSlice = validData[(idx - 1 + validData.length) % validData.length];
-      const prevArc = Math.max((prevSlice.percentage / totalPct) * circumference, 2.2);
+      const arcLength = normalizedArcs[idx];
+      const offset = -acc.accumulatedArc;
+      const prevArc = normalizedArcs[(idx - 1 + normalizedArcs.length) % normalizedArcs.length];
 
       // Record radial boundary angle (0 rad = 12 o'clock because outer G is rotated -90deg)
       acc.dividerSpecs.push({
-        angle: (acc.accumulatedPct / totalPct) * 2 * Math.PI,
+        angle: (acc.accumulatedArc / circumference) * 2 * Math.PI,
         prevArc,
         nextArc: arcLength,
       });
@@ -69,10 +75,10 @@ export const DonutChart: React.FC<DonutChartProps> = ({
         dashArray: `${arcLength} ${circumference}`,
         dashOffset: offset,
       });
-      acc.accumulatedPct += slice.percentage;
+      acc.accumulatedArc += arcLength;
       return acc;
     },
-    { slices: [], dividerSpecs: [], accumulatedPct: 0 }
+    { slices: [], dividerSpecs: [], accumulatedArc: 0 }
   );
 
   // Inner and outer radii slightly overdraw the ring edges so white radial cuts are razor sharp
@@ -170,7 +176,7 @@ export const DonutChart: React.FC<DonutChartProps> = ({
             style={styles.centerValueText}
             numberOfLines={1}
             adjustsFontSizeToFit
-            minimumFontScale={0.72}
+            minimumFontScale={0.55}
           >
             {centerValue}
           </Text>
@@ -184,7 +190,8 @@ export const DonutChart: React.FC<DonutChartProps> = ({
       </TouchableOpacity>
     </View>
   );
-};
+});
+DonutChart.displayName = 'DonutChart';
 
 const styles = StyleSheet.create({
   container: {

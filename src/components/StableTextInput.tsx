@@ -51,14 +51,11 @@ export const StableTextInput = forwardRef<
     (nextText: string) => {
       lastNativeTextRef.current = nextText;
       const queue = pendingEmitsRef.current;
-      // Remove any older duplicate of the same text so stale values never match ahead of newer edits
-      const dupIdx = queue.findIndex((entry) => entry.text === nextText);
-      if (dupIdx !== -1) {
-        queue.splice(dupIdx, 1);
-      }
+      // Preserve strict chronological FIFO order so rapid type-and-backspace bursts ("a"->"ab"->"a")
+      // match echoes in exact order without discarding newer intermediate entries.
       queue.push({ text: nextText, ts: Date.now() });
-      if (queue.length > 12) {
-        queue.splice(0, queue.length - 12);
+      if (queue.length > 24) {
+        queue.splice(0, queue.length - 24);
       }
       onChangeText?.(nextText);
     },
@@ -94,7 +91,7 @@ export const StableTextInput = forwardRef<
     // 2. Check if `value` is an in-flight echo of a keystroke from a fast typing burst or slow JS frame
     const now = Date.now();
     const queue = pendingEmitsRef.current;
-    while (queue.length > 0 && now - queue[0].ts > 400) {
+    while (queue.length > 0 && now - queue[0].ts > 1500) {
       queue.shift();
     }
     const matchIdx = queue.findIndex((entry) => entry.text === value);

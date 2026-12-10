@@ -595,6 +595,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
+  const handleOpenSupportEmail = async () => {
+    if (!SUPPORT_EMAIL) return;
+    AppHaptics.light();
+    const mailUrl = `mailto:${encodeURIComponent(SUPPORT_EMAIL)}?subject=${encodeURIComponent(`REKA Support (v${appVersion})`)}`;
+    try {
+      const canOpen = await Linking.canOpenURL(mailUrl);
+      if (canOpen) {
+        await Linking.openURL(mailUrl);
+      } else {
+        showAlert('Contact Support', `Email us at ${SUPPORT_EMAIL}`, undefined, 'info');
+      }
+    } catch {
+      showAlert('Contact Support', `Email us at ${SUPPORT_EMAIL}`, undefined, 'info');
+    }
+  };
+
   const hasChangePinRow = isLockEnabled && Boolean(onChangePin);
   const hasBiometricsRow = isLockEnabled && biometricType !== 'None' && Boolean(onToggleBiometrics);
   const hasUndoRow = Boolean(canUndoRestore && onUndoRestore);
@@ -727,6 +743,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 startDay: Math.max(1, billingCycle.startDay - 1),
                               });
                             }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                             accessibilityRole="button"
                             accessibilityLabel="Decrease cycle start day"
                           >
@@ -747,6 +764,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 startDay: Math.min(28, billingCycle.startDay + 1),
                               });
                             }}
+                            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                             accessibilityRole="button"
                             accessibilityLabel="Increase cycle start day"
                           >
@@ -1188,7 +1206,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ) : null}
 
                 {SUPPORT_EMAIL ? (
-                  <View style={styles.rowItem}>
+                  <ScalePressable
+                    contentStyle={styles.rowItem}
+                    scaleTo={0.985}
+                    onPress={handleOpenSupportEmail}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Contact support at ${SUPPORT_EMAIL}`}
+                  >
                     <View style={[styles.iconTile, { backgroundColor: Palette.surfaceSoft }]}>
                       <Mail size={16} color={Palette.ink} />
                     </View>
@@ -1196,7 +1220,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <Text style={styles.rowTitle}>Contact Support</Text>
                       <Text style={styles.rowSubtitle}>{SUPPORT_EMAIL}</Text>
                     </View>
-                  </View>
+                    <ChevronRight size={16} color={Palette.mutedSoft} />
+                  </ScalePressable>
                 ) : null}
               </View>
             </StaggeredReveal>

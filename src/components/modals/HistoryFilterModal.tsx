@@ -30,6 +30,7 @@ import { PaymentMethodIcon } from '../PaymentMethodIcon';
 import { CategoryIcon } from '../CategoryIcon';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { DatePickerModal } from './DatePickerModal';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const rows: T[][] = [];
@@ -114,6 +115,12 @@ export const HistoryFilterModal: React.FC<HistoryFilterModalProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const [datePickerTarget, setDatePickerTarget] = useState<'from' | 'to' | null>(null);
+
+  useSyncOnChange([visible], () => {
+    if (!visible) {
+      setDatePickerTarget(null);
+    }
+  });
 
   const selectedWalletPockets = useMemo(() => {
     if (walletId === 'all') return [];
@@ -420,7 +427,7 @@ export const HistoryFilterModal: React.FC<HistoryFilterModalProps> = ({
                           AppHaptics.selection();
                           onChangeDateFrom('');
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                         accessibilityRole="button"
                         accessibilityLabel="Clear start date"
                       >
@@ -474,7 +481,7 @@ export const HistoryFilterModal: React.FC<HistoryFilterModalProps> = ({
                           AppHaptics.selection();
                           onChangeDateTo('');
                         }}
-                        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                        hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
                         accessibilityRole="button"
                         accessibilityLabel="Clear end date"
                       >

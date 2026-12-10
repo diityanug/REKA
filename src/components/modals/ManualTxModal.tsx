@@ -160,6 +160,8 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
 
   if (visible !== wasVisible) {
     setWasVisible(visible);
+    setDatePickerVisible(false);
+    setAmountModalVisible(false);
     if (visible) {
       setShowOptionalDetails(
         Boolean(
@@ -290,6 +292,7 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    handleTimeBlur();
     setSaving(true);
     try {
       await onSave();
@@ -440,6 +443,8 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
                     !manAmount && styles.amountPlaceholderText,
                   ]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.62}
                 >
                   {manAmount || '0'}
                 </Text>

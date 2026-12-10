@@ -179,14 +179,54 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     return map;
   }, [wallets]);
 
-  const isTxArchived = useCallback((tx: Transaction) => {
-    return Boolean(
-      tx.deletedWalletName ||
+  const txById = useMemo(() => {
+    const map = new Map<string, Transaction>();
+    for (let i = 0; i < transactions.length; i++) {
+      map.set(transactions[i].id, transactions[i]);
+    }
+    return map;
+  }, [transactions]);
+
+  const archivedChildParentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (let i = 0; i < transactions.length; i++) {
+      const t = transactions[i];
+      if (t.lentParentTxId && (t.deletedWalletName || t.deletedPocketName)) {
+        set.add(t.lentParentTxId);
+      }
+    }
+    return set;
+  }, [transactions]);
+
+  const isTxArchived = useCallback(
+    (tx: Transaction) => {
+      if (
+        tx.deletedWalletName ||
         tx.deletedPocketName ||
         tx.pairedDeletedWalletName ||
         tx.pairedDeletedPocketName
-    );
-  }, []);
+      ) {
+        return true;
+      }
+      if (tx.transferPairId) {
+        const paired = txById.get(tx.transferPairId);
+        if (paired && (paired.deletedWalletName || paired.deletedPocketName)) {
+          return true;
+        }
+      }
+      if (tx.lentParentTxId) {
+        const parent = txById.get(tx.lentParentTxId);
+        if (parent && (parent.deletedWalletName || parent.deletedPocketName)) {
+          return true;
+        }
+      }
+      if (tx.isLent && archivedChildParentIds.has(tx.id)) {
+        return true;
+      }
+      return false;
+    },
+    [txById, archivedChildParentIds]
+  );
 
   const isTxTransfer = useCallback((tx: Transaction) => {
     return (
@@ -571,15 +611,21 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
           style={[
             styles.filterToggleBtn,
             activeFilterCount > 0 && styles.filterToggleBtnActive,
+            transactions.length === 0 && activeFilterCount === 0 && !searchQuery && { opacity: 0.45 },
           ]}
           onPress={() => {
             AppHaptics.light();
             setFilterModalVisible(true);
           }}
+          disabled={transactions.length === 0 && activeFilterCount === 0 && !searchQuery}
           activeOpacity={0.7}
+          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
           accessibilityRole="button"
           accessibilityLabel="Filter transactions"
-          accessibilityState={{ selected: activeFilterCount > 0 }}
+          accessibilityState={{
+            selected: activeFilterCount > 0,
+            disabled: transactions.length === 0 && activeFilterCount === 0 && !searchQuery,
+          }}
         >
           <SlidersHorizontal
             size={16}
@@ -596,6 +642,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
           style={[
             styles.selectModeToggleBtn,
             isSelectionMode && styles.selectModeToggleBtnActive,
+            !isSelectionMode && selectableCount === 0 && { opacity: 0.45 },
           ]}
           onPress={() => {
             AppHaptics.light();
@@ -605,9 +652,15 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
               setIsSelectionMode(true);
             }
           }}
+          disabled={!isSelectionMode && selectableCount === 0}
           activeOpacity={0.7}
+          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
           accessibilityRole="button"
           accessibilityLabel="Toggle multi-select mode"
+          accessibilityState={{
+            selected: isSelectionMode,
+            disabled: !isSelectionMode && selectableCount === 0,
+          }}
         >
           <CheckSquare
             size={16}
@@ -794,6 +847,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   ), [
     transactions.length,
     selectableCount,
+    searchQuery,
     historyFlowStats,
     hasUsdHistoryFlow,
     hasAnyHistoryFlow,

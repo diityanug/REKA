@@ -5,6 +5,7 @@ import {
   Transaction,
   Category,
   AllocationPlan,
+  RoutineBundle,
   CurrencyType,
   AccountType,
   TransactionType,
@@ -48,6 +49,10 @@ import {
   setBillingCycleConfig,
   getAllocationPlans,
   saveAllocationPlans,
+  getDailyRoutines,
+  saveDailyRoutines,
+  runRoutineBundle,
+  RunRoutineItemInput,
   exportAllData,
   exportTransactionsCSV,
   importAllData,
@@ -59,8 +64,10 @@ import {
 } from '../services/database';
 import { AppHaptics } from '../utils/haptics';
 import { parseAmount, formatCurrency, roundCurrencyAmount } from '../utils/formatters';
+import { evaluateMathExpression, hasMathOperator } from '../utils/calculator';
 import { toUserFriendlyErrorMessage } from '../utils/errorHandling';
 import { getUniqueEntityColor } from '../utils/colors';
+import { sanitizeRoutineBundle } from '../utils/routines';
 import { useCurrentDate } from './useCurrentDate';
 import {
   DEFAULT_BILLING_CYCLE,
@@ -88,6 +95,7 @@ interface UseFinanceDataProps {
     buttons?: any[],
     type?: 'info' | 'warning' | 'error' | 'success' | 'confirm'
   ) => void;
+  privacyMode?: boolean;
 }
 
 const SEMANTIC_CATEGORY_ICON_FALLBACKS: Record<string, string> = {
@@ -257,7 +265,7 @@ const SEMANTIC_CATEGORY_ICON_FALLBACKS: Record<string, string> = {
   umum: 'Tag',
 };
 
-export function useFinanceData({ showAlert }: UseFinanceDataProps) {
+export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDataProps) {
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [pockets, setPockets] = useState<Pocket[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -266,6 +274,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     IDR: [],
     USD: [],
   });
+  const [dailyRoutines, setDailyRoutines] = useState<RoutineBundle[]>([]);
   const [monthlyBudgetsMap, setMonthlyBudgetsMap] = useState<Record<CurrencyType, number>>({
     IDR: 0,
     USD: 0,
@@ -394,6 +403,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         usdCatBudgets,
         idrPlans,
         usdPlans,
+        fetchedRoutines,
       ] = await Promise.all([
         getWallets(),
         getPockets(),
@@ -405,6 +415,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         getCategoryBudgets('USD', activeBudgetPeriod),
         getAllocationPlans('IDR'),
         getAllocationPlans('USD'),
+        getDailyRoutines(),
       ]);
       setWallets(wList);
       setPockets(pList);
@@ -413,6 +424,11 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
       setMonthlyBudgetsMap({ IDR: idrBudget, USD: usdBudget });
       setCategoryBudgetsMap({ IDR: idrCatBudgets, USD: usdCatBudgets });
       setAllocationPlansMap({ IDR: idrPlans, USD: usdPlans });
+      setDailyRoutines(
+        fetchedRoutines
+          .map((r, idx) => sanitizeRoutineBundle(r, idx))
+          .filter((r): r is RoutineBundle => r !== null)
+      );
 
       // Load cached exchange rate first for instant render, then refresh in background
       const rateResult = await getLiveExchangeRate(false);
@@ -433,24 +449,29 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     if (isInitialMount.current) {
       isInitialMount.current = false;
       loadData();
-    } else {
-      // Period changed: reload budgets (both global & per-category) for IDR & USD
-      Promise.all([
-        getMonthlyBudget('IDR', budgetMonthKey),
-        getMonthlyBudget('USD', budgetMonthKey),
-        getCategoryBudgets('IDR', budgetMonthKey),
-        getCategoryBudgets('USD', budgetMonthKey),
-      ])
-        .then(([idrB, usdB, idrCatB, usdCatB]) => {
-          setMonthlyBudgetsMap({ IDR: idrB, USD: usdB });
-          setCategoryBudgetsMap({ IDR: idrCatB, USD: usdCatB });
-        })
-        .catch((err) => {
-          if (__DEV__) {
-            console.warn('Failed to update month budgets:', err);
-          }
-        });
+      return;
     }
+    // Period changed: reload budgets (both global & per-category) for IDR & USD with stale-response guard
+    let cancelled = false;
+    Promise.all([
+      getMonthlyBudget('IDR', budgetMonthKey),
+      getMonthlyBudget('USD', budgetMonthKey),
+      getCategoryBudgets('IDR', budgetMonthKey),
+      getCategoryBudgets('USD', budgetMonthKey),
+    ])
+      .then(([idrB, usdB, idrCatB, usdCatB]) => {
+        if (cancelled) return;
+        setMonthlyBudgetsMap({ IDR: idrB, USD: usdB });
+        setCategoryBudgetsMap({ IDR: idrCatB, USD: usdCatB });
+      })
+      .catch((err) => {
+        if (!cancelled && __DEV__) {
+          console.warn('Failed to update month budgets:', err);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [budgetMonthKey, loadData]);
 
   // Active currency wallets & total balance
@@ -459,8 +480,9 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   }, [wallets, activeCurrency]);
 
   const totalBalance = useMemo(() => {
-    return currencyWallets.reduce((acc, w) => acc + w.balance, 0);
-  }, [currencyWallets]);
+    const sum = currencyWallets.reduce((acc, w) => acc + w.balance, 0);
+    return roundCurrencyAmount(sum, activeCurrency);
+  }, [currencyWallets, activeCurrency]);
 
   // Outstanding lent money summary (unsettled or partial receivables across all dates)
   const outstandingLentSummary = useMemo(() => {
@@ -471,10 +493,11 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         tx.currency === activeCurrency &&
         tx.lentStatus !== 'settled'
     );
-    const totalOutstanding = lentTxs.reduce((acc, tx) => {
+    const rawOutstanding = lentTxs.reduce((acc, tx) => {
       const repaid = tx.lentRepaidAmount || 0;
       return acc + Math.max(0, tx.amount - repaid);
     }, 0);
+    const totalOutstanding = roundCurrencyAmount(rawOutstanding, activeCurrency);
     return {
       count: lentTxs.length,
       totalOutstanding,
@@ -490,7 +513,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
       const allocated = pockets
         .filter((p) => p.walletId === walletId)
         .reduce((acc, p) => acc + p.balance, 0);
-      return Math.max(wallet.balance - allocated, 0);
+      return roundCurrencyAmount(Math.max(wallet.balance - allocated, 0), wallet.currency);
     },
     [wallets, pockets]
   );
@@ -625,10 +648,19 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
 
   // CRUD & Actions
   const handleSaveExchangeRate = useCallback(async (rate: number) => {
-    if (!isFinite(rate) || rate <= 0 || rate > 1e9) return;
-    setExchangeRate(rate);
+    if (!Number.isFinite(rate) || rate <= 5000 || rate >= 100000) return;
+    const roundedRate = Math.round(rate);
+    setExchangeRate(roundedRate);
+    setExchangeRateInfo({
+      rate: roundedRate,
+      lastUpdated: '',
+      isLive: false,
+      fromCache: true,
+    });
     try {
-      await setSetting('usd_idr_rate', String(rate));
+      await setSetting('usd_idr_rate', String(roundedRate));
+      // Clear cached live timestamp so manual overrides are never misreported as live API rates
+      await setSetting('usd_idr_rate_updated_at', '');
     } catch {
       // rate persistence is a convenience, never block a transfer on it
     }
@@ -647,8 +679,20 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         showAlert('Missing Account Name', 'Please enter a name for your account.', undefined, 'warning');
         throw new Error('Missing account name');
       }
-      const parsedBal = parseAmount(params.balance, params.currency);
-      const initialBal = isNaN(parsedBal) ? 0 : parsedBal;
+      const rawBal = (params.balance || '').trim();
+      if (rawBal) {
+        if (hasMathOperator(rawBal) && !Number.isFinite(evaluateMathExpression(rawBal, params.currency))) {
+          showAlert('Invalid Balance', 'Please check the starting balance formula (e.g. division by zero).', undefined, 'warning');
+          throw new Error('Invalid starting balance expression');
+        }
+        const parsedBalCheck = parseAmount(rawBal, params.currency);
+        if (!Number.isFinite(parsedBalCheck) || parsedBalCheck < 0) {
+          showAlert('Invalid Balance', 'Starting balance cannot be negative.', undefined, 'warning');
+          throw new Error('Starting balance cannot be negative');
+        }
+      }
+      const parsedBal = parseAmount(rawBal, params.currency);
+      const initialBal = Number.isFinite(parsedBal) ? parsedBal : 0;
 
       const usedColors = [...wallets.map((w) => w.color), ...pockets.map((p) => p.color)];
       const assignedColor = getUniqueEntityColor(usedColors);
@@ -720,7 +764,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
       if (Math.abs(wallet.balance) > 0.005) {
         showAlert(
           'Cannot Delete Account',
-          `"${wallet.name}" still has a balance of ${formatCurrency(wallet.balance, wallet.currency)}. Please transfer or clear all funds until the balance is 0 before deleting this account.`,
+          `"${wallet.name}" still has a balance of ${formatCurrency(wallet.balance, wallet.currency, privacyMode)}. Please transfer or clear all funds until the balance is 0 before deleting this account.`,
           undefined,
           'warning'
         );
@@ -780,7 +824,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         'confirm'
       );
     },
-    [wallets, pockets, transactions, showAlert, loadData]
+    [wallets, pockets, transactions, showAlert, loadData, privacyMode]
   );
 
   const handleUpdateWalletsOrder = useCallback(
@@ -819,16 +863,40 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
 
       const parentWallet = wallets.find((w) => w.id === params.walletId);
       const pCurrency = parentWallet ? parentWallet.currency : activeCurrency;
-      const parsedBal = parseAmount(params.balance, pCurrency);
-      const parsedTarget = parseAmount(params.target, pCurrency);
-      const initialBal = isNaN(parsedBal) ? 0 : parsedBal;
-      const targetAmt = isNaN(parsedTarget) ? 0 : parsedTarget;
+      const rawBal = (params.balance || '').trim();
+      const rawTarget = (params.target || '').trim();
+      if (rawBal) {
+        if (hasMathOperator(rawBal) && !Number.isFinite(evaluateMathExpression(rawBal, pCurrency))) {
+          showAlert('Invalid Starting Balance', 'Please check the starting balance formula.', undefined, 'warning');
+          throw new Error('Invalid pocket starting balance expression');
+        }
+        const checkBal = parseAmount(rawBal, pCurrency);
+        if (!Number.isFinite(checkBal) || checkBal < 0) {
+          showAlert('Invalid Starting Balance', 'Starting balance cannot be negative.', undefined, 'warning');
+          throw new Error('Pocket starting balance cannot be negative');
+        }
+      }
+      if (rawTarget) {
+        if (hasMathOperator(rawTarget) && !Number.isFinite(evaluateMathExpression(rawTarget, pCurrency))) {
+          showAlert('Invalid Target Goal', 'Please check the target goal formula.', undefined, 'warning');
+          throw new Error('Invalid pocket target expression');
+        }
+        const checkTarget = parseAmount(rawTarget, pCurrency);
+        if (!Number.isFinite(checkTarget) || checkTarget < 0) {
+          showAlert('Invalid Target Goal', 'Target goal cannot be negative.', undefined, 'warning');
+          throw new Error('Pocket target cannot be negative');
+        }
+      }
+      const parsedBal = parseAmount(rawBal, pCurrency);
+      const parsedTarget = parseAmount(rawTarget, pCurrency);
+      const initialBal = Number.isFinite(parsedBal) ? parsedBal : 0;
+      const targetAmt = Number.isFinite(parsedTarget) ? parsedTarget : 0;
 
       const unallocated = getUnallocated(params.walletId);
       if (initialBal > unallocated + 0.005) {
         showAlert(
           'Not Enough Funds',
-          `Only ${formatCurrency(unallocated, pCurrency)} is available in this account. Your starting balance cannot exceed that amount.`,
+          `Only ${formatCurrency(unallocated, pCurrency, privacyMode)} is available in this account. Your starting balance cannot exceed that amount.`,
           undefined,
           'warning'
         );
@@ -855,7 +923,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         throw err;
       }
     },
-    [wallets, pockets, activeCurrency, getUnallocated, showAlert, loadData]
+    [wallets, pockets, activeCurrency, getUnallocated, showAlert, loadData, privacyMode]
   );
 
   const handleRenamePocket = useCallback(
@@ -895,7 +963,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         if (amt > unallocated + 0.005) {
           showAlert(
             'Not Enough Funds',
-            `Only ${formatCurrency(unallocated, pCurrency)} is available to allocate from this account.`,
+            `Only ${formatCurrency(unallocated, pCurrency, privacyMode)} is available to allocate from this account.`,
             undefined,
             'warning'
           );
@@ -904,7 +972,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
       } else if (amt > targetPocket.balance + 0.005) {
         showAlert(
           'Not Enough Funds',
-          `You can release at most ${formatCurrency(targetPocket.balance, pCurrency)} from this pocket.`,
+          `You can release at most ${formatCurrency(targetPocket.balance, pCurrency, privacyMode)} from this pocket.`,
           undefined,
           'warning'
         );
@@ -921,7 +989,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         if (err instanceof InsufficientFundsError) {
           showAlert(
             'Not Enough Funds',
-            `Only ${formatCurrency(err.available, pCurrency)} is available for this action.`,
+            `Only ${formatCurrency(err.available, pCurrency, privacyMode)} is available for this action.`,
             undefined,
             'warning'
           );
@@ -931,7 +999,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         return false;
       }
     },
-    [wallets, activeCurrency, getUnallocated, showAlert, loadData]
+    [wallets, activeCurrency, getUnallocated, showAlert, loadData, privacyMode]
   );
 
   const handleDirectAdjustPocketBalance = useCallback(
@@ -960,7 +1028,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
       if (Math.abs(pocket.balance) > 0.005) {
         showAlert(
           'Cannot Delete Pocket',
-          `"${pocket.name}" still has a balance of ${formatCurrency(pocket.balance, pCurrency)}. Please release or move all funds to the main account until the pocket balance is 0 before deleting it.`,
+          `"${pocket.name}" still has a balance of ${formatCurrency(pocket.balance, pCurrency, privacyMode)}. Please release or move all funds to the main account until the pocket balance is 0 before deleting it.`,
           undefined,
           'warning'
         );
@@ -1006,7 +1074,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
         'confirm'
       );
     },
-    [wallets, activeCurrency, transactions, showAlert, loadData]
+    [wallets, activeCurrency, transactions, showAlert, loadData, privacyMode]
   );
 
   const handleApplyAllocationPlan = useCallback(
@@ -1495,6 +1563,65 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     [allocationPlansMap, showAlert]
   );
 
+  const handleSaveRoutine = useCallback(
+    async (routine: RoutineBundle): Promise<boolean> => {
+      try {
+        const clean = sanitizeRoutineBundle(routine, dailyRoutines.length);
+        if (!clean) {
+          showAlert('Invalid Routine', 'Please add a name and at least one valid item.', undefined, 'warning');
+          return false;
+        }
+        const exists = dailyRoutines.some((r) => r.id === clean.id);
+        const nextList = exists
+          ? dailyRoutines.map((r) => (r.id === clean.id ? clean : r))
+          : [clean, ...dailyRoutines];
+        await saveDailyRoutines(nextList);
+        setDailyRoutines(nextList);
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
+        return false;
+      }
+    },
+    [dailyRoutines, showAlert]
+  );
+
+  const handleDeleteRoutine = useCallback(
+    async (routineId: string): Promise<boolean> => {
+      try {
+        const nextList = dailyRoutines.filter((r) => r.id !== routineId);
+        await saveDailyRoutines(nextList);
+        setDailyRoutines(nextList);
+        AppHaptics.light();
+        return true;
+      } catch (err: any) {
+        showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
+        return false;
+      }
+    },
+    [dailyRoutines, showAlert]
+  );
+
+  const handleRunRoutine = useCallback(
+    async (
+      routineId: string,
+      targetDateStr: string,
+      selectedItems: RunRoutineItemInput[]
+    ): Promise<boolean> => {
+      try {
+        await runRoutineBundle(routineId, targetDateStr, selectedItems);
+        await loadData();
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert('Could Not Record Routine', toUserFriendlyErrorMessage(err), undefined, 'error');
+        return false;
+      }
+    },
+    [loadData, showAlert]
+  );
+
   const handleExportBackup = useCallback(async () => {
     return await exportAllData();
   }, []);
@@ -1512,11 +1639,10 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
   );
 
   const handleWipeAllData = useCallback(async () => {
-    await Promise.all([
-      wipeAllData(),
-      clearAuthData(),
-      clearSensitiveTempFiles(),
-    ]);
+    // Run sequentially so DB wipe completes before auth/SQLite hint cleanup
+    await wipeAllData();
+    await clearAuthData();
+    await clearSensitiveTempFiles();
     await loadData();
   }, [loadData]);
 
@@ -1582,6 +1708,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     transactions,
     categories,
     allocationPlans,
+    dailyRoutines,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -1644,6 +1771,9 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     handleDeleteAllocationPlan,
     handleDuplicateAllocationPlan,
     handleApplyAllocationPlan,
+    handleSaveRoutine,
+    handleDeleteRoutine,
+    handleRunRoutine,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,
@@ -1655,6 +1785,7 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     transactions,
     categories,
     allocationPlans,
+    dailyRoutines,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -1715,6 +1846,9 @@ export function useFinanceData({ showAlert }: UseFinanceDataProps) {
     handleDeleteAllocationPlan,
     handleDuplicateAllocationPlan,
     handleApplyAllocationPlan,
+    handleSaveRoutine,
+    handleDeleteRoutine,
+    handleRunRoutine,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,

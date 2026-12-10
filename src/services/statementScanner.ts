@@ -44,7 +44,9 @@ export interface ExtractedStatementData {
 }
 
 const STATEMENT_TIMEOUT_MS = 65000;
-const MAX_STATEMENT_FILE_BYTES = 15 * 1024 * 1024; // 15 MB pre-read safety cap to prevent OOM
+// 14 MB binary ≈ 19.57M Base64 chars, safely inside the Cloudflare Worker 20M Base64 / 22 MB payload limit
+const MAX_STATEMENT_FILE_BYTES = 14 * 1024 * 1024;
+const MAX_CSV_READ_BYTES = 180 * 1024; // ~180 KB bounded read for CSV/text (Worker caps at 120,000 chars)
 const STATEMENT_TIMEOUT_MSG =
   'Statement analysis took too long. Please try a smaller file or fewer pages.';
 const STATEMENT_CANCEL_MSG = 'Statement scanning was cancelled.';
@@ -159,6 +161,18 @@ function normalizeStatementResult(
  * with multiple robust fallback layers to avoid "location isn't readable" errors.
  */
 async function readFileAsBase64Robust(uri: string, filenameHint: string = 'statement.pdf'): Promise<string> {
+  // Fast-path: if DocumentPicker already copied the file into cacheDirectory, read it directly without double-copying
+  if (FileSystem.cacheDirectory && uri.startsWith(FileSystem.cacheDirectory)) {
+    try {
+      const direct = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (direct) return direct;
+    } catch {
+      // Fall through to copy/fallback strategies
+    }
+  }
+
   const safeFilename = filenameHint.replace(/[^a-zA-Z0-9._-]/g, '_') || 'statement.pdf';
   const cachePath = `${FileSystem.cacheDirectory}st_${Date.now()}_${safeFilename}`;
 
@@ -227,9 +241,27 @@ async function readFileAsBase64Robust(uri: string, filenameHint: string = 'state
 }
 
 /**
- * Reads a text/CSV file with multiple robust fallback layers.
+ * Reads a bounded prefix of a text/CSV file with multiple robust fallback layers
+ * so multi-megabyte CSVs never exhaust the JS heap.
  */
 async function readFileAsTextRobust(uri: string, filenameHint: string = 'statement.csv'): Promise<string> {
+  const readBoundedUtf8 = (targetUri: string) =>
+    FileSystem.readAsStringAsync(targetUri, {
+      encoding: FileSystem.EncodingType.UTF8,
+      position: 0,
+      length: MAX_CSV_READ_BYTES,
+    });
+
+  // Fast-path: read directly when already inside cacheDirectory
+  if (FileSystem.cacheDirectory && uri.startsWith(FileSystem.cacheDirectory)) {
+    try {
+      const direct = await readBoundedUtf8(uri);
+      if (direct) return direct;
+    } catch {
+      // Fall through to copy/fallback strategies
+    }
+  }
+
   const safeFilename = filenameHint.replace(/[^a-zA-Z0-9._-]/g, '_') || 'statement.csv';
   const cachePath = `${FileSystem.cacheDirectory}st_${Date.now()}_${safeFilename}`;
 
@@ -238,9 +270,7 @@ async function readFileAsTextRobust(uri: string, filenameHint: string = 'stateme
       from: uri,
       to: cachePath,
     });
-    const text = await FileSystem.readAsStringAsync(cachePath, {
-      encoding: FileSystem.EncodingType.UTF8,
-    });
+    const text = await readBoundedUtf8(cachePath);
     if (text) return text;
   } catch {} finally {
     FileSystem.deleteAsync(cachePath, { idempotent: true }).catch(() => {});
@@ -251,20 +281,19 @@ async function readFileAsTextRobust(uri: string, filenameHint: string = 'stateme
       const text = await FileSystem.StorageAccessFramework.readAsStringAsync(uri, {
         encoding: FileSystem.EncodingType.UTF8,
       });
-      if (text) return text;
+      if (text) return text.slice(0, MAX_CSV_READ_BYTES);
     } catch {}
   }
 
   try {
-    const text = await FileSystem.readAsStringAsync(uri, {
-      encoding: FileSystem.EncodingType.UTF8,
-    });
+    const text = await readBoundedUtf8(uri);
     if (text) return text;
   } catch {}
 
   try {
     const response = await fetch(uri);
-    return await response.text();
+    const fullText = await response.text();
+    return fullText.slice(0, MAX_CSV_READ_BYTES);
   } catch {}
 
   throw new Error(`Failed to read content from file "${filenameHint}".`);
@@ -311,7 +340,7 @@ export async function pickStatementFile(): Promise<{
     }
     if (typeof fileSize === 'number' && fileSize > MAX_STATEMENT_FILE_BYTES) {
       throw new Error(
-        'The selected statement file is too large (max 15 MB). Please choose a smaller file or fewer pages.'
+        'The selected statement file is too large (max 14 MB). Please choose a smaller file or fewer pages.'
       );
     }
 

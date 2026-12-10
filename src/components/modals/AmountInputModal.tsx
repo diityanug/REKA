@@ -412,6 +412,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
                     (isDivideByZero || numericValue < 0) && { color: Palette.error },
                   ]}
                   numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.72}
                 >
                   {isDivideByZero ? 'Cannot divide by 0' : `= ${formatCurrency(numericValue, currency)}`}
                 </Text>
@@ -419,6 +421,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
                   style={styles.evalInlineBtn}
                   onPress={() => handleKeyPress('=')}
                   activeOpacity={0.75}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                   accessibilityRole="button"
                   accessibilityLabel="Calculate result"
                 >
@@ -434,7 +437,9 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
                   <TouchableOpacity
                     onPress={handleClear}
                     activeOpacity={0.7}
-                    hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Clear amount"
                   >
                     <Text style={styles.clearInlineText}>Clear</Text>
                   </TouchableOpacity>
@@ -452,6 +457,9 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
               style={styles.presetChip}
               onPress={() => handleQuickAdd(p.amount)}
               activeOpacity={0.7}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Add ${p.label}`}
             >
               <Text style={styles.presetChipText}>{p.label}</Text>
             </TouchableOpacity>
@@ -465,18 +473,24 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('1')}
+              accessibilityRole="button"
+              accessibilityLabel="1"
             >
               <Text style={styles.keypadDigit}>1</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('2')}
+              accessibilityRole="button"
+              accessibilityLabel="2"
             >
               <Text style={styles.keypadDigit}>2</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('3')}
+              accessibilityRole="button"
+              accessibilityLabel="3"
             >
               <Text style={styles.keypadDigit}>3</Text>
             </Pressable>
@@ -495,18 +509,24 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('4')}
+              accessibilityRole="button"
+              accessibilityLabel="4"
             >
               <Text style={styles.keypadDigit}>4</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('5')}
+              accessibilityRole="button"
+              accessibilityLabel="5"
             >
               <Text style={styles.keypadDigit}>5</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('6')}
+              accessibilityRole="button"
+              accessibilityLabel="6"
             >
               <Text style={styles.keypadDigit}>6</Text>
             </Pressable>
@@ -525,18 +545,24 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('7')}
+              accessibilityRole="button"
+              accessibilityLabel="7"
             >
               <Text style={styles.keypadDigit}>7</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('8')}
+              accessibilityRole="button"
+              accessibilityLabel="8"
             >
               <Text style={styles.keypadDigit}>8</Text>
             </Pressable>
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('9')}
+              accessibilityRole="button"
+              accessibilityLabel="9"
             >
               <Text style={styles.keypadDigit}>9</Text>
             </Pressable>
@@ -556,6 +582,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
               <Pressable
                 style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
                 onPress={() => handleKeyPress('000')}
+                accessibilityRole="button"
+                accessibilityLabel="Triple zero"
               >
                 <Text style={styles.keypadThousand}>000</Text>
               </Pressable>
@@ -563,6 +591,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
               <Pressable
                 style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
                 onPress={() => handleKeyPress('.')}
+                accessibilityRole="button"
+                accessibilityLabel="Decimal point"
               >
                 <Text style={styles.keypadDigit}>.</Text>
               </Pressable>
@@ -570,6 +600,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             <Pressable
               style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
               onPress={() => handleKeyPress('0')}
+              accessibilityRole="button"
+              accessibilityLabel="0"
             >
               <Text style={styles.keypadDigit}>0</Text>
             </Pressable>

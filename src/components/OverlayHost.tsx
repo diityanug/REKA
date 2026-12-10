@@ -138,8 +138,13 @@ function createOverlayStore(): OverlayStore {
   };
 
   const upsertPortal = (id: string, node: React.ReactNode) => {
+    if (portals.get(id) === node) return;
     portals.set(id, node);
-    notify();
+    // Defer notification if parent useOverlayLayer hasn't registered `id` yet in this commit;
+    // registerLayer will notify synchronously in the same layout phase with the exact final zIndex.
+    if (getIndex(id) >= 0) {
+      notify();
+    }
   };
 
   const removePortal = (id: string) => {

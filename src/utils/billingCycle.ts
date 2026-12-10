@@ -191,8 +191,17 @@ export function getPeriodKeyForTimestamp(
   // Parse date-only strings ("YYYY-MM-DD") in local time so UTC- timezones never shift back a day
   if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp.trim())) {
     const [y, m, day] = timestamp.trim().split('-').map(Number);
+    if (m < 1 || m > 12 || day < 1 || day > 31) return null;
     const localDate = new Date(y, m - 1, day, 12, 0, 0, 0);
-    return isNaN(localDate.getTime()) ? null : getPeriodKeyForDate(localDate, rawConfig);
+    if (
+      isNaN(localDate.getTime()) ||
+      localDate.getFullYear() !== y ||
+      localDate.getMonth() !== m - 1 ||
+      localDate.getDate() !== day
+    ) {
+      return null;
+    }
+    return getPeriodKeyForDate(localDate, rawConfig);
   }
   const d = new Date(timestamp);
   if (isNaN(d.getTime())) return null;

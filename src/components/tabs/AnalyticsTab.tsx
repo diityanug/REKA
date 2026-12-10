@@ -615,6 +615,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           style={styles.stepperBtn}
           onPress={handlePrevMonth}
           activeOpacity={0.7}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
           accessibilityLabel="Previous month"
         >
@@ -655,6 +656,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           onPress={handleNextMonth}
           activeOpacity={0.7}
           disabled={isNextDisabled}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
           accessibilityLabel="Next month"
           accessibilityState={{ disabled: isNextDisabled }}
@@ -670,7 +672,12 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       <View style={styles.journeyHeroCard}>
         <Text style={styles.journeyHeroLabel}>Total Balance</Text>
 
-        <Text style={styles.journeyHeroAmount} numberOfLines={1} adjustsFontSizeToFit>
+        <Text
+          style={styles.journeyHeroAmount}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.55}
+        >
           {formatCurrency(totalBalance, activeCurrency, privacyMode)}
         </Text>
 
@@ -723,6 +730,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
               styles.cashFlowNetVal,
               { color: financialHealth.net >= 0 ? Palette.success : Palette.error },
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.62}
           >
             {financialHealth.net >= 0 ? '+ ' : '- '}
             {formatCurrency(Math.abs(financialHealth.net), activeCurrency, privacyMode)}
@@ -732,13 +742,23 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         <View style={styles.cfBarRow}>
           <View style={styles.cfBarCol}>
             <Text style={styles.cfBarLabel}>Inflow</Text>
-            <Text style={[styles.cfBarAmount, { color: Palette.success }]}>
+            <Text
+              style={[styles.cfBarAmount, { color: Palette.success }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.62}
+            >
               {formatCurrency(financialHealth.income, activeCurrency, privacyMode)}
             </Text>
           </View>
           <View style={[styles.cfBarCol, { alignItems: 'flex-end' }]}>
             <Text style={styles.cfBarLabel}>Outflow</Text>
-            <Text style={[styles.cfBarAmount, { color: Palette.error }]}>
+            <Text
+              style={[styles.cfBarAmount, { color: Palette.error }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.62}
+            >
               {formatCurrency(financialHealth.expense, activeCurrency, privacyMode)}
             </Text>
           </View>
@@ -795,9 +815,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                     <View style={styles.momCell}>
                       <Text style={styles.momCellLabel}>{item.label}</Text>
                       <View style={styles.momValueRow}>
-                        {!isFlat && <Icon size={14} color={tone} style={{ marginRight: 4 }} />}
-                        <Text style={[styles.momValue, { color: tone }]}>
-                          {pct === null ? '—' : `${pct > 0 ? '+' : ''}${pct}%`}
+                        {!isFlat && !privacyMode && <Icon size={14} color={tone} style={{ marginRight: 4 }} />}
+                        <Text style={[styles.momValue, { color: privacyMode ? Palette.muted : tone }]}>
+                          {privacyMode ? '••••' : pct === null ? '—' : `${pct > 0 ? '+' : ''}${pct}%`}
                         </Text>
                       </View>
                       <Text style={styles.momPrev} numberOfLines={1}>
@@ -1088,7 +1108,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
               <View style={[styles.budgetStatusPill, { backgroundColor: budgetBadgeBg }]}>
                 <View style={[styles.budgetStatusDot, { backgroundColor: budgetColor }]} />
                 <Text style={[styles.budgetStatusPillText, { color: budgetColor }]}>
-                  {budgetPercentage.toFixed(0)}% • {budgetStatusLabel}
+                  {privacyMode ? budgetStatusLabel : `${budgetPercentage.toFixed(0)}% • ${budgetStatusLabel}`}
                 </Text>
               </View>
             </View>
@@ -1224,7 +1244,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                           </View>
                           <View style={{ backgroundColor: `${rowColor}18`, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, flexShrink: 0 }}>
                             <Text style={{ ...Typography.code, fontSize: 10.5, fontWeight: '700', color: rowColor }}>
-                              {row.pct.toFixed(0)}%
+                              {privacyMode ? '••%' : `${row.pct.toFixed(0)}%`}
                             </Text>
                           </View>
                         </View>
@@ -1317,7 +1337,12 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                           </Text>
                         </View>
                       </View>
-                      <Text style={{ ...Typography.body, fontSize: 13, fontWeight: '700', color: Palette.muted }}>
+                      <Text
+                        style={{ ...Typography.body, fontSize: 13, fontWeight: '700', color: Palette.muted, maxWidth: '46%', textAlign: 'right' }}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.72}
+                      >
                         {formatCurrency(unbudgetedSpent, activeCurrency, privacyMode)}
                       </Text>
                     </View>

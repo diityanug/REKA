@@ -55,7 +55,15 @@
       [
         "expo-secure-store",
         {
-          "configureAndroidBackup": true
+          "configureAndroidBackup": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow REKA to access your photos so you can import receipt or e-statement images for scanning.",
+          "cameraPermission": "Allow REKA to use the camera to capture receipt and bank statement photos for transaction scanning.",
+          "microphonePermission": false
         }
       ],
       "expo-font"

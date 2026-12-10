@@ -24,18 +24,38 @@ async function ensureReceiptsDir(): Promise<string | null> {
   }
 }
 
+function resolveReceiptExtension(sourceUri?: string | null, mimeType?: string | null): string {
+  const mime = (mimeType || '').trim().toLowerCase();
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/heic') return 'heic';
+  if (mime === 'image/heif') return 'heif';
+  if (mime === 'image/jpeg' || mime === 'image/jpg') return 'jpg';
+
+  if (sourceUri) {
+    const cleanPath = sourceUri.split(/[?#]/)[0].toLowerCase();
+    const match = cleanPath.match(/\.(jpg|jpeg|png|webp|heic|heif)$/);
+    if (match) {
+      return match[1] === 'jpeg' ? 'jpg' : match[1];
+    }
+  }
+  return 'jpg';
+}
+
 /**
  * Persists a captured receipt image into the app's private document storage
  * so it remains viewable in Transaction Details after the temp cache is cleared.
  */
 export async function saveReceiptImage(
   sourceUri?: string | null,
-  base64?: string | null
+  base64?: string | null,
+  mimeType?: string | null
 ): Promise<string> {
   const dir = await ensureReceiptsDir();
   if (!dir) return '';
 
-  const filename = `receipt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.jpg`;
+  const ext = resolveReceiptExtension(sourceUri, mimeType);
+  const filename = `receipt_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
   const targetUri = `${dir}${filename}`;
 
   try {

@@ -41,10 +41,11 @@ function useStandaloneKeyboardHeight(enabled: boolean): number {
     return () => {
       showSub.remove();
       hideSub.remove();
+      setKeyboardHeight(0);
     };
   }, [enabled]);
 
-  return keyboardHeight;
+  return enabled ? keyboardHeight : 0;
 }
 
 /**

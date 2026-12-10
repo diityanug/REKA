@@ -7,6 +7,7 @@ import {
   Animated,
   Keyboard,
   StatusBar,
+  AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Lock, Delete, Fingerprint, ScanFace } from 'lucide-react-native';
@@ -23,6 +24,7 @@ import {
 
 interface AppLockScreenProps {
   visible: boolean;
+  isAppActive?: boolean;
   biometricsEnabled: boolean;
   biometricType: BiometricType;
   onUnlock: () => void;
@@ -30,6 +32,7 @@ interface AppLockScreenProps {
 
 export const AppLockScreen: React.FC<AppLockScreenProps> = ({
   visible,
+  isAppActive = true,
   biometricsEnabled,
   biometricType,
   onUnlock,
@@ -42,16 +45,52 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
   const [remainingSec, setRemainingSec] = useState<number>(0);
   const [shakeAnim] = useState(() => new Animated.Value(0));
 
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bioInFlightRef = useRef<boolean>(false);
+  const autoPromptedRef = useRef<boolean>(false);
+  const sessionIdRef = useRef<number>(0);
+  const isVisibleRef = useRef<boolean>(visible);
+
+  const clearResetTimer = useCallback(() => {
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+  }, []);
+
   const isLockedOut = remainingSec > 0;
+
+  useEffect(() => {
+    sessionIdRef.current += 1;
+    isVisibleRef.current = visible;
+    clearResetTimer();
+    if (!visible) {
+      autoPromptedRef.current = false;
+      bioInFlightRef.current = false;
+    }
+    return () => {
+      sessionIdRef.current += 1;
+      isVisibleRef.current = false;
+      clearResetTimer();
+    };
+  }, [visible, clearResetTimer]);
+
+  useEffect(() => {
+    if (!isAppActive) {
+      autoPromptedRef.current = false;
+    }
+  }, [isAppActive]);
 
   // Reset draft and stale countdown state when lock modal visibility changes
   useSyncOnChange([visible], () => {
     if (visible) {
       setPin('');
       setErrorMessage('');
+      setIsVerifying(false);
     } else {
       setLockedUntilMs(0);
       setRemainingSec(0);
+      setIsVerifying(false);
     }
   });
 
@@ -94,35 +133,48 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
     onUnlockRef.current = onUnlock;
   }, [onUnlock]);
 
-  // Trigger biometric prompt
+  // Trigger biometric prompt with concurrency guard
   const handleBiometricAuth = useCallback(async () => {
     if (!biometricsEnabled || biometricType === 'None') return;
-    AppHaptics.light();
-    const success = await authenticateWithBiometrics('Unlock Reka');
-    if (success) {
-      AppHaptics.success();
-      setPin('');
-      setErrorMessage('');
-      setLockedUntilMs(0);
-      setRemainingSec(0);
-      onUnlockRef.current();
+    if (bioInFlightRef.current || !isVisibleRef.current) return;
+    if (AppState.currentState !== 'active') return;
+    bioInFlightRef.current = true;
+    const opSession = sessionIdRef.current;
+    try {
+      AppHaptics.light();
+      const success = await authenticateWithBiometrics('Unlock Reka');
+      if (sessionIdRef.current !== opSession || !isVisibleRef.current) return;
+      if (success) {
+        clearResetTimer();
+        AppHaptics.success();
+        setPin('');
+        setErrorMessage('');
+        setLockedUntilMs(0);
+        setRemainingSec(0);
+        setIsVerifying(false);
+        onUnlockRef.current();
+      }
+    } finally {
+      bioInFlightRef.current = false;
     }
-  }, [biometricsEnabled, biometricType]);
+  }, [biometricsEnabled, biometricType, clearResetTimer]);
 
   const blockBackWhileLocked = useCallback(() => true, []);
   useOverlayLayer(visible, visible, blockBackWhileLocked, 'lock');
 
-  // Dismiss any lingering background keyboard and prompt biometrics when locked
+  // Dismiss lingering keyboard and trigger biometric prompt ONLY when app is foreground active
   useEffect(() => {
     if (!visible) return;
     Keyboard.dismiss();
-    if (biometricsEnabled && biometricType !== 'None') {
+    if (!isAppActive) return;
+    if (biometricsEnabled && biometricType !== 'None' && !autoPromptedRef.current) {
+      autoPromptedRef.current = true;
       const timer = setTimeout(() => {
-        handleBiometricAuth();
-      }, 350);
+        void handleBiometricAuth();
+      }, 300);
       return () => clearTimeout(timer);
     }
-  }, [visible, biometricsEnabled, biometricType, handleBiometricAuth]);
+  }, [visible, isAppActive, biometricsEnabled, biometricType, handleBiometricAuth]);
 
   const triggerShake = useCallback(() => {
     shakeAnim.setValue(0);
@@ -137,40 +189,57 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
 
   const handleKeyPress = async (digit: string) => {
     if (isVerifying || isLockedOut || pin.length >= 4) return;
+    clearResetTimer();
     AppHaptics.light();
     setErrorMessage('');
     const nextPin = pin + digit;
     setPin(nextPin);
 
     if (nextPin.length === 4) {
+      const opSession = sessionIdRef.current;
       setIsVerifying(true);
-      const res = await verifyPinDetailed(nextPin);
-      if (res.ok) {
-        AppHaptics.success();
-        setPin('');
-        setLockedUntilMs(0);
-        setRemainingSec(0);
-        setIsVerifying(false);
-        onUnlock();
-      } else {
-        AppHaptics.error();
-        triggerShake();
-        if (res.isLockedOut) {
-          setLockedUntilMs(res.lockedUntilMs);
-          setRemainingSec(res.remainingSeconds);
+      let keepVerifyingForResetDelay = false;
+      try {
+        const res = await verifyPinDetailed(nextPin);
+        if (sessionIdRef.current !== opSession || !isVisibleRef.current) return;
+        if (res.ok) {
+          clearResetTimer();
+          AppHaptics.success();
           setPin('');
-          setIsVerifying(false);
+          setLockedUntilMs(0);
+          setRemainingSec(0);
+          onUnlockRef.current();
         } else {
-          const attemptsLeft = Math.max(0, 5 - res.failedAttempts);
-          setErrorMessage(
-            attemptsLeft > 0 && res.failedAttempts >= 3
-              ? `Incorrect PIN (${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left)`
-              : 'Incorrect PIN. Try again.'
-          );
-          setTimeout(() => {
+          AppHaptics.error();
+          triggerShake();
+          if (res.isLockedOut) {
+            setLockedUntilMs(res.lockedUntilMs);
+            setRemainingSec(res.remainingSeconds);
             setPin('');
-            setIsVerifying(false);
-          }, 300);
+          } else {
+            const attemptsLeft = Math.max(0, 5 - res.failedAttempts);
+            setErrorMessage(
+              attemptsLeft > 0 && res.failedAttempts >= 3
+                ? `Incorrect PIN (${attemptsLeft} attempt${attemptsLeft === 1 ? '' : 's'} left)`
+                : 'Incorrect PIN. Try again.'
+            );
+            keepVerifyingForResetDelay = true;
+            resetTimerRef.current = setTimeout(() => {
+              resetTimerRef.current = null;
+              if (sessionIdRef.current !== opSession || !isVisibleRef.current) return;
+              setPin('');
+              setIsVerifying(false);
+            }, 300);
+          }
+        }
+      } catch {
+        if (sessionIdRef.current !== opSession || !isVisibleRef.current) return;
+        AppHaptics.error();
+        setErrorMessage('Could not verify PIN. Please try again.');
+        setPin('');
+      } finally {
+        if (!keepVerifyingForResetDelay) {
+          setIsVerifying(false);
         }
       }
     }

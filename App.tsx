@@ -60,7 +60,11 @@ import {
 } from './src/utils/formatters';
 import { isTimestampInPeriod } from './src/utils/billingCycle';
 import { saveReceiptImage } from './src/utils/receiptStorage';
-import { deleteTempCacheUri } from './src/utils/fileStorage';
+import {
+  deleteTempCacheUri,
+  withExternalSystemFlow,
+  isExternalSystemFlowActive,
+} from './src/utils/fileStorage';
 import { PAYMENT_METHODS } from './src/constants/presets';
 import { AppHaptics } from './src/utils/haptics';
 import { toUserFriendlyErrorMessage } from './src/utils/errorHandling';
@@ -109,6 +113,8 @@ import { MonthPickerModal } from './src/components/modals/MonthPickerModal';
 import { SetBudgetModal } from './src/components/modals/SetBudgetModal';
 import { AllocationPlanModal } from './src/components/modals/AllocationPlanModal';
 import { ApplyAllocationPlanModal } from './src/components/modals/ApplyAllocationPlanModal';
+import { RoutineModal } from './src/components/modals/RoutineModal';
+import { RunRoutineModal } from './src/components/modals/RunRoutineModal';
 import { ManageAccountOrderModal } from './src/components/modals/ManageAccountOrderModal';
 import { CustomAlertModal } from './src/components/CustomAlertModal';
 import { AnimatedSplashScreen } from './src/components/AnimatedSplashScreen';
@@ -269,7 +275,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   } = modals;
 
   // Finance Domain Data Hook
-  const finance = useFinanceData({ showAlert });
+  const finance = useFinanceData({ showAlert, privacyMode });
   const {
     wallets,
     pockets,
@@ -315,21 +321,29 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     };
   }, []);
 
+  const privacyModeRef = useRef<boolean>(privacyMode);
+  useEffect(() => {
+    privacyModeRef.current = privacyMode;
+  }, [privacyMode]);
+
   const handleTogglePrivacy = useCallback(() => {
-    setPrivacyMode((prev) => {
-      const next = !prev;
-      setSetting('privacy_mode', next ? '1' : '0').catch(() => {});
-      return next;
-    });
+    const next = !privacyModeRef.current;
+    privacyModeRef.current = next;
+    setPrivacyMode(next);
+    setSetting('privacy_mode', next ? '1' : '0').catch(() => {});
   }, []);
 
   // Security & App Lock State
   const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
-  const [isAppInactive, setIsAppInactive] = useState<boolean>(false);
+  const [appState, setAppState] = useState<AppStateStatus>(
+    () => (AppState.currentState as AppStateStatus) || 'active'
+  );
+  const isAppInactive = appState === 'inactive' || appState === 'background';
   const [pinSetupVisible, setPinSetupVisible] = useState<boolean>(false);
   const [pinModalMode, setPinModalMode] = useState<PinModalMode>('setup');
   const [pinModalMeta, setPinModalMeta] = useState<{ title?: string; subtitle?: string }>({});
   const pendingReauthResolveRef = useRef<((ok: boolean) => void) | null>(null);
+  const reauthQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const settlePendingReauth = useCallback((ok: boolean) => {
     const resolve = pendingReauthResolveRef.current;
@@ -341,33 +355,42 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     async (promptMessage: string, modalSubtitle?: string): Promise<boolean> => {
       if (!lockSettings.isLockEnabled) return true;
 
-      if (
-        lockSettings.isBiometricsEnabled &&
-        finance.biometricCaps.hasHardware &&
-        finance.biometricCaps.isEnrolled
-      ) {
-        const bioOk = await authenticateWithBiometrics(promptMessage);
-        if (bioOk) return true;
-      }
-
-      // Cancel any superseded re-auth promise before opening PIN verification
-      settlePendingReauth(false);
-      return new Promise<boolean>((resolve) => {
-        pendingReauthResolveRef.current = resolve;
-        setPinModalMode('verify');
-        setPinModalMeta({
-          title: 'Verify PIN',
-          subtitle: modalSubtitle || promptMessage,
-        });
-        setPinSetupVisible(true);
+      // Serialize concurrent security re-auth requests so a second tap never cancels an active prompt
+      const previous = reauthQueueRef.current;
+      let release!: () => void;
+      reauthQueueRef.current = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      await previous;
+
+      try {
+        if (
+          lockSettings.isBiometricsEnabled &&
+          finance.biometricCaps.hasHardware &&
+          finance.biometricCaps.isEnrolled
+        ) {
+          const bioOk = await authenticateWithBiometrics(promptMessage);
+          if (bioOk) return true;
+        }
+
+        return await new Promise<boolean>((resolve) => {
+          pendingReauthResolveRef.current = resolve;
+          setPinModalMode('verify');
+          setPinModalMeta({
+            title: 'Verify PIN',
+            subtitle: modalSubtitle || promptMessage,
+          });
+          setPinSetupVisible(true);
+        });
+      } finally {
+        release();
+      }
     },
     [
       lockSettings.isLockEnabled,
       lockSettings.isBiometricsEnabled,
       finance.biometricCaps.hasHardware,
       finance.biometricCaps.isEnrolled,
-      settlePendingReauth,
     ]
   );
 
@@ -382,12 +405,13 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     }
   }, [lockSettingsLoaded, lockSettings.isLockEnabled]);
 
-  // Lock only on full background; use transient Privacy Curtain during OS app-switcher ('inactive')
+  // Lock on full background unless an intentional OS picker/share sheet is active (< 3 min window);
+  // keep Privacy Curtain visible across both 'inactive' and 'background' transitions.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextAppState: AppStateStatus) => {
-      setIsAppInactive(nextAppState === 'inactive');
+      setAppState(nextAppState);
       if (nextAppState === 'background') {
-        if (lockSettings.isLockEnabled) {
+        if (lockSettings.isLockEnabled && !isExternalSystemFlowActive()) {
           setIsAppLocked(true);
         }
       }
@@ -397,29 +421,53 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     };
   }, [lockSettings.isLockEnabled]);
 
-  // Native anti-screenshot & recents-snapshot protection (FLAG_SECURE on Android, blur overlay on iOS)
-  // Active automatically whenever App Lock or Privacy Mode is enabled
+  // Native anti-screenshot & recents-snapshot protection (FLAG_SECURE on Android, blur overlay on iOS).
+  // Retries on app foreground/active so early iOS startup NoKeyWindowException never leaves capture unprotected.
   const shouldProtectScreen = lockSettings.isLockEnabled || privacyMode || isAppLocked;
+  const isAppActive = appState === 'active';
   useEffect(() => {
     const SCREEN_CAPTURE_KEY = 'reka-privacy-shield';
-    if (shouldProtectScreen) {
-      ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
-      if (Platform.OS === 'ios') {
-        ScreenCapture.enableAppSwitcherProtectionAsync(0.85).catch(() => {});
-      }
-    } else {
+    if (!shouldProtectScreen) {
       ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
       if (Platform.OS === 'ios') {
         ScreenCapture.disableAppSwitcherProtectionAsync().catch(() => {});
       }
+      return;
     }
+
+    let cancelled = false;
+    const applyProtection = () => {
+      if (cancelled) return;
+      ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {
+        // Retry once after key UIWindow finishes attaching on iOS launch
+        if (!cancelled && Platform.OS === 'ios') {
+          setTimeout(() => {
+            if (!cancelled) {
+              ScreenCapture.preventScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
+            }
+          }, 500);
+        }
+      });
+      if (Platform.OS === 'ios') {
+        ScreenCapture.enableAppSwitcherProtectionAsync(0.85).catch(() => {});
+      }
+    };
+
+    applyProtection();
+    return () => {
+      cancelled = true;
+    };
+  }, [shouldProtectScreen, isAppActive]);
+
+  useEffect(() => {
+    const SCREEN_CAPTURE_KEY = 'reka-privacy-shield';
     return () => {
       ScreenCapture.allowScreenCaptureAsync(SCREEN_CAPTURE_KEY).catch(() => {});
       if (Platform.OS === 'ios') {
         ScreenCapture.disableAppSwitcherProtectionAsync().catch(() => {});
       }
     };
-  }, [shouldProtectScreen]);
+  }, []);
 
   const handleToggleLock = useCallback(async () => {
     if (lockSettings.isLockEnabled) {
@@ -703,10 +751,19 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     [historyCategory, availableCategories, availableExpenseCategories, availableIncomeCategories]
   );
 
-  // Filtered transactions for history tab with Deep Search (merchant, category, notes, pocket, account, amount)
+  // Filtered transactions for history tab with O(N) Map lookups & Deep Search
   const filteredTransactions = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     const cleanDigits = q.replace(/[^0-9]/g, '');
+
+    const txById = new Map<string, Transaction>();
+    for (let i = 0; i < transactions.length; i++) {
+      txById.set(transactions[i].id, transactions[i]);
+    }
+    const walletById = new Map<string, Wallet>();
+    for (let i = 0; i < wallets.length; i++) {
+      walletById.set(wallets[i].id, wallets[i]);
+    }
 
     // Exclude the incoming mirror leg of any paired transfer so all transfers appear as 1 clean unified card
     const deduplicated = transactions.filter((tx) => {
@@ -715,8 +772,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         tx.transferPairId &&
         (tx.category === 'Transfer' || tx.merchantName.toLowerCase().startsWith('transfer '))
       ) {
-        const counterpart = transactions.find((c) => c.id === tx.transferPairId);
-        if (counterpart) {
+        if (txById.has(tx.transferPairId)) {
           return false;
         }
       }
@@ -727,7 +783,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       const wName = (
         tx.deletedWalletName
           ? `${tx.deletedWalletName} (Deleted Acc)`
-          : wallets.find((w) => w.id === tx.walletId)?.name || ''
+          : walletById.get(tx.walletId)?.name || ''
       ).toLowerCase();
       const pName = (
         tx.deletedPocketName
@@ -749,14 +805,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
       // If this is a transfer, also allow searching by counterpart wallet name or amount
       if (!matchesSearch && tx.transferPairId) {
-        const counterpart = transactions.find((c) => c.id === tx.transferPairId);
+        const counterpart = txById.get(tx.transferPairId);
         if (counterpart) {
           const counterpartAmtStr = String(Math.round(counterpart.amount));
           const counterpartFormatted = formatCurrency(Math.abs(counterpart.amount), counterpart.currency, false).toLowerCase();
           const counterpartWalletName = (
             counterpart.deletedWalletName
               ? `${counterpart.deletedWalletName} (Deleted Acc)`
-              : wallets.find((w) => w.id === counterpart.walletId)?.name || ''
+              : walletById.get(counterpart.walletId)?.name || ''
           ).toLowerCase();
           matchesSearch =
             counterpart.merchantName.toLowerCase().includes(q) ||
@@ -803,7 +859,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         };
         matchesAccountAndPocket = legMatches(tx);
         if (!matchesAccountAndPocket && tx.transferPairId) {
-          const counterpart = transactions.find((c) => c.id === tx.transferPairId);
+          const counterpart = txById.get(tx.transferPairId);
           if (counterpart && legMatches(counterpart)) {
             matchesAccountAndPocket = true;
           }
@@ -934,13 +990,34 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
   // Process receipt through Gemini API
   const processReceiptImage = useCallback(
-    async (base64: string, sourceUri?: string) => {
+    async (base64: string, sourceUri?: string, rawMimeType?: string | null) => {
+      // Abort any previous in-flight scan before starting a new one
+      scanAbortRef.current?.abort();
       const controller = new AbortController();
       scanAbortRef.current = controller;
       setScanningMode('receipt');
       setScanning(true);
+
+      const normalizedMime = (() => {
+        const m = (rawMimeType || '').trim().toLowerCase();
+        if (m === 'image/jpg') return 'image/jpeg';
+        if (['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(m)) {
+          return m;
+        }
+        const uriLower = (sourceUri || '').split(/[?#]/)[0].toLowerCase();
+        if (uriLower.endsWith('.png')) return 'image/png';
+        if (uriLower.endsWith('.webp')) return 'image/webp';
+        if (uriLower.endsWith('.heic')) return 'image/heic';
+        if (uriLower.endsWith('.heif')) return 'image/heif';
+        return 'image/jpeg';
+      })();
+
       try {
-        const data = await extractReceiptFromBase64(base64, 'image/jpeg', controller.signal);
+        const data = await extractReceiptFromBase64(base64, normalizedMime, controller.signal);
+        if (controller.signal.aborted || scanAbortRef.current !== controller) {
+          if (sourceUri) void deleteTempCacheUri(sourceUri);
+          return;
+        }
         AppHaptics.success();
         setExtractedData(data);
         setScannedReceiptImageUri(sourceUri || '');
@@ -962,7 +1039,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         if (sourceUri) {
           void deleteTempCacheUri(sourceUri);
         }
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || scanAbortRef.current !== controller) return;
         AppHaptics.error();
         showAlert(
           'Receipt Analysis Notice',
@@ -979,8 +1056,10 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           'confirm'
         );
       } finally {
-        scanAbortRef.current = null;
-        setScanning(false);
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null;
+          setScanning(false);
+        }
       }
     },
     [
@@ -1042,14 +1121,20 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           return;
         }
 
-        const result = await ImagePicker.launchCameraAsync({
-          mediaTypes: ['images'],
-          quality: 0.85,
-          base64: true,
-        });
+        const result = await withExternalSystemFlow(() =>
+          ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+            base64: true,
+          })
+        );
 
         if (!result.canceled && result.assets && result.assets[0]?.base64) {
-          processReceiptImage(result.assets[0].base64, result.assets[0].uri);
+          processReceiptImage(
+            result.assets[0].base64,
+            result.assets[0].uri,
+            result.assets[0].mimeType
+          );
         }
       } catch (err: any) {
         showAlert('Scanner Notice', toUserFriendlyErrorMessage(err, 'receipt'), undefined, 'error');
@@ -1063,14 +1148,20 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     await withAiConsent(async () => {
       try {
         AppHaptics.light();
-        const result = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ['images'],
-          quality: 0.85,
-          base64: true,
-        });
+        const result = await withExternalSystemFlow(() =>
+          ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.85,
+            base64: true,
+          })
+        );
 
         if (!result.canceled && result.assets && result.assets[0]?.base64) {
-          processReceiptImage(result.assets[0].base64, result.assets[0].uri);
+          processReceiptImage(
+            result.assets[0].base64,
+            result.assets[0].uri,
+            result.assets[0].mimeType
+          );
         }
       } catch (err: any) {
         showAlert('Upload Notice', toUserFriendlyErrorMessage(err, 'file'), undefined, 'error');
@@ -1085,9 +1176,10 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       await withAiConsent(async () => {
         try {
           AppHaptics.light();
-          const file = await pickStatementFile();
+          const file = await withExternalSystemFlow(() => pickStatementFile());
           if (file.cancelled) return;
 
+          scanAbortRef.current?.abort();
           const controller = new AbortController();
           scanAbortRef.current = controller;
           setScanningMode('statement');
@@ -1099,6 +1191,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               [],
               controller.signal
             );
+            if (controller.signal.aborted || scanAbortRef.current !== controller) return;
             AppHaptics.success();
 
             const { matchedWallet, isAutoMatched } = matchWalletForStatement(
@@ -1117,7 +1210,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               isAutoMatched
             );
           } catch (err: any) {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted || scanAbortRef.current !== controller) return;
             AppHaptics.error();
             showAlert(
               'e-Statement Notice',
@@ -1126,8 +1219,10 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               'error'
             );
           } finally {
-            scanAbortRef.current = null;
-            setScanning(false);
+            if (scanAbortRef.current === controller) {
+              scanAbortRef.current = null;
+              setScanning(false);
+            }
           }
         } catch (err: any) {
           showAlert('File Selection Notice', toUserFriendlyErrorMessage(err, 'file'), undefined, 'error');
@@ -1152,45 +1247,76 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       return;
     }
 
-    try {
-      AppHaptics.heavy();
-      const mappedTxs: Omit<Transaction, 'id'>[] = selectedTxs.map((stx) => {
-        const timestamp = buildLocalTimestamp(
-          stx.transactionDate,
-          stx.transactionTime || getCurrentTimeStr()
+    const executeImport = async () => {
+      try {
+        AppHaptics.heavy();
+        const mappedTxs: Omit<Transaction, 'id'>[] = selectedTxs.map((stx) => {
+          const timestamp = buildLocalTimestamp(
+            stx.transactionDate,
+            stx.transactionTime || getCurrentTimeStr()
+          );
+          return {
+            walletId: targetWallet.id,
+            pocketId: '',
+            merchantName: stx.merchantName,
+            category: stx.category,
+            type: stx.type,
+            amount: stx.amount,
+            currency: targetWallet.currency,
+            taxAmount: 0,
+            discountAmount: 0,
+            timestamp,
+            paymentMethod: stx.paymentMethod,
+            notes: stx.notes,
+          };
+        });
+
+        await insertStatementTransactionsBatch(mappedTxs, { updateWalletBalance });
+        modals.closeReviewStatement();
+        await finance.loadData();
+        AppHaptics.success();
+
+        showAlert(
+          'e-Statement Imported Successfully',
+          `Successfully imported ${selectedTxs.length} transaction${selectedTxs.length === 1 ? '' : 's'} to ${targetWallet.name}.${
+            updateWalletBalance ? ' Account balance has been updated.' : ''
+          }`,
+          undefined,
+          'info'
         );
-        return {
-          walletId: targetWallet.id,
-          pocketId: '',
-          merchantName: stx.merchantName,
-          category: stx.category,
-          type: stx.type,
-          amount: stx.amount,
-          currency: targetWallet.currency,
-          taxAmount: 0,
-          discountAmount: 0,
-          timestamp,
-          paymentMethod: stx.paymentMethod,
-          notes: stx.notes,
-        };
-      });
+      } catch (err: any) {
+        showAlert('Import Notice', toUserFriendlyErrorMessage(err, 'statement'), undefined, 'error');
+      }
+    };
 
-      await insertStatementTransactionsBatch(mappedTxs, { updateWalletBalance });
-      modals.closeReviewStatement();
-      await finance.loadData();
-      AppHaptics.success();
-
-      showAlert(
-        'e-Statement Imported Successfully',
-        `Successfully imported ${selectedTxs.length} transaction${selectedTxs.length === 1 ? '' : 's'} to ${targetWallet.name}.${
-          updateWalletBalance ? ' Account balance has been updated.' : ''
-        }`,
-        undefined,
-        'info'
+    if (updateWalletBalance) {
+      const eps = targetWallet.currency === 'USD' ? 0.0001 : 0;
+      const netDelta = selectedTxs.reduce(
+        (sum, stx) => sum + (stx.type === 'income' ? stx.amount : -stx.amount),
+        0
       );
-    } catch (err: any) {
-      showAlert('Import Notice', toUserFriendlyErrorMessage(err, 'statement'), undefined, 'error');
+      const projectedBal = targetWallet.balance + netDelta;
+      if (projectedBal < -eps) {
+        showAlert(
+          'Balance Will Go Negative',
+          `${targetWallet.name} has ${formatCurrency(targetWallet.balance, targetWallet.currency, privacyMode)}. Importing these transactions with balance update will make the balance negative.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Import Anyway',
+              style: 'destructive',
+              onPress: () => {
+                void executeImport();
+              },
+            },
+          ],
+          'confirm'
+        );
+        return;
+      }
     }
+
+    await executeImport();
   };
 
   // Save scanned receipt transaction
@@ -1329,39 +1455,70 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }
       }
 
-      const persistedImageUri =
-        saveReceiptPhoto && (modals.scannedReceiptImageUri || modals.scannedReceiptBase64)
-          ? await saveReceiptImage(modals.scannedReceiptImageUri, modals.scannedReceiptBase64)
-          : '';
+      const persistReceipt = async () => {
+        try {
+          const persistedImageUri =
+            saveReceiptPhoto && (modals.scannedReceiptImageUri || modals.scannedReceiptBase64)
+              ? await saveReceiptImage(modals.scannedReceiptImageUri, modals.scannedReceiptBase64)
+              : '';
 
-      await insertTransactionWithItems(
-        {
-          walletId: finalWalletId,
-          pocketId: finalPocketId,
-          merchantName: finalMerchantName,
-          category: finalCategory,
-          type: finalType,
-          amount: finalAmount,
-          currency: txCurrency,
-          taxAmount: modals.extractedData.taxAmount || 0,
-          discountAmount: modals.extractedData.discountAmount || 0,
-          timestamp: txTimestamp,
-          paymentMethod: modals.extractedData.paymentMethod || 'QRIS',
-          notes: (notesFromModal || '').trim(),
-          imageUri: persistedImageUri,
-        },
-        receiptItems
-      );
+          await insertTransactionWithItems(
+            {
+              walletId: finalWalletId,
+              pocketId: finalPocketId,
+              merchantName: finalMerchantName,
+              category: finalCategory,
+              type: finalType,
+              amount: finalAmount,
+              currency: txCurrency,
+              taxAmount: modals.extractedData?.taxAmount || 0,
+              discountAmount: modals.extractedData?.discountAmount || 0,
+              timestamp: txTimestamp,
+              paymentMethod: modals.extractedData?.paymentMethod || 'QRIS',
+              notes: (notesFromModal || '').trim(),
+              imageUri: persistedImageUri,
+            },
+            receiptItems
+          );
 
-      if (targetWallet.currency !== finance.activeCurrency) {
-        finance.setActiveCurrency(targetWallet.currency);
+          if (targetWallet.currency !== finance.activeCurrency) {
+            finance.setActiveCurrency(targetWallet.currency);
+          }
+
+          modals.closeReviewModal();
+          await finance.loadData();
+          AppHaptics.success();
+        } catch (err: any) {
+          modals.showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        }
+      };
+
+      const projectedReceiptBal =
+        finalType === 'expense'
+          ? targetWallet.balance - finalAmount
+          : targetWallet.balance + finalAmount;
+      if (finalType === 'expense' && projectedReceiptBal < -eps) {
+        modals.showAlert(
+          'Balance Will Go Negative',
+          `${targetWallet.name} has ${formatCurrency(targetWallet.balance, targetWallet.currency, privacyMode)} available. Saving this receipt expense will make the balance negative.`,
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Save Anyway',
+              style: 'destructive',
+              onPress: () => {
+                void persistReceipt();
+              },
+            },
+          ],
+          'confirm'
+        );
+        return;
       }
 
-      modals.closeReviewModal();
-      await finance.loadData();
-      AppHaptics.success();
+      await persistReceipt();
     } catch (err: any) {
-      modals.showAlert('Error', err.message || 'Failed to persist transaction.', undefined, 'error');
+      modals.showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
     }
   };
 
@@ -1459,7 +1616,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       if (projectedPocketBal < -eps) {
         modals.showAlert(
           'Not Enough Pocket Funds',
-          `"${validPocket.name}" only has ${formatCurrency(Math.max(0, effectivePocketBal), targetWallet.currency)} available. Release funds from this pocket first or choose another pocket.`,
+          `"${validPocket.name}" only has ${formatCurrency(Math.max(0, effectivePocketBal), targetWallet.currency, privacyMode)} available. Release funds from this pocket first or choose another pocket.`,
           undefined,
           'warning'
         );
@@ -1571,7 +1728,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         await finance.loadData();
         AppHaptics.success();
       } catch (err: any) {
-        modals.showAlert('Error', err.message || 'Failed to save transaction.', undefined, 'error');
+        modals.showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
       } finally {
         savingManualTxRef.current = false;
       }
@@ -1779,6 +1936,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
                 <OverviewTab
                   wallets={finance.wallets}
                   transactions={finance.transactions}
+                  dailyRoutines={finance.dailyRoutines}
                   activeCurrency={finance.activeCurrency}
                   privacyMode={privacyMode}
                   selectedMonth={finance.selectedMonth}
@@ -1794,6 +1952,9 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
                   onScanReceipt={handleScanReceipt}
                   onPickFromGallery={handlePickFromGallery}
                   onImportStatement={handlePickStatementForTab}
+                  onOpenCreateRoutine={modals.openCreateRoutine}
+                  onOpenEditRoutine={modals.openEditRoutine}
+                  onOpenRunRoutine={modals.openRunRoutine}
                   onOpenAccountDetail={handleOpenAccountDetail}
                   onOpenAddAccount={handleOpenAddAccount}
                   onSelectTransaction={handleSelectTransaction}
@@ -1976,6 +2137,39 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         getCategoryIconName={finance.getCategoryIconName}
       />
 
+      {/* Modal 1c: Create / Edit Daily Routine */}
+      <RoutineModal
+        visible={modals.routineModalVisible}
+        routine={modals.editingRoutine}
+        wallets={finance.wallets}
+        pockets={finance.pockets}
+        categories={finance.categories}
+        activeCurrency={finance.activeCurrency}
+        privacyMode={privacyMode}
+        getCategoryIconName={getCategoryIconName}
+        onSave={finance.handleSaveRoutine}
+        onDelete={finance.handleDeleteRoutine}
+        onClose={modals.closeRoutineModal}
+      />
+
+      {/* Modal 1d: 1-Tap Run Daily Routine */}
+      <RunRoutineModal
+        visible={modals.runRoutineModalVisible}
+        routine={
+          modals.activeRunRoutine
+            ? finance.dailyRoutines.find((r) => r.id === modals.activeRunRoutine?.id) ||
+              modals.activeRunRoutine
+            : null
+        }
+        wallets={finance.wallets}
+        pockets={finance.pockets}
+        privacyMode={privacyMode}
+        getCategoryIconName={getCategoryIconName}
+        onRun={finance.handleRunRoutine}
+        onEditRoutine={(r) => modals.openEditRoutine(r, true)}
+        onClose={modals.closeRunRoutine}
+      />
+
       {/* Modal 8: Account Details & Unified Sub-Pockets Breakdown */}
       <AccountDetailModal
         wallet={currentViewingWallet}
@@ -2088,7 +2282,9 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           const prevCurrency = modals.manCurrency;
           modals.setManCurrency(c);
           if (modals.manAmount) {
-            modals.setManAmount(convertAmountInputForCurrency(modals.manAmount, prevCurrency, c));
+            modals.setManAmount(
+              convertAmountInputForCurrency(modals.manAmount, prevCurrency, c, finance.exchangeRate)
+            );
           }
           const firstMatching = finance.wallets.find((w) => w.currency === c);
           if (firstMatching) {
@@ -2429,6 +2625,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       {/* Fullscreen App Lock Screen (rendered last so it covers any active sheet or alert) */}
       <AppLockScreen
         visible={isAppLocked}
+        isAppActive={isAppActive}
         biometricsEnabled={finance.lockSettings.isBiometricsEnabled}
         biometricType={finance.biometricCaps.biometricType}
         onUnlock={handleAppUnlock}

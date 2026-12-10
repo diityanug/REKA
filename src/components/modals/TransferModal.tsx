@@ -194,12 +194,18 @@ export const TransferModal = React.memo<TransferModalProps>(({
     onClose();
   };
 
-  // Re-seed the rate and reset/populate inputs only when the modal opens
+  // Re-seed the rate and reset/populate inputs only when the modal opens or closes
   useSyncOnChange([visible, editingTransfer], () => {
+    if (!visible) {
+      setAmountModalVisible(false);
+      setRateModalVisible(false);
+      return;
+    }
     if (visible) {
       setQuickPercentHint('');
       setSubmitting(false);
       setAmountModalVisible(false);
+      setRateModalVisible(false);
 
       if (editingTransfer) {
         setFromWalletId(editingTransfer.fromWalletId);
@@ -231,7 +237,8 @@ export const TransferModal = React.memo<TransferModalProps>(({
     }
   });
 
-  // Initialize selected accounts whenever modal is visible in create mode
+  // Initialize selected accounts whenever modal is visible in create mode,
+  // preserving valid same-wallet pocket transfers (Main <-> Pocket or Pocket A <-> Pocket B)
   useSyncOnChange([visible, eligibleWallets, editingTransfer], () => {
     if (visible && !editingTransfer) {
       if (eligibleWallets.length >= 2) {
@@ -242,10 +249,22 @@ export const TransferModal = React.memo<TransferModalProps>(({
           setFromWalletId(resolvedFromId);
           setFromPocketId('');
         }
+        const effectiveFromPocket = hasValidFrom ? fromPocketId : '';
+        const isValidSameWalletPocketTransfer =
+          toWalletId === resolvedFromId &&
+          (effectiveFromPocket || '') !== (toPocketId || '') &&
+          (!effectiveFromPocket ||
+            eligiblePockets.some(
+              (p) => p.id === effectiveFromPocket && p.walletId === resolvedFromId
+            )) &&
+          (!toPocketId ||
+            eligiblePockets.some(
+              (p) => p.id === toPocketId && p.walletId === resolvedFromId
+            ));
         const hasValidTo =
           !!toWalletId &&
           eligibleWallets.some((w) => w.id === toWalletId) &&
-          toWalletId !== resolvedFromId;
+          (toWalletId !== resolvedFromId || isValidSameWalletPocketTransfer);
         if (!hasValidTo) {
           const fallbackTo = eligibleWallets.find((w) => w.id !== resolvedFromId);
           setToWalletId(fallbackTo ? fallbackTo.id : '');
@@ -254,14 +273,22 @@ export const TransferModal = React.memo<TransferModalProps>(({
       } else if (eligibleWallets.length === 1) {
         const onlyWallet = eligibleWallets[0];
         const onlyPockets = eligiblePockets.filter((p) => p.walletId === onlyWallet.id);
-        setFromWalletId(onlyWallet.id);
-        setFromPocketId('');
-        if (onlyPockets.length > 0) {
-          setToWalletId(onlyWallet.id);
-          setToPocketId(onlyPockets[0].id);
-        } else {
-          setToWalletId('');
-          setToPocketId('');
+        const keepSameWalletSelection =
+          fromWalletId === onlyWallet.id &&
+          toWalletId === onlyWallet.id &&
+          (fromPocketId || '') !== (toPocketId || '') &&
+          (!fromPocketId || onlyPockets.some((p) => p.id === fromPocketId)) &&
+          (!toPocketId || onlyPockets.some((p) => p.id === toPocketId));
+        if (!keepSameWalletSelection) {
+          setFromWalletId(onlyWallet.id);
+          setFromPocketId('');
+          if (onlyPockets.length > 0) {
+            setToWalletId(onlyWallet.id);
+            setToPocketId(onlyPockets[0].id);
+          } else {
+            setToWalletId('');
+            setToPocketId('');
+          }
         }
       }
     }
@@ -380,7 +407,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
     if (!fromWalletId || !toWalletId) return;
     AppHaptics.selection();
     if (toCurrency !== fromCurrency && amountStr) {
-      setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, toCurrency));
+      setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, toCurrency, appliedRate));
     }
     const tempWallet = fromWalletId;
     const tempPocket = fromPocketId;
@@ -571,7 +598,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
                           onPress={() => {
                             AppHaptics.selection();
                             if (w.currency !== fromCurrency && amountStr) {
-                              setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, w.currency));
+                              setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, w.currency, appliedRate));
                             }
                             if (fromWalletId !== w.id) {
                               setFromWalletId(w.id);
@@ -1039,7 +1066,14 @@ export const TransferModal = React.memo<TransferModalProps>(({
                         <View style={styles.fxRatePrefixTag}>
                           <Text style={styles.fxRatePrefixText}>Rp</Text>
                         </View>
-                        <Text style={styles.fxRatePickerValue}>{displayRateLabel}</Text>
+                        <Text
+                          style={styles.fxRatePickerValue}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {displayRateLabel}
+                        </Text>
                       </TouchableOpacity>
                     </View>
 
@@ -1098,14 +1132,24 @@ export const TransferModal = React.memo<TransferModalProps>(({
                     <View style={styles.fxSummaryBox}>
                       <View style={styles.fxSummaryCol}>
                         <Text style={styles.fxSummaryLabel}>You Send ({fromCurrency})</Text>
-                        <Text style={styles.fxSummaryValFrom} numberOfLines={1}>
+                        <Text
+                          style={styles.fxSummaryValFrom}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.62}
+                        >
                           {formatCurrency(numericAmount, fromCurrency, privacyMode)}
                         </Text>
                       </View>
                       <ArrowRight size={16} color={Palette.muted} style={{ marginHorizontal: 6 }} />
                       <View style={[styles.fxSummaryCol, { alignItems: 'flex-end' }]}>
                         <Text style={styles.fxSummaryLabel}>Recipient Gets ({toCurrency})</Text>
-                        <Text style={styles.fxSummaryValTo} numberOfLines={1}>
+                        <Text
+                          style={styles.fxSummaryValTo}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.62}
+                        >
                           {formatCurrency(targetAmount, toCurrency, privacyMode)}
                         </Text>
                       </View>
@@ -1141,6 +1185,8 @@ export const TransferModal = React.memo<TransferModalProps>(({
                         !amountStr && styles.amountPlaceholderText,
                       ]}
                       numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.62}
                     >
                       {amountStr || '0'}
                     </Text>

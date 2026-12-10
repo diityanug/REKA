@@ -19,9 +19,12 @@ import {
   Calendar,
   Receipt,
   FileText,
+  Zap,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
-import { Wallet, Transaction, CurrencyType, BillingCycleConfig } from '../../types';
+import { Wallet, Transaction, RoutineBundle, CurrencyType, BillingCycleConfig } from '../../types';
+import { isRoutineLoggedOnDate } from '../../utils/routines';
+import { CategoryIcon } from '../CategoryIcon';
 import { formatCurrency, formatMonthYear, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
@@ -36,9 +39,108 @@ import { AccountCardItem } from '../AccountCardItem';
 import { TransactionItemRow } from '../TransactionItemRow';
 import { ScalePressable } from '../MotionPrimitives';
 
+interface RoutineCardProps {
+  routine: RoutineBundle;
+  todayStr: string;
+  walletById: Map<string, Wallet>;
+  activeCurrency: CurrencyType;
+  privacyMode: boolean;
+  onRun: (routine: RoutineBundle) => void;
+  onEdit?: (routine: RoutineBundle) => void;
+}
+
+const RoutineCard = React.memo<RoutineCardProps>(
+  ({ routine, todayStr, walletById, activeCurrency, privacyMode, onRun, onEdit }) => {
+    const doneToday = isRoutineLoggedOnDate(routine, todayStr);
+    const iconBoxBg = doneToday ? Palette.accentTeal : Palette.primary;
+
+    const totals = routine.items.reduce(
+      (acc, it) => {
+        const curr: CurrencyType = walletById.get(it.walletId)?.currency || activeCurrency;
+        acc[curr] = roundCurrencyAmount(acc[curr] + it.amount, curr);
+        return acc;
+      },
+      { IDR: 0, USD: 0 } as Record<CurrencyType, number>
+    );
+    const totalLabel =
+      totals.IDR > 0 && totals.USD > 0
+        ? `${formatCurrency(totals.IDR, 'IDR', privacyMode)} + ${formatCurrency(totals.USD, 'USD', privacyMode)}`
+        : totals.USD > 0
+          ? formatCurrency(totals.USD, 'USD', privacyMode)
+          : formatCurrency(totals.IDR, 'IDR', privacyMode);
+
+    const itemCountLabel = `${routine.items.length} ${routine.items.length === 1 ? 'item' : 'items'}`;
+
+    return (
+      <ScalePressable
+        style={styles.routineCardOuter}
+        contentStyle={styles.routineCard}
+        scaleTo={0.975}
+        activeOpacity={0.94}
+        onPress={() => {
+          AppHaptics.light();
+          onRun(routine);
+        }}
+        onLongPress={
+          onEdit
+            ? () => {
+                AppHaptics.medium();
+                onEdit(routine);
+              }
+            : undefined
+        }
+        accessibilityRole="button"
+        accessibilityLabel={`${routine.name}, ${itemCountLabel}${doneToday ? ', done today' : ''}`}
+        accessibilityHint={onEdit ? 'Tap to open, long press to edit' : 'Tap to open'}
+      >
+        <View style={styles.routineTopRow}>
+          <View style={styles.routineLeft}>
+            <View style={[styles.routineIconBox, { backgroundColor: iconBoxBg }]}>
+              <CategoryIcon name={routine.icon || 'Bus'} size={19} color={Palette.white} />
+            </View>
+            <View style={styles.routineTextCol}>
+              <Text style={styles.routineTitle} numberOfLines={2}>
+                {routine.name}
+              </Text>
+              <Text style={styles.routineSubText} numberOfLines={1}>
+                {itemCountLabel}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.routineRight}>
+            {doneToday ? (
+              <View style={[styles.routineStateBadge, styles.routineStateBadgeDone]}>
+                <Text style={[styles.routineStateText, styles.routineStateTextDone]}>
+                  Done
+                </Text>
+              </View>
+            ) : null}
+            <ChevronRight size={16} color={Palette.mutedSoft} />
+          </View>
+        </View>
+
+        <View style={styles.routineBottomRow}>
+          <Text style={styles.routineCaption}>{doneToday ? 'Done today' : 'Total'}</Text>
+          <Text
+            style={styles.routineTotal}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
+            {totalLabel}
+          </Text>
+        </View>
+      </ScalePressable>
+    );
+  }
+);
+RoutineCard.displayName = 'RoutineCard';
+
 interface OverviewTabProps {
   wallets: Wallet[];
   transactions: Transaction[];
+  dailyRoutines?: RoutineBundle[];
   activeCurrency: CurrencyType;
   privacyMode: boolean;
   selectedMonth: string; // 'YYYY-MM' or 'all'
@@ -54,6 +156,9 @@ interface OverviewTabProps {
   onScanReceipt: () => void;
   onPickFromGallery: () => void;
   onImportStatement?: () => void;
+  onOpenCreateRoutine?: () => void;
+  onOpenEditRoutine?: (routine: RoutineBundle) => void;
+  onOpenRunRoutine?: (routine: RoutineBundle) => void;
   onOpenAccountDetail: (w: Wallet) => void;
   onOpenAddAccount: () => void;
   onSelectTransaction: (tx: Transaction) => void;
@@ -65,6 +170,7 @@ interface OverviewTabProps {
 export const OverviewTab = React.memo<OverviewTabProps>(({
   wallets,
   transactions,
+  dailyRoutines = [],
   activeCurrency,
   privacyMode,
   selectedMonth,
@@ -80,6 +186,9 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
   onScanReceipt,
   onPickFromGallery,
   onImportStatement,
+  onOpenCreateRoutine,
+  onOpenEditRoutine,
+  onOpenRunRoutine,
   onOpenAccountDetail,
   onOpenAddAccount,
   onSelectTransaction,
@@ -113,6 +222,9 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
 
   // Same period-key rule the finance hook uses, updated live so the stepper can be bounded
   const { todayStr } = useCurrentDate();
+
+  // Keep user's routines in stable order (no jumping on tap)
+  const sortedRoutines = dailyRoutines;
   const currentPeriodKey = useMemo(() => {
     const parts = todayStr.split('-');
     const nowDate =
@@ -127,16 +239,19 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     ? availableMonths[availableMonths.length - 1]
     : null;
 
-  // Deduplicate paired transfers (both same-currency and cross-currency) so transfers appear as 1 clean unified card
+  // Deduplicate paired transfers (both same-currency and cross-currency) in O(N) via Set lookup
   const unifiedTransactions = useMemo(() => {
+    const txIds = new Set<string>();
+    for (let i = 0; i < transactions.length; i++) {
+      txIds.add(transactions[i].id);
+    }
     return transactions.filter((tx) => {
       if (
         tx.type === 'income' &&
         tx.transferPairId &&
         (tx.category === 'Transfer' || tx.merchantName.toLowerCase().startsWith('transfer '))
       ) {
-        const counterpart = transactions.find((c) => c.id === tx.transferPairId);
-        if (counterpart) {
+        if (txIds.has(tx.transferPairId)) {
           return false;
         }
       }
@@ -518,6 +633,66 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
           </ScalePressable>
         ) : null}
       </View>
+
+      {/* Daily Routines — 1-Tap Commute & Recurring Shortcuts */}
+      {onOpenCreateRoutine && onOpenRunRoutine ? (
+        <>
+          <View style={styles.sectionTitleRow}>
+            <Text style={styles.sectionTitle}>Daily Routines</Text>
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.light();
+                onOpenCreateRoutine();
+              }}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Create new daily routine"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.viewAllPlansLink}>+ New</Text>
+            </TouchableOpacity>
+          </View>
+
+          {sortedRoutines.length === 0 ? (
+            <ScalePressable
+              contentStyle={styles.routineEmptyCard}
+              scaleTo={0.98}
+              onPress={() => {
+                AppHaptics.light();
+                onOpenCreateRoutine();
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Set up your first daily routine shortcut"
+            >
+              <View style={styles.routineEmptyIcon}>
+                <Zap size={17} color={Palette.primary} />
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.routineEmptyTitle}>Daily Shortcuts</Text>
+                <Text style={styles.routineEmptySub} numberOfLines={2}>
+                  Bundle KRL, MRT, Parkir into a 1-tap shortcut.
+                </Text>
+              </View>
+              <ChevronRight size={16} color={Palette.mutedSoft} />
+            </ScalePressable>
+          ) : (
+            <View style={styles.routinesList}>
+              {sortedRoutines.map((routine) => (
+                <RoutineCard
+                  key={routine.id}
+                  routine={routine}
+                  todayStr={todayStr}
+                  walletById={walletById}
+                  activeCurrency={activeCurrency}
+                  privacyMode={privacyMode}
+                  onRun={onOpenRunRoutine}
+                  onEdit={onOpenEditRoutine}
+                />
+              ))}
+            </View>
+          )}
+        </>
+      ) : null}
 
       {/* Accounts & Wallets */}
       <View style={styles.sectionTitleRow}>
@@ -1102,5 +1277,140 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: Palette.primary,
+  },
+  routineEmptyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    marginBottom: 20,
+  },
+  routineEmptyIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#FFF4EF',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  routineEmptyTitle: {
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  routineEmptySub: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  routinesList: {
+    marginBottom: 12,
+  },
+  routineCardOuter: {
+    marginBottom: 10,
+  },
+  routineCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+  },
+  routineTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 13,
+  },
+  routineLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    minWidth: 0,
+  },
+  routineIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+    flexShrink: 0,
+  },
+  routineTextCol: {
+    flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+  },
+  routineTitle: {
+    ...Typography.subheading,
+    fontSize: 15.5,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  routineSubText: {
+    ...Typography.caption,
+    fontSize: 12,
+    lineHeight: 15,
+    fontWeight: '500',
+    color: Palette.muted,
+    marginTop: 3,
+  },
+  routineRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
+  },
+  routineStateBadge: {
+    backgroundColor: Palette.surfaceSoft,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  routineStateBadgeDone: {
+    backgroundColor: Palette.tintIncome,
+  },
+  routineStateText: {
+    ...Typography.caption,
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: Palette.muted,
+  },
+  routineStateTextDone: {
+    color: Palette.success,
+  },
+  routineBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  routineCaption: {
+    ...Typography.label,
+    fontSize: 10.5,
+    color: Palette.muted,
+    flexShrink: 0,
+  },
+  routineTotal: {
+    ...Typography.mono,
+    fontSize: 16,
+    fontWeight: '700',
+    color: Palette.ink,
+    flex: 1,
+    textAlign: 'right',
   },
 });

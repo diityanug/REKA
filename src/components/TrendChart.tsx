@@ -27,18 +27,21 @@ function formatCompactAxis(val: number, currency: CurrencyType): string {
   if (abs < 0.005) return '0';
   const sign = val < 0 ? '-' : '';
   if (currency === 'IDR') {
+    if (abs >= 999_500_000_000) return `${sign}${(abs / 1_000_000_000_000).toFixed(1).replace(/\.0$/, '')}T`;
     if (abs >= 999_500_000) return `${sign}${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
     if (abs >= 999_500) return `${sign}${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
     if (abs >= 1_000) return `${sign}${Math.round(abs / 1_000)}k`;
     return `${sign}${Math.round(abs)}`;
   }
+  if (abs >= 999_500_000_000) return `${sign}$${(abs / 1_000_000_000_000).toFixed(1).replace(/\.0$/, '')}T`;
+  if (abs >= 999_500_000) return `${sign}$${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
   if (abs >= 999_500) return `${sign}$${(abs / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
   if (abs < 1) return `${sign}$${abs.toFixed(2).replace(/0$/, '')}`;
   return `${sign}$${Math.round(abs)}`;
 }
 
-export const TrendChart: React.FC<TrendChartProps> = ({
+export const TrendChart = React.memo<TrendChartProps>(({
   data,
   currency,
   privacyMode,
@@ -101,6 +104,10 @@ export const TrendChart: React.FC<TrendChartProps> = ({
               setMode('bars');
             }}
             activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Show income and expense bars"
+            accessibilityState={{ selected: mode === 'bars' }}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
           >
             <Text style={[styles.modeBtnText, mode === 'bars' && styles.modeBtnTextActive]}>
               In / Out
@@ -113,6 +120,10 @@ export const TrendChart: React.FC<TrendChartProps> = ({
               setMode('net');
             }}
             activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Show net cashflow trend"
+            accessibilityState={{ selected: mode === 'net' }}
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
           >
             <Text style={[styles.modeBtnText, mode === 'net' && styles.modeBtnTextActive]}>
               Net
@@ -150,7 +161,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
                     style={styles.detailMetricVal}
                     numberOfLines={1}
                     adjustsFontSizeToFit
-                    minimumFontScale={0.82}
+                    minimumFontScale={0.62}
                   >
                     {formatCurrency(activePoint.income, currency, privacyMode)}
                   </Text>
@@ -165,7 +176,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
                     style={styles.detailMetricVal}
                     numberOfLines={1}
                     adjustsFontSizeToFit
-                    minimumFontScale={0.82}
+                    minimumFontScale={0.62}
                   >
                     {formatCurrency(activePoint.expense, currency, privacyMode)}
                   </Text>
@@ -181,7 +192,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.82}
+                  minimumFontScale={0.62}
                 >
                   {activeNet >= 0 ? '+' : '-'}
                   {formatCurrency(Math.abs(activeNet), currency, privacyMode)}
@@ -428,7 +439,8 @@ export const TrendChart: React.FC<TrendChartProps> = ({
       )}
     </View>
   );
-};
+});
+TrendChart.displayName = 'TrendChart';
 
 const styles = StyleSheet.create({
   card: {

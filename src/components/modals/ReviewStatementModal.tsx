@@ -1,9 +1,10 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
   ScrollView,
+  FlatList,
   StyleSheet,
   ActivityIndicator,
   Keyboard,
@@ -33,7 +34,6 @@ import { formatCurrency, formatDate } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
-import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { ModalHeader } from '../ModalHeader';
 import { CategoryIcon } from '../CategoryIcon';
@@ -58,6 +58,203 @@ interface ReviewStatementModalProps {
   getCategoryIconName: (category: string, type?: 'expense' | 'income') => string;
 }
 
+interface StatementTxRowProps {
+  item: ExtractedStatementTx;
+  index: number;
+  currency: CurrencyType;
+  privacyMode: boolean;
+  isEditingCat: boolean;
+  typeCategories: Category[];
+  iconName: string;
+  onToggleSelected: (id: string) => void;
+  onToggleEditingCat: (id: string) => void;
+  onUpdateMerchant: (id: string, name: string) => void;
+  onToggleType: (id: string) => void;
+  onUpdateCategory: (id: string, category: string) => void;
+}
+
+const StatementTxRow = React.memo<StatementTxRowProps>(
+  ({
+    item,
+    index,
+    currency,
+    privacyMode,
+    isEditingCat,
+    typeCategories,
+    iconName,
+    onToggleSelected,
+    onToggleEditingCat,
+    onUpdateMerchant,
+    onToggleType,
+    onUpdateCategory,
+  }) => (
+    <View style={[styles.txCard, !item.selected && styles.txCardUnselected]}>
+      {/* Row 1: Checkbox, Category Icon, Merchant Name & Amount */}
+      <View style={styles.txCardTopRow}>
+        {/* Checkbox */}
+        <TouchableOpacity
+          style={[styles.checkbox, item.selected && styles.checkboxChecked]}
+          onPress={() => onToggleSelected(item.id)}
+          activeOpacity={0.75}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityRole="checkbox"
+          accessibilityLabel={`Select transaction ${item.merchantName || index + 1}`}
+          accessibilityState={{ checked: item.selected }}
+        >
+          {item.selected ? (
+            <Check size={14} color={Palette.white} strokeWidth={2.6} />
+          ) : null}
+        </TouchableOpacity>
+
+        {/* Category Icon */}
+        <TouchableOpacity
+          style={styles.catIconBox}
+          onPress={() => onToggleEditingCat(item.id)}
+          activeOpacity={0.75}
+          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+          accessibilityRole="button"
+          accessibilityLabel={`Change category for ${item.merchantName || 'transaction'}`}
+        >
+          <CategoryIcon
+            name={iconName}
+            size={18}
+            color={item.type === 'income' ? Palette.success : Palette.primary}
+          />
+        </TouchableOpacity>
+
+        {/* Merchant Name & Date */}
+        <View style={styles.txMainCol}>
+          <StableTextInput
+            style={styles.merchantInput}
+            value={item.merchantName}
+            onChangeText={(txt) => onUpdateMerchant(item.id, txt)}
+            placeholder="Transaction Name"
+            placeholderTextColor={Palette.mutedSoft}
+            maxLength={50}
+            returnKeyType="done"
+            onSubmitEditing={Keyboard.dismiss}
+          />
+          <Text style={styles.txDateText}>
+            #{index + 1} • {formatDate(item.transactionDate)}
+          </Text>
+        </View>
+
+        {/* Amount on the right */}
+        <View style={styles.txRightCol}>
+          <Text
+            style={[
+              styles.txAmountText,
+              {
+                color: item.type === 'income' ? Palette.success : Palette.error,
+              },
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.65}
+          >
+            {item.type === 'income' ? '+' : '-'}
+            {formatCurrency(item.amount, currency, privacyMode)}
+          </Text>
+        </View>
+      </View>
+
+      {/* Row 2: Category Pill & Inflow/Outflow Toggle */}
+      <View style={styles.txMetaPillRow}>
+        <TouchableOpacity
+          style={styles.categoryPill}
+          onPress={() => onToggleEditingCat(item.id)}
+          activeOpacity={0.75}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+          accessibilityRole="button"
+          accessibilityLabel={`Category ${item.category}`}
+        >
+          <Text style={styles.categoryPillLabel}>Category: </Text>
+          <Text style={styles.categoryPillText} numberOfLines={1}>
+            {item.category} ▾
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.typeBadge,
+            item.type === 'income' ? styles.typeBadgeIncome : styles.typeBadgeExpense,
+          ]}
+          onPress={() => onToggleType(item.id)}
+          activeOpacity={0.75}
+          hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+          accessibilityRole="button"
+          accessibilityLabel={`Switch type, currently ${item.type === 'income' ? 'Inflow' : 'Outflow'}`}
+        >
+          <View
+            style={[
+              styles.typeDot,
+              {
+                backgroundColor: item.type === 'income' ? Palette.success : Palette.error,
+              },
+            ]}
+          />
+          <Text
+            style={[
+              styles.typeBadgeText,
+              {
+                color: item.type === 'income' ? Palette.success : Palette.error,
+              },
+            ]}
+          >
+            {item.type === 'income' ? 'Inflow' : 'Outflow'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {item.isDuplicate ? (
+        <View style={styles.dupRowBadge}>
+          <AlertCircle size={13} color="#B45309" />
+          <Text style={styles.dupRowText}>
+            Similar transaction already exists for this date and amount
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Inline Category Picker when user taps Category Pill */}
+      {isEditingCat ? (
+        <View style={styles.inlineCatPickerContainer}>
+          <Text style={styles.inlineCatPickerTitle}>Select Category:</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.inlineCatList}
+          >
+            {typeCategories.map((cat) => {
+              const active = cat.name.toLowerCase() === item.category.toLowerCase();
+              return (
+                <TouchableOpacity
+                  key={cat.id}
+                  style={[styles.inlineCatChip, active && styles.inlineCatChipActive]}
+                  onPress={() => onUpdateCategory(item.id, cat.name)}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                >
+                  <Text
+                    style={[
+                      styles.inlineCatChipText,
+                      active && styles.inlineCatChipTextActive,
+                    ]}
+                  >
+                    {cat.name}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : null}
+    </View>
+  )
+);
+StatementTxRow.displayName = 'StatementTxRow';
+
 export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
   visible,
   statementData,
@@ -74,28 +271,27 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
   getCategoryIconName,
 }) => {
   const insets = useSafeAreaInsets();
-  const isKeyboardVisible = useKeyboardHeight() > 0;
+  const keyboardHeight = useKeyboardHeight();
+  const isKeyboardVisible = keyboardHeight > 0;
   const [items, setItems] = useState<ExtractedStatementTx[]>([]);
   const [updateBalance, setUpdateBalance] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [editingCatItemId, setEditingCatItemId] = useState<string | null>(null);
 
-  const lastSeedRef = useRef<{ visible: boolean; data: ExtractedStatementData | null }>({
-    visible: false,
-    data: null,
-  });
+  const [seededData, setSeededData] = useState<ExtractedStatementData | null>(null);
 
   useSyncOnChange([visible, statementData, selectedWalletId], () => {
     if (!visible || !statementData) {
-      lastSeedRef.current = { visible: false, data: null };
+      if (seededData !== null) {
+        setSeededData(null);
+      }
       return;
     }
 
-    const isFreshOpen =
-      !lastSeedRef.current.visible || lastSeedRef.current.data !== statementData;
-    lastSeedRef.current = { visible: true, data: statementData };
+    const isFreshOpen = seededData !== statementData;
 
     if (isFreshOpen) {
+      setSeededData(statementData);
       const marked = markDuplicateStatementTransactions(
         statementData.transactions,
         existingTransactions,
@@ -169,51 +365,106 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
     };
   }, [selectedItems, items]);
 
-  if (!statementData) return null;
+  const expenseCategories = useMemo(
+    () => filterSelectableCategories(categories, 'expense'),
+    [categories]
+  );
+  const incomeCategories = useMemo(
+    () => filterSelectableCategories(categories, 'income'),
+    [categories]
+  );
 
-  const toggleItemSelected = (id: string) => {
+  const toggleItemSelected = useCallback((id: string) => {
     AppHaptics.selection();
     setItems((prev) =>
       prev.map((it) => (it.id === id ? { ...it, selected: !it.selected } : it))
     );
-  };
+  }, []);
 
-  const toggleAllSelected = () => {
+  const toggleAllSelected = useCallback(() => {
     AppHaptics.selection();
-    const allSelected = items.every((it) => it.selected);
-    setItems((prev) => prev.map((it) => ({ ...it, selected: !allSelected })));
-  };
+    setItems((prev) => {
+      if (prev.length === 0) return prev;
+      const allSelected = prev.every((it) => it.selected);
+      return prev.map((it) => ({ ...it, selected: !allSelected }));
+    });
+  }, []);
 
-  const toggleItemType = (id: string) => {
+  const toggleEditingCat = useCallback((id: string) => {
     AppHaptics.selection();
-    setItems((prev) =>
-      prev.map((it) => {
-        if (it.id !== id) return it;
-        const nextType = it.type === 'expense' ? 'income' : 'expense';
-        const matchingCats = filterSelectableCategories(categories, nextType);
-        const nextCat = matchingCats[0]?.name || (nextType === 'income' ? 'Salary' : 'Shopping');
-        return {
-          ...it,
-          type: nextType,
-          category: nextCat,
-        };
-      })
-    );
-  };
+    setEditingCatItemId((prev) => (prev === id ? null : id));
+  }, []);
 
-  const updateItemMerchant = (id: string, merchantName: string) => {
+  const toggleItemType = useCallback(
+    (id: string) => {
+      AppHaptics.selection();
+      setItems((prev) =>
+        prev.map((it) => {
+          if (it.id !== id) return it;
+          const nextType = it.type === 'expense' ? 'income' : 'expense';
+          const matchingCats = nextType === 'income' ? incomeCategories : expenseCategories;
+          const nextCat =
+            matchingCats[0]?.name || (nextType === 'income' ? 'Salary' : 'Shopping');
+          return {
+            ...it,
+            type: nextType,
+            category: nextCat,
+          };
+        })
+      );
+    },
+    [incomeCategories, expenseCategories]
+  );
+
+  const updateItemMerchant = useCallback((id: string, merchantName: string) => {
     setItems((prev) =>
       prev.map((it) => (it.id === id ? { ...it, merchantName } : it))
     );
-  };
+  }, []);
 
-  const updateItemCategory = (id: string, category: string) => {
+  const updateItemCategory = useCallback((id: string, category: string) => {
     AppHaptics.selection();
     setItems((prev) =>
       prev.map((it) => (it.id === id ? { ...it, category } : it))
     );
     setEditingCatItemId(null);
-  };
+  }, []);
+
+  const renderStatementItem = useCallback(
+    ({ item, index }: { item: ExtractedStatementTx; index: number }) => (
+      <StatementTxRow
+        item={item}
+        index={index}
+        currency={currency}
+        privacyMode={privacyMode}
+        isEditingCat={editingCatItemId === item.id}
+        typeCategories={item.type === 'income' ? incomeCategories : expenseCategories}
+        iconName={getCategoryIconName(item.category, item.type)}
+        onToggleSelected={toggleItemSelected}
+        onToggleEditingCat={toggleEditingCat}
+        onUpdateMerchant={updateItemMerchant}
+        onToggleType={toggleItemType}
+        onUpdateCategory={updateItemCategory}
+      />
+    ),
+    [
+      currency,
+      privacyMode,
+      editingCatItemId,
+      incomeCategories,
+      expenseCategories,
+      getCategoryIconName,
+      toggleItemSelected,
+      toggleEditingCat,
+      updateItemMerchant,
+      toggleItemType,
+      updateItemCategory,
+    ]
+  );
+
+  const keyExtractor = useCallback((it: ExtractedStatementTx) => it.id, []);
+
+  if (!statementData) return null;
 
   const hasEmptySelectedMerchant = selectedItems.some((it) => !it.merchantName.trim());
 
@@ -253,10 +504,23 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
         leadingIcon="close"
       />
 
-      <KeyboardSafeContainer
-        contentContainerStyle={styles.scrollContent}
-        extraBottomSpace={28}
-      >
+      <FlatList
+        data={items}
+        renderItem={renderStatementItem}
+        keyExtractor={keyExtractor}
+        style={{ flex: 1 }}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom, 20) + (isKeyboardVisible ? keyboardHeight + 24 : 96) },
+        ]}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={7}
+        removeClippedSubviews={false}
+        ListHeaderComponent={
+          <>
         {/* 1. Target Account & Auto-Match Card */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionTopRow}>
@@ -470,7 +734,12 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
               <TrendingDown size={13} color={Palette.error} />
               <Text style={styles.summaryBoxLabel}>Outflow</Text>
             </View>
-            <Text style={[styles.summaryBoxVal, { color: Palette.error }]} numberOfLines={1}>
+            <Text
+              style={[styles.summaryBoxVal, { color: Palette.error }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.65}
+            >
               -{formatCurrency(summary.totalExpense, currency, privacyMode)}
             </Text>
           </View>
@@ -484,11 +753,21 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
               Transactions ({selectedItems.length}/{items.length} selected)
             </Text>
           </View>
-          <TouchableOpacity onPress={toggleAllSelected} activeOpacity={0.7}>
-            <Text style={styles.selectAllText}>
-              {items.every((it) => it.selected) ? 'Deselect All' : 'Select All'}
-            </Text>
-          </TouchableOpacity>
+          {items.length > 0 ? (
+            <TouchableOpacity
+              onPress={toggleAllSelected}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel={
+                items.every((it) => it.selected) ? 'Deselect all transactions' : 'Select all transactions'
+              }
+            >
+              <Text style={styles.selectAllText}>
+                {items.every((it) => it.selected) ? 'Deselect All' : 'Select All'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         {summary.duplicateCount > 0 ? (
@@ -499,197 +778,9 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
             </Text>
           </View>
         ) : null}
-
-        {/* 5. Individual Transaction Cards */}
-        {items.map((item, idx) => {
-          const isEditingCat = editingCatItemId === item.id;
-          const typeCategories = filterSelectableCategories(categories, item.type);
-          const iconName = getCategoryIconName(item.category, item.type);
-
-          return (
-            <View
-              key={item.id}
-              style={[
-                styles.txCard,
-                !item.selected && styles.txCardUnselected,
-              ]}
-            >
-              {/* Row 1: Checkbox, Category Icon, Merchant Name & Amount */}
-              <View style={styles.txCardTopRow}>
-                {/* Checkbox */}
-                <TouchableOpacity
-                  style={[
-                    styles.checkbox,
-                    item.selected && styles.checkboxChecked,
-                  ]}
-                  onPress={() => toggleItemSelected(item.id)}
-                  activeOpacity={0.75}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: item.selected }}
-                >
-                  {item.selected ? (
-                    <Check size={14} color={Palette.white} strokeWidth={2.6} />
-                  ) : null}
-                </TouchableOpacity>
-
-                {/* Category Icon */}
-                <TouchableOpacity
-                  style={styles.catIconBox}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    setEditingCatItemId(isEditingCat ? null : item.id);
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <CategoryIcon
-                    name={iconName}
-                    size={18}
-                    color={
-                      item.type === 'income' ? Palette.success : Palette.primary
-                    }
-                  />
-                </TouchableOpacity>
-
-                {/* Merchant Name & Date */}
-                <View style={styles.txMainCol}>
-                  <StableTextInput
-                    style={styles.merchantInput}
-                    value={item.merchantName}
-                    onChangeText={(txt) => updateItemMerchant(item.id, txt)}
-                    placeholder="Transaction Name"
-                    placeholderTextColor={Palette.mutedSoft}
-                    maxLength={50}
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
-                  <Text style={styles.txDateText}>
-                    #{idx + 1} • {formatDate(item.transactionDate)}
-                  </Text>
-                </View>
-
-                {/* Amount on the right */}
-                <View style={styles.txRightCol}>
-                  <Text
-                    style={[
-                      styles.txAmountText,
-                      {
-                        color:
-                          item.type === 'income'
-                            ? Palette.success
-                            : Palette.error,
-                      },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {item.type === 'income' ? '+' : '-'}
-                    {formatCurrency(item.amount, currency, privacyMode)}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Row 2: Category Pill & Inflow/Outflow Toggle */}
-              <View style={styles.txMetaPillRow}>
-                <TouchableOpacity
-                  style={styles.categoryPill}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    setEditingCatItemId(isEditingCat ? null : item.id);
-                  }}
-                  activeOpacity={0.75}
-                >
-                  <Text style={styles.categoryPillLabel}>Category: </Text>
-                  <Text style={styles.categoryPillText} numberOfLines={1}>
-                    {item.category} ▾
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.typeBadge,
-                    item.type === 'income'
-                      ? styles.typeBadgeIncome
-                      : styles.typeBadgeExpense,
-                  ]}
-                  onPress={() => toggleItemType(item.id)}
-                  activeOpacity={0.75}
-                >
-                  <View
-                    style={[
-                      styles.typeDot,
-                      {
-                        backgroundColor:
-                          item.type === 'income'
-                            ? Palette.success
-                            : Palette.error,
-                      },
-                    ]}
-                  />
-                  <Text
-                    style={[
-                      styles.typeBadgeText,
-                      {
-                        color:
-                          item.type === 'income'
-                            ? Palette.success
-                            : Palette.error,
-                      },
-                    ]}
-                  >
-                    {item.type === 'income' ? 'Inflow' : 'Outflow'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              {item.isDuplicate ? (
-                <View style={styles.dupRowBadge}>
-                  <AlertCircle size={13} color="#B45309" />
-                  <Text style={styles.dupRowText}>
-                    Similar transaction already exists for this date and amount
-                  </Text>
-                </View>
-              ) : null}
-
-              {/* Inline Category Picker when user taps Category Pill */}
-              {isEditingCat ? (
-                <View style={styles.inlineCatPickerContainer}>
-                  <Text style={styles.inlineCatPickerTitle}>Select Category:</Text>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={styles.inlineCatList}
-                  >
-                    {typeCategories.map((cat) => {
-                      const active =
-                        cat.name.toLowerCase() === item.category.toLowerCase();
-                      return (
-                        <TouchableOpacity
-                          key={cat.id}
-                          style={[
-                            styles.inlineCatChip,
-                            active && styles.inlineCatChipActive,
-                          ]}
-                          onPress={() => updateItemCategory(item.id, cat.name)}
-                          activeOpacity={0.8}
-                        >
-                          <Text
-                            style={[
-                              styles.inlineCatChipText,
-                              active && styles.inlineCatChipTextActive,
-                            ]}
-                          >
-                            {cat.name}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-                </View>
-              ) : null}
-            </View>
-          );
-        })}
-      </KeyboardSafeContainer>
+          </>
+        }
+      />
 
       {/* Sticky Footer Action */}
       {!isKeyboardVisible && (

@@ -9,7 +9,7 @@ import {
   isTimestampInPeriod,
   formatPeriodLabelWithCycle,
 } from '../utils/billingCycle';
-import { clearSensitiveTempFiles } from '../utils/fileStorage';
+import { clearSensitiveTempFiles, withExternalSystemFlow } from '../utils/fileStorage';
 
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -19,6 +19,9 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+// Cap HTML table rows to keep Android WebView PrintPDFRenderTask (UI thread) fast & OOM-safe
+const MAX_PDF_TRANSACTION_ROWS = 500;
 
 interface StatementPdfData {
   monthKey: string; // "YYYY-MM" or "all"
@@ -95,6 +98,8 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
     matchingWallets.reduce((acc, w) => acc + w.balance, 0),
     currency
   );
+  const renderedTxs = monthTxs.slice(0, MAX_PDF_TRANSACTION_ROWS);
+  const omittedTxCount = Math.max(0, monthTxs.length - renderedTxs.length);
 
   // Generate HTML
   const html = `
@@ -369,7 +374,7 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
       ${
         monthTxs.length === 0
           ? `<tr><td colspan="5" style="text-align: center; padding: 16px; color: #888888;">No transactions recorded for this period.</td></tr>`
-          : monthTxs
+          : renderedTxs
               .map((tx) => {
                 const datePart = getDateStrFromTimestamp(tx.timestamp);
                 const isInternalTransfer = tx.category === 'Transfer' || Boolean(tx.transferPairId);
@@ -392,7 +397,10 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
             </tr>
           `;
               })
-              .join('')
+              .join('') +
+            (omittedTxCount > 0
+              ? `<tr><td colspan="5" style="text-align: center; padding: 12px; color: #666666; font-style: italic;">Showing the most recent ${MAX_PDF_TRANSACTION_ROWS} of ${monthTxs.length} records (${omittedTxCount} older records omitted from table for PDF readability; all ${monthTxs.length} records are included in the summary totals above. Export CSV for the complete ledger).</td></tr>`
+              : '')
       }
     </tbody>
   </table>
@@ -415,16 +423,20 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
 
   // Share or save via OS dialog, then wipe temporary PDF from cache
   try {
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(uri, {
+    const canShare = await Sharing.isAvailableAsync();
+    if (!canShare) {
+      throw new Error('File sharing is not available on this device.');
+    }
+    await withExternalSystemFlow(() =>
+      Sharing.shareAsync(uri, {
         UTI: '.pdf',
         mimeType: 'application/pdf',
         dialogTitle: `REKA Statement - ${periodLabel}`,
-      });
-    }
+      })
+    );
   } finally {
-    FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+    await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
   }
 
-  return uri;
+  return 'shared';
 }

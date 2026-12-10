@@ -130,8 +130,17 @@ export function toUserFriendlyErrorMessage(
     return 'The file content could not be read properly. Please try another file or enter details manually.';
   }
 
-  // 8. Database issues
-  if (context === 'database' || lower.includes('sqlite') || lower.includes('database')) {
+  // 8. Database technical issues (preserve clean domain validation errors from database.ts)
+  const isDatabaseInternal =
+    lower.includes('sqlite') ||
+    lower.includes('database') ||
+    lower.includes('foreign key') ||
+    lower.includes('constraint failed') ||
+    lower.includes('no such table') ||
+    lower.includes('no such column') ||
+    lower.includes('disk i/o') ||
+    lower.includes('database is locked');
+  if (isDatabaseInternal) {
     return 'Could not update local storage. Please restart the app and try again.';
   }
 
@@ -147,11 +156,14 @@ export function toUserFriendlyErrorMessage(
     lower.includes('at line') ||
     lower.includes('error:');
 
-  if (!isTechnical && raw.length > 5 && raw.length < 160) {
+  if (!isTechnical && raw.length > 5 && raw.length < 180) {
     return raw;
   }
 
   // 10. General friendly fallback
+  if (context === 'database') {
+    return 'Could not update local storage. Please try again.';
+  }
   if (context === 'statement') {
     return 'Could not process the e-Statement. Please make sure the file is a readable bank PDF, or enter transactions manually.';
   }

@@ -219,6 +219,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
   };
 
   return (
+    <>
     <BottomSheetModal
       visible={visible}
       onClose={onClose}
@@ -319,7 +320,12 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                       : `Amount ${formatCurrency(finalAmount, receiptCurrency)}. Tap to edit.`
                   }
                 >
-                  <Text style={styles.summaryAmount} numberOfLines={1}>
+                  <Text
+                    style={styles.summaryAmount}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.6}
+                  >
                     {formatCurrency(finalAmount, receiptCurrency, privacyMode)}
                   </Text>
                   <View style={styles.tapToEditRow}>
@@ -850,52 +856,53 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
         type={alertConfig.type}
         onClose={hideAlert}
       />
+    </BottomSheetModal>
 
-      {receiptImageUri ? (
-        <OverlayPortal id={photoPreviewOverlayId} active={photoPreviewVisible}>
-          <View
-            accessibilityViewIsModal={photoPreviewVisible}
+    {receiptImageUri ? (
+      <OverlayPortal id={photoPreviewOverlayId} active={photoPreviewVisible && visible}>
+        <View
+          accessibilityViewIsModal={photoPreviewVisible && visible}
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            left: 0,
+            backgroundColor: 'rgba(0,0,0,0.92)',
+            justifyContent: 'center',
+            alignItems: 'center',
+            padding: 20,
+          }}
+        >
+          <TouchableOpacity
             style={{
               position: 'absolute',
-              top: 0,
-              right: 0,
-              bottom: 0,
-              left: 0,
-              backgroundColor: 'rgba(0,0,0,0.92)',
-              justifyContent: 'center',
+              top: Math.max(insets.top, 20) + 10,
+              right: 20,
+              width: 40,
+              height: 40,
+              borderRadius: 20,
+              backgroundColor: 'rgba(255,255,255,0.18)',
               alignItems: 'center',
-              padding: 20,
+              justifyContent: 'center',
+              zIndex: 10,
             }}
+            onPress={() => setPhotoPreviewVisible(false)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Close photo preview"
           >
-            <TouchableOpacity
-              style={{
-                position: 'absolute',
-                top: Math.max(insets.top, 20) + 10,
-                right: 20,
-                width: 40,
-                height: 40,
-                borderRadius: 20,
-                backgroundColor: 'rgba(255,255,255,0.18)',
-                alignItems: 'center',
-                justifyContent: 'center',
-                zIndex: 10,
-              }}
-              onPress={() => setPhotoPreviewVisible(false)}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel="Close photo preview"
-            >
-              <X size={20} color={Palette.white} />
-            </TouchableOpacity>
-            <Image
-              source={{ uri: receiptImageUri }}
-              style={{ width: '100%', height: '80%' }}
-              resizeMode="contain"
-            />
-          </View>
-        </OverlayPortal>
-      ) : null}
-    </BottomSheetModal>
+            <X size={20} color={Palette.white} />
+          </TouchableOpacity>
+          <Image
+            source={{ uri: receiptImageUri }}
+            style={{ width: '100%', height: '80%' }}
+            resizeMode="contain"
+          />
+        </View>
+      </OverlayPortal>
+    ) : null}
+    </>
   );
 };
 

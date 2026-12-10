@@ -44,8 +44,9 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
+    "test": "node tests/regression.cjs",
     "doctor": "npx expo-doctor",
-    "verify": "npm run typecheck && npm run lint"
+    "verify": "npm run typecheck && npm run lint && npm test"
   },
   "private": true
 }
