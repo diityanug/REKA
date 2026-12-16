@@ -180,7 +180,7 @@ const DEFAULT_CATEGORIES: {
   // Expense (18 — symmetrical 6x3 grid)
   { name: 'Food & Dining', type: 'expense', icon: 'Utensils', color: '#CC785C' },
   { name: 'Coffee & Snacks', type: 'expense', icon: 'Coffee', color: '#D97706' },
-  { name: 'Transport', type: 'expense', icon: 'Car', color: '#0284C7' },
+  { name: 'Transport', type: 'expense', icon: 'Route', color: '#0284C7' },
   { name: 'Vehicle & Fuel', type: 'expense', icon: 'Fuel', color: '#EF4444' },
   { name: 'Shopping', type: 'expense', icon: 'ShoppingCart', color: '#EC4899' },
   { name: 'Housing & KPR', type: 'expense', icon: 'mci:home-percent-outline', color: '#0EA5E9' },
@@ -239,6 +239,18 @@ export function isReservedTransferCategory(name?: string): boolean {
   return (name || '').trim().toLowerCase() === 'transfer';
 }
 
+export function isTransferTransaction(tx: {
+  category?: string;
+  paymentMethod?: string;
+  transferPairId?: string | null;
+}): boolean {
+  return (
+    Boolean(tx.transferPairId) ||
+    isReservedTransferCategory(tx.category) ||
+    (tx.paymentMethod || '').trim().toLowerCase() === 'transfer'
+  );
+}
+
 export function filterSelectableCategories(
   categories: Category[],
   type: TransactionType
@@ -263,6 +275,19 @@ async function migrateCategoryIcons(db: SQLite.SQLiteDatabase): Promise<void> {
        SET icon = 'mci:home-percent-outline'
        WHERE LOWER(TRIM(name)) = 'housing & kpr' AND is_default = 1 AND (icon = 'Home' OR icon = 'HelpCircle')`
     );
+    // One-time neutral Transport icon upgrade ('Car' -> 'Route') so non-car commuters are represented fairly,
+    // without overriding later manual icon customizations.
+    const transportNeutralDone = await db.getFirstAsync<{ value: string }>(
+      "SELECT value FROM app_settings WHERE key = 'transport_icon_neutral_v1'"
+    );
+    if (!transportNeutralDone || transportNeutralDone.value !== '1') {
+      await db.runAsync(
+        "UPDATE categories SET icon = 'Route' WHERE LOWER(TRIM(name)) = 'transport' AND is_default = 1 AND icon = 'Car'"
+      );
+      await db.runAsync(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('transport_icon_neutral_v1', '1')"
+      );
+    }
     // Repair legacy debt repayments saved under non-existent "Bills" category -> "Bills & Utilities"
     await db.runAsync(
       "UPDATE transactions SET category = 'Bills & Utilities' WHERE lent_parent_tx_id IS NOT NULL AND type = 'expense' AND LOWER(TRIM(category)) = 'bills'"
@@ -278,6 +303,13 @@ const NEW_V2_DEFAULT_CATEGORY_KEYS = new Set<string>([
   'expense:charity & gifts',
   'income:freelance / business',
 ]);
+
+const MAX_SAFE_SETTING_AMOUNT = 1e14;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeObjectKey(key: string): boolean {
+  return Boolean(key) && !UNSAFE_OBJECT_KEYS.has(key);
+}
 
 /**
  * One-time migration from legacy v1 default categories (22 expense + 7 income)
@@ -393,18 +425,27 @@ async function migrateCategoriesV2(db: SQLite.SQLiteDatabase): Promise<void> {
     for (const row of budgetSettingRows) {
       try {
         const parsed = JSON.parse(row.value) as Record<string, number>;
-        if (!parsed || typeof parsed !== 'object') continue;
-        const nextMap: Record<string, number> = {};
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        const nextMap: Record<string, number> = Object.create(null);
         let changed = false;
         for (const [catName, rawLimit] of Object.entries(parsed)) {
-          const limit = Number(rawLimit) || 0;
-          if (limit <= 0) continue;
-          const lowerName = catName.trim().toLowerCase();
+          const trimmedCat = catName.trim();
+          const limit = Number(rawLimit);
+          if (
+            !isSafeObjectKey(trimmedCat) ||
+            !Number.isFinite(limit) ||
+            limit <= 0 ||
+            limit > MAX_SAFE_SETTING_AMOUNT
+          ) {
+            continue;
+          }
+          const lowerName = trimmedCat.toLowerCase();
           const mapped = skippedCustomLower.has(lowerName)
             ? undefined
             : LEGACY_EXPENSE_CATEGORY_MAP[lowerName];
-          const finalKey = mapped || catName;
-          if (mapped && mapped !== catName) changed = true;
+          const finalKey = mapped || trimmedCat;
+          if (!isSafeObjectKey(finalKey)) continue;
+          if (mapped && mapped !== trimmedCat) changed = true;
           nextMap[finalKey] = (nextMap[finalKey] || 0) + limit;
         }
         if (changed) {
@@ -1000,6 +1041,75 @@ export async function createCategory(cat: Omit<Category, 'id' | 'isDefault'>): P
       cat.color || '#CC785C'
     );
     return id;
+  });
+}
+
+/**
+ * Updates a category's icon (supported for both Standard default and Custom categories)
+ * and optionally renames user-created Custom categories atomically with transaction history.
+ */
+export async function updateCategory(params: {
+  id: string;
+  icon: string;
+  name?: string;
+}): Promise<boolean> {
+  const cleanIcon = (params.icon || '').trim();
+  if (!cleanIcon) {
+    throw new Error('Please choose a category icon.');
+  }
+  const db = await getDatabase();
+  return withSerializedTransaction(db, async () => {
+    const existing = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      type: string;
+      is_default: number;
+    }>('SELECT id, name, type, is_default FROM categories WHERE id = ?', params.id);
+    if (!existing) return false;
+
+    const requestedName = typeof params.name === 'string' ? params.name.trim() : '';
+    const canRename = !existing.is_default && requestedName.length > 0 && requestedName !== existing.name;
+
+    if (canRename) {
+      if (isReservedTransferCategory(requestedName)) {
+        throw new Error(
+          '"Transfer" is reserved for internal account transfers. Please use a different name.'
+        );
+      }
+      const duplicate = await db.getFirstAsync<{ id: string }>(
+        'SELECT id FROM categories WHERE id != ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) AND LOWER(TRIM(type)) = LOWER(TRIM(?))',
+        params.id,
+        requestedName,
+        existing.type
+      );
+      if (duplicate) {
+        throw new Error(`A ${existing.type} category named "${requestedName}" already exists.`);
+      }
+      await db.runAsync(
+        'UPDATE categories SET name = ?, icon = ? WHERE id = ?',
+        requestedName,
+        cleanIcon,
+        params.id
+      );
+      await db.runAsync(
+        'UPDATE transactions SET category = ? WHERE LOWER(TRIM(category)) = LOWER(TRIM(?)) AND LOWER(TRIM(type)) = LOWER(TRIM(?))',
+        requestedName,
+        existing.name,
+        existing.type
+      );
+      await db.runAsync(
+        'UPDATE transaction_items SET category = ? WHERE LOWER(TRIM(category)) = LOWER(TRIM(?))',
+        requestedName,
+        existing.name
+      );
+    } else {
+      await db.runAsync(
+        'UPDATE categories SET icon = ? WHERE id = ?',
+        cleanIcon,
+        params.id
+      );
+    }
+    return true;
   });
 }
 
@@ -3071,6 +3181,29 @@ function isExcludedBackupSetting(key: string): boolean {
 // Budgeting & Spending Limits
 // Budgets are stored per month so setting one month never rewrites another.
 // The legacy global key is only read as a fallback for data created by older versions.
+export function sanitizeBudgetNumber(raw: unknown, currency: CurrencyType): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0 || num > MAX_SAFE_SETTING_AMOUNT) return 0;
+  return roundForCurrency(num, currency);
+}
+
+export function sanitizeCategoryBudgetsMap(
+  raw: unknown,
+  currency: CurrencyType
+): CategoryBudgetsMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const safeAcc: Record<string, number> = Object.create(null);
+  for (const [k, v] of Object.entries(raw)) {
+    const trimmed = k.trim();
+    if (!trimmed || !isSafeObjectKey(trimmed) || isReservedTransferCategory(trimmed)) continue;
+    const num = sanitizeBudgetNumber(v, currency);
+    if (num > 0) {
+      safeAcc[trimmed] = num;
+    }
+  }
+  return Object.assign({}, safeAcc) as CategoryBudgetsMap;
+}
+
 export async function getMonthlyBudget(
   currency: CurrencyType,
   month?: string
@@ -3084,20 +3217,20 @@ export async function getMonthlyBudget(
   const catBudgets = await getCategoryBudgets(currency, monthKey);
   const catSum = Object.values(catBudgets).reduce((sum, val) => sum + (Number(val) || 0), 0);
   if (catSum > 0) {
-    return roundForCurrency(catSum, currency);
+    return roundForCurrency(Math.min(catSum, MAX_SAFE_SETTING_AMOUNT), currency);
   }
 
   const row = await db.getFirstAsync<{ value: string }>(
     'SELECT value FROM app_settings WHERE key = ?',
     `monthly_budget_${monthKey}_${currency}`
   );
-  if (row) return Number(row.value) || 0;
+  if (row) return sanitizeBudgetNumber(row.value, currency);
 
   const legacy = await db.getFirstAsync<{ value: string }>(
     'SELECT value FROM app_settings WHERE key = ?',
     `monthly_budget_${currency}`
   );
-  if (legacy) return Number(legacy.value) || 0;
+  if (legacy) return sanitizeBudgetNumber(legacy.value, currency);
   return 0;
 }
 
@@ -3111,7 +3244,36 @@ export async function setMonthlyBudget(
     const now = new Date();
     monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   }
-  await setSetting(`monthly_budget_${monthKey}_${currency}`, String(amount));
+  await setSetting(
+    `monthly_budget_${monthKey}_${currency}`,
+    String(sanitizeBudgetNumber(amount, currency))
+  );
+}
+
+export async function clearAndSetMonthlyBudget(
+  amount: number,
+  currency: CurrencyType,
+  month?: string
+): Promise<void> {
+  const db = await getDatabase();
+  let monthKey = month;
+  if (!monthKey || monthKey === 'all') {
+    const now = new Date();
+    monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }
+  const safeAmount = sanitizeBudgetNumber(amount, currency);
+  await withSerializedTransaction(db, async () => {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+      `category_budgets_${monthKey}_${currency}`,
+      JSON.stringify({})
+    );
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+      `monthly_budget_${monthKey}_${currency}`,
+      String(safeAmount)
+    );
+  });
 }
 
 export async function getCategoryBudgets(
@@ -3127,15 +3289,7 @@ export async function getCategoryBudgets(
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const cleaned: CategoryBudgetsMap = {};
-    for (const [k, v] of Object.entries(parsed)) {
-      const num = roundForCurrency(Number(v) || 0, currency);
-      if (k.trim() && num > 0 && !isReservedTransferCategory(k)) {
-        cleaned[k.trim()] = num;
-      }
-    }
-    return cleaned;
+    return sanitizeCategoryBudgetsMap(parsed, currency);
   } catch {
     return {};
   }
@@ -3151,17 +3305,9 @@ export async function setCategoryBudgets(
     const now = new Date();
     monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   }
-  const cleaned: CategoryBudgetsMap = {};
-  let total = 0;
-  for (const [catName, rawVal] of Object.entries(budgets)) {
-    const trimmed = catName.trim();
-    const val = roundForCurrency(Number(rawVal) || 0, currency);
-    if (trimmed && val > 0 && !isReservedTransferCategory(trimmed)) {
-      cleaned[trimmed] = val;
-      total += val;
-    }
-  }
-  const roundedTotal = roundForCurrency(total, currency);
+  const cleaned = sanitizeCategoryBudgetsMap(budgets, currency);
+  const total = Object.values(cleaned).reduce((sum, val) => sum + val, 0);
+  const roundedTotal = roundForCurrency(Math.min(total, MAX_SAFE_SETTING_AMOUNT), currency);
   await setSetting(`category_budgets_${monthKey}_${currency}`, JSON.stringify(cleaned));
   await setSetting(`monthly_budget_${monthKey}_${currency}`, String(roundedTotal));
   return { categoryBudgets: cleaned, totalBudget: roundedTotal };
@@ -3209,6 +3355,50 @@ export interface AllocationPlan {
   items: AllocationItem[];
 }
 
+export function sanitizeAllocationPlans(
+  raw: unknown,
+  currency: CurrencyType
+): AllocationPlan[] {
+  if (!Array.isArray(raw)) return [];
+  const cleanPlans: AllocationPlan[] = [];
+  for (const entry of raw.slice(0, 50)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 120) : '';
+    if (!id || !isSafeObjectKey(id)) continue;
+    const title =
+      typeof obj.title === 'string' && obj.title.trim()
+        ? obj.title.trim().slice(0, 80)
+        : 'Allocation Plan';
+    const planCurrency: CurrencyType = obj.currency === 'USD' ? 'USD' : currency;
+    const items: AllocationItem[] = [];
+    if (Array.isArray(obj.items)) {
+      for (const itemEntry of obj.items.slice(0, 100)) {
+        if (!itemEntry || typeof itemEntry !== 'object' || Array.isArray(itemEntry)) continue;
+        const itemObj = itemEntry as Record<string, unknown>;
+        const itemId = typeof itemObj.id === 'string' ? itemObj.id.trim().slice(0, 120) : '';
+        if (!itemId || !isSafeObjectKey(itemId)) continue;
+        const label =
+          typeof itemObj.label === 'string' ? itemObj.label.trim().slice(0, 100) : '';
+        if (!label) continue;
+        const rawAmount = Number(itemObj.amount);
+        const amount =
+          Number.isFinite(rawAmount) && rawAmount >= 0 && rawAmount <= MAX_SAFE_SETTING_AMOUNT
+            ? roundForCurrency(rawAmount, planCurrency)
+            : 0;
+        items.push({ id: itemId, label, amount });
+      }
+    }
+    cleanPlans.push({
+      id,
+      title,
+      currency: planCurrency,
+      items,
+    });
+  }
+  return cleanPlans;
+}
+
 export async function getAllocationPlans(currency: CurrencyType): Promise<AllocationPlan[]> {
   const json = await getSetting(`allocation_plans_${currency}`, '');
   if (!json) {
@@ -3229,7 +3419,7 @@ export async function getAllocationPlans(currency: CurrencyType): Promise<Alloca
   }
   try {
     const parsed = JSON.parse(json);
-    return Array.isArray(parsed) ? parsed : [];
+    return sanitizeAllocationPlans(parsed, currency);
   } catch {
     return [];
   }
@@ -3239,7 +3429,8 @@ export async function saveAllocationPlans(
   plans: AllocationPlan[],
   currency: CurrencyType
 ): Promise<void> {
-  await setSetting(`allocation_plans_${currency}`, JSON.stringify(plans));
+  const sanitized = sanitizeAllocationPlans(plans, currency);
+  await setSetting(`allocation_plans_${currency}`, JSON.stringify(sanitized));
 }
 
 // Daily Routines / Recurring Transaction Bundles
@@ -3268,28 +3459,114 @@ export interface RoutineBundle {
 
 const DAILY_ROUTINES_KEY = 'daily_routines_v1';
 
+export function sanitizeDailyRoutines(raw: unknown): RoutineBundle[] {
+  if (!Array.isArray(raw)) return [];
+  const clean: RoutineBundle[] = [];
+  for (const r of raw.slice(0, 50)) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const obj = r as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 120) : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
+    if (!id || !name || !isSafeObjectKey(id) || !Array.isArray(obj.items)) continue;
+    const rawItems: RoutineItem[] = [];
+    for (const it of obj.items.slice(0, 100)) {
+      if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+      const itemObj = it as Record<string, unknown>;
+      const itemId = typeof itemObj.id === 'string' ? itemObj.id.trim().slice(0, 120) : '';
+      const merchantName =
+        typeof itemObj.merchantName === 'string'
+          ? itemObj.merchantName.trim().slice(0, 120)
+          : '';
+      const walletId =
+        typeof itemObj.walletId === 'string' ? itemObj.walletId.trim().slice(0, 120) : '';
+      const amountNum = Number(itemObj.amount);
+      if (
+        !itemId ||
+        !isSafeObjectKey(itemId) ||
+        !merchantName ||
+        !walletId ||
+        !Number.isFinite(amountNum) ||
+        amountNum <= 0 ||
+        amountNum > MAX_SAFE_SETTING_AMOUNT
+      ) {
+        continue;
+      }
+      const pocketId =
+        typeof itemObj.pocketId === 'string' && itemObj.pocketId.trim()
+          ? itemObj.pocketId.trim().slice(0, 120)
+          : undefined;
+      const notes =
+        typeof itemObj.notes === 'string' && itemObj.notes.trim()
+          ? itemObj.notes.trim().slice(0, 300)
+          : undefined;
+      rawItems.push({
+        id: itemId,
+        merchantName,
+        amount: amountNum,
+        type: itemObj.type === 'income' ? 'income' : 'expense',
+        category:
+          typeof itemObj.category === 'string' && itemObj.category.trim()
+            ? itemObj.category.trim().slice(0, 60)
+            : 'Others',
+        walletId,
+        ...(pocketId ? { pocketId } : {}),
+        paymentMethod:
+          typeof itemObj.paymentMethod === 'string' && itemObj.paymentMethod.trim()
+            ? itemObj.paymentMethod.trim().slice(0, 60)
+            : 'QRIS',
+        ...(notes ? { notes } : {}),
+      });
+    }
+    if (rawItems.length === 0) continue;
+    const activeDays = Array.isArray(obj.activeDays)
+      ? Array.from(
+          new Set(
+            obj.activeDays
+              .map((d) => Number(d))
+              .filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+          )
+        )
+      : [];
+    const runHistoryDates = Array.isArray(obj.runHistoryDates)
+      ? obj.runHistoryDates
+          .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d.trim()))
+          .map((d) => d.trim())
+          .slice(0, 90)
+      : undefined;
+    const lastRunDate =
+      typeof obj.lastRunDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.lastRunDate.trim())
+        ? obj.lastRunDate.trim()
+        : undefined;
+    clean.push({
+      id,
+      name,
+      icon: typeof obj.icon === 'string' && obj.icon.trim() ? obj.icon.trim().slice(0, 60) : 'Repeat',
+      activeDays,
+      items: rawItems,
+      ...(lastRunDate ? { lastRunDate } : {}),
+      ...(runHistoryDates ? { runHistoryDates } : {}),
+      createdAt:
+        typeof obj.createdAt === 'string' && obj.createdAt.trim()
+          ? obj.createdAt.trim().slice(0, 64)
+          : new Date().toISOString(),
+    });
+  }
+  return clean;
+}
+
 export async function getDailyRoutines(): Promise<RoutineBundle[]> {
   const json = await getSetting(DAILY_ROUTINES_KEY, '');
   if (!json) return [];
   try {
     const parsed = JSON.parse(json);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (r: any) =>
-        r &&
-        typeof r === 'object' &&
-        typeof r.id === 'string' &&
-        typeof r.name === 'string' &&
-        Array.isArray(r.items) &&
-        r.items.length > 0
-    );
+    return sanitizeDailyRoutines(parsed);
   } catch {
     return [];
   }
 }
 
 export async function saveDailyRoutines(routines: RoutineBundle[]): Promise<void> {
-  await setSetting(DAILY_ROUTINES_KEY, JSON.stringify(routines.slice(0, 50)));
+  await setSetting(DAILY_ROUTINES_KEY, JSON.stringify(sanitizeDailyRoutines(routines)));
 }
 
 export interface RunRoutineItemInput {
@@ -3590,6 +3867,103 @@ export interface ImportOptions {
   skipSnapshot?: boolean;
 }
 
+const ALLOWED_BACKUP_EXACT_SETTINGS = new Set([
+  'defaults_seeded_v1',
+  'categories_v2_migrated',
+  'category_icons_v1_migrated',
+  'transport_icon_neutral_v1',
+  'privacy_mode',
+  'usd_idr_rate',
+  'budget_cycle_day',
+  'budget_cycle_weekend_adjust',
+  'daily_routines_v1',
+  'accounts_view_mode',
+]);
+
+function isAllowedBackupSetting(key: string): boolean {
+  if (!isSafeObjectKey(key) || isExcludedBackupSetting(key)) return false;
+  if (ALLOWED_BACKUP_EXACT_SETTINGS.has(key)) return true;
+  if (/^allocation_plans_(IDR|USD)$/.test(key)) return true;
+  if (/^monthly_budget_(\d{4}-\d{2}_)?(IDR|USD)$/.test(key)) return true;
+  if (/^category_budgets_\d{4}-\d{2}_(IDR|USD)$/.test(key)) return true;
+  return false;
+}
+
+/**
+ * Validates and re-serializes allowlisted backup settings before persisting into SQLite,
+ * rejecting malformed JSON, prototype keys, out-of-range numbers, and oversized payloads.
+ */
+export function validateImportedSettingValue(key: string, rawVal: unknown): string | null {
+  if (!isAllowedBackupSetting(key)) return null;
+  const strVal = String(rawVal ?? '');
+  if (strVal.length > 200000) return null;
+
+  if (key === 'usd_idr_rate') {
+    const parsedRate = Number(strVal);
+    return Number.isFinite(parsedRate) && parsedRate > 5000 && parsedRate < 100000
+      ? String(parsedRate)
+      : null;
+  }
+  if (
+    key === 'privacy_mode' ||
+    key === 'budget_cycle_weekend_adjust' ||
+    key === 'defaults_seeded_v1' ||
+    key === 'categories_v2_migrated' ||
+    key === 'category_icons_v1_migrated' ||
+    key === 'transport_icon_neutral_v1'
+  ) {
+    return strVal === '0' || strVal === '1' ? strVal : null;
+  }
+  if (key === 'accounts_view_mode') {
+    return strVal === 'stack' || strVal === 'list' ? strVal : null;
+  }
+  if (key === 'budget_cycle_day') {
+    const day = Number(strVal);
+    return Number.isInteger(day) && day >= 1 && day <= 31 ? String(day) : null;
+  }
+  if (key === 'daily_routines_v1') {
+    try {
+      const parsed = JSON.parse(strVal);
+      if (!Array.isArray(parsed)) return null;
+      return JSON.stringify(sanitizeDailyRoutines(parsed));
+    } catch {
+      return null;
+    }
+  }
+  const allocMatch = /^allocation_plans_(IDR|USD)$/.exec(key);
+  if (allocMatch) {
+    try {
+      const parsed = JSON.parse(strVal);
+      if (!Array.isArray(parsed)) return null;
+      const curr = allocMatch[1] as CurrencyType;
+      return JSON.stringify(sanitizeAllocationPlans(parsed, curr));
+    } catch {
+      return null;
+    }
+  }
+  const monthlyMatch = /^monthly_budget_(?:\d{4}-\d{2}_)?(IDR|USD)$/.exec(key);
+  if (monthlyMatch) {
+    const curr = monthlyMatch[1] as CurrencyType;
+    const rawNum = Number(strVal);
+    if (!Number.isFinite(rawNum) || rawNum < 0 || rawNum > MAX_SAFE_SETTING_AMOUNT) {
+      return null;
+    }
+    return String(rawNum === 0 ? 0 : sanitizeBudgetNumber(rawNum, curr));
+  }
+  const catBudgetMatch = /^category_budgets_\d{4}-\d{2}_(IDR|USD)$/.exec(key);
+  if (catBudgetMatch) {
+    try {
+      const parsed = JSON.parse(strVal);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const curr = catBudgetMatch[1] as CurrencyType;
+      return JSON.stringify(sanitizeCategoryBudgetsMap(parsed, curr));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 // Import & restore unified database snapshot inside an atomic transaction.
 // The current data is snapshotted first so the restore can be undone.
 export async function importAllData(
@@ -3616,27 +3990,6 @@ export async function importAllData(
   if (!Array.isArray(data.wallets) || data.wallets.length === 0) {
     throw new Error('Backup data contains no accounts. At least one account is required.');
   }
-
-const ALLOWED_BACKUP_EXACT_SETTINGS = new Set([
-  'defaults_seeded_v1',
-  'categories_v2_migrated',
-  'category_icons_v1_migrated',
-  'privacy_mode',
-  'usd_idr_rate',
-  'budget_cycle_day',
-  'budget_cycle_weekend_adjust',
-  'daily_routines_v1',
-  'accounts_view_mode',
-]);
-
-function isAllowedBackupSetting(key: string): boolean {
-  if (isExcludedBackupSetting(key)) return false;
-  if (ALLOWED_BACKUP_EXACT_SETTINGS.has(key)) return true;
-  if (/^allocation_plans_(IDR|USD)$/.test(key)) return true;
-  if (/^monthly_budget_(\d{4}-\d{2}_)?(IDR|USD)$/.test(key)) return true;
-  if (/^category_budgets_\d{4}-\d{2}_(IDR|USD)$/.test(key)) return true;
-  return false;
-}
 
 const MAX_IMPORT_WALLETS = 500;
 const MAX_IMPORT_POCKETS = 2000;
@@ -3697,6 +4050,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
     throw new Error('The backup exceeds the maximum supported number of pockets.');
   }
   const pocketIds = new Set<string>();
+  const pocketWalletMap = new Map<string, string>();
   const walletPocketSumMap = new Map<string, number>();
   for (const p of pockets) {
     const cleanPocketId = typeof p?.id === 'string' ? clampImportStr(p.id, 120) : '';
@@ -3718,6 +4072,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
     const safePocketBal = sanitizeImportNonNegative(p.balance ?? 0, pCurr);
     sanitizeImportNonNegative(p.targetAmount ?? 0, pCurr);
     pocketIds.add(cleanPocketId);
+    pocketWalletMap.set(cleanPocketId, cleanPocketWalletId);
     walletPocketSumMap.set(
       cleanPocketWalletId,
       roundForCurrency((walletPocketSumMap.get(cleanPocketWalletId) || 0) + safePocketBal, pCurr)
@@ -3843,28 +4198,15 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
         "DELETE FROM app_settings WHERE key NOT LIKE 'app_lock_%' AND key != 'ai_disclosure_accepted'"
       );
 
-      // Restore strictly allowlisted settings only (never import lock keys, internal snapshots, or FX timestamps)
+      // Restore strictly allowlisted and structure-validated settings only
       if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
         for (const [k, v] of Object.entries(data.settings)) {
-          if (!isAllowedBackupSetting(k)) continue;
-          const strVal = String(v ?? '');
-          if (k === 'usd_idr_rate') {
-            const parsedRate = Number(strVal);
-            if (!Number.isFinite(parsedRate) || parsedRate <= 5000 || parsedRate >= 100000) {
-              continue;
-            }
-          }
-          if (k === 'privacy_mode' && strVal !== '0' && strVal !== '1') {
-            continue;
-          }
-          if (k === 'accounts_view_mode' && strVal !== 'stack' && strVal !== 'list') {
-            continue;
-          }
-          if (strVal.length > 200000) continue;
+          const cleanSettingVal = validateImportedSettingValue(k, v);
+          if (cleanSettingVal === null) continue;
           await db.runAsync(
             'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
             k,
-            strVal
+            cleanSettingVal
           );
         }
       }
@@ -3944,6 +4286,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
 
       // Restore transactions
       for (const tx of transactions) {
+        const cleanTxId = clampImportStr(tx.id, 120);
         const rawPairId = tx.transferPairId || tx.transfer_pair_id || null;
         const cleanPairId = typeof rawPairId === 'string' && rawPairId ? clampImportStr(rawPairId, 120) : null;
         const rawParentLentId = tx.lentParentTxId || tx.lent_parent_tx_id || null;
@@ -3951,7 +4294,8 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           typeof rawParentLentId === 'string' && rawParentLentId ? clampImportStr(rawParentLentId, 120) : null;
         const cleanTxWalletId = clampImportStr(tx.walletId, 120);
         const rawTxPocketId = clampImportStr(tx.pocketId || '', 120);
-        const safeTxPocketId = rawTxPocketId && pocketIds.has(rawTxPocketId) ? rawTxPocketId : '';
+        const safeTxPocketId =
+          rawTxPocketId && pocketWalletMap.get(rawTxPocketId) === cleanTxWalletId ? rawTxPocketId : '';
         const txCurr = validatedWalletCurrency.get(cleanTxWalletId) || sanitizeImportCurrency(tx.currency);
         const rawRate = Number(tx.exchangeRate || tx.exchange_rate);
         const safeRate =
@@ -3967,7 +4311,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           `INSERT INTO transactions 
            (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, is_lent, lent_to, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          clampImportStr(tx.id, 120),
+          cleanTxId,
           cleanTxWalletId,
           safeTxPocketId,
           clampImportStr(tx.merchantName || 'Transaction', 120, 'Transaction'),
@@ -3981,13 +4325,15 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           clampImportStr(tx.paymentMethod || 'QRIS', 60, 'QRIS'),
           clampImportStr(tx.notes || '', 500),
           sanitizeLocalReceiptUri(tx.imageUri),
-          cleanPairId && txIds.has(cleanPairId) ? cleanPairId : null,
+          cleanPairId && cleanPairId !== cleanTxId && txIds.has(cleanPairId) ? cleanPairId : null,
           safeRate,
           tx.isLent || tx.is_lent ? 1 : 0,
           clampImportStr(tx.lentTo || tx.lent_to || '', 100),
           sanitizeImportNonNegative(tx.lentRepaidAmount ?? tx.lent_repaid_amount ?? 0, txCurr),
           safeLentStatus,
-          cleanParentLentId && txIds.has(cleanParentLentId) ? cleanParentLentId : null,
+          cleanParentLentId && cleanParentLentId !== cleanTxId && txIds.has(cleanParentLentId)
+            ? cleanParentLentId
+            : null,
           clampImportStr(tx.deletedWalletName || tx.deleted_wallet_name || '', 80),
           clampImportStr(tx.deletedPocketName || tx.deleted_pocket_name || '', 80)
         );

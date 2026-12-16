@@ -1,12 +1,13 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import { getTodayDateStr } from '../utils/formatters';
 import { toUserFriendlyErrorMessage } from '../utils/errorHandling';
 import {
   CANDIDATE_MODELS,
   getGeminiScannerConfig,
+  normalizeAiCurrency,
   parseSafeAmount,
   postToGeminiProxy,
   sanitizeAiCategory,
+  sanitizeAiDateStr,
   sanitizeAiPaymentMethod,
   sleep,
   withTimeout,
@@ -19,6 +20,7 @@ export interface ExtractedReceiptData {
   type: 'expense' | 'income';
   totalAmount: number;
   currency: 'IDR' | 'USD';
+  detectedForeignCurrency?: string;
   paymentMethod: string;
   taxAmount?: number;
   discountAmount?: number;
@@ -53,16 +55,21 @@ const sanitizeErrorMessage = (err: unknown): string => {
 
 const MAX_RECEIPT_ITEMS = 150;
 
-function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): ExtractedReceiptData {
-  const currency: 'IDR' | 'USD' = parsed.currency === 'USD' ? 'USD' : 'IDR';
+export function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): ExtractedReceiptData {
+  const { currency, detectedForeignCurrency } = normalizeAiCurrency(parsed.currency);
   const type: 'expense' | 'income' = parsed.type === 'income' ? 'income' : 'expense';
   const rawItems = Array.isArray(parsed.items) ? parsed.items.slice(0, MAX_RECEIPT_ITEMS) : [];
   const items = rawItems
     .map((it) => {
       const name = String(it?.name || '').trim().slice(0, 140);
-      const quantity = Math.min(Math.max(parseSafeAmount(it?.quantity, currency) || 1, 1), 10000);
+      const parsedQty = parseSafeAmount(it?.quantity, 'USD');
+      const quantity = parsedQty > 0 ? Math.min(Math.max(parsedQty, 0.01), 10000) : 1;
       const unitPrice = parseSafeAmount(it?.unitPrice, currency);
-      const totalPrice = parseSafeAmount(it?.totalPrice, currency) || (quantity * unitPrice);
+      const totalPrice =
+        parseSafeAmount(it?.totalPrice, currency) ||
+        (currency === 'USD'
+          ? Math.round(quantity * unitPrice * 100) / 100
+          : Math.round(quantity * unitPrice));
       return {
         name: name || 'Item',
         quantity,
@@ -81,7 +88,7 @@ function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): Extracte
     .filter((it) => it.name.length > 0 && it.totalPrice > 0);
 
   const merchantName = String(parsed.merchantName || '').trim().slice(0, 160) || 'Unknown Merchant';
-  const transactionDate = String(parsed.transactionDate || '').trim().slice(0, 40) || getTodayDateStr();
+  const transactionDate = sanitizeAiDateStr(parsed.transactionDate);
   const notes = String(parsed.notes || '').trim().slice(0, 1000);
 
   return {
@@ -91,6 +98,7 @@ function normalizeReceiptResult(parsed: Partial<ExtractedReceiptData>): Extracte
     type,
     totalAmount: parseSafeAmount(parsed.totalAmount, currency),
     currency,
+    ...(detectedForeignCurrency ? { detectedForeignCurrency } : {}),
     paymentMethod: sanitizeAiPaymentMethod(parsed.paymentMethod, 'QRIS'),
     taxAmount: parseSafeAmount(parsed.taxAmount, currency),
     discountAmount: parseSafeAmount(parsed.discountAmount, currency),
@@ -142,7 +150,7 @@ Rules:
    - Expense categories (use when "type" is "expense"): "Food & Dining", "Coffee & Snacks", "Transport", "Vehicle & Fuel", "Shopping", "Housing & KPR", "Bills & Utilities", "Subscriptions", "Health & Medical", "Fitness & Gym", "Personal", "Family", "Charity & Gifts", "Entertainment", "Travel", "Education", "Insurance & Tax", "Others".
    - Income categories (use when "type" is "income"): "Salary", "Freelance / Business", "Bonus", "Investments", "Interest", "Allowance", "Gift", "Others".
 5. "type": "expense" for purchases/transfers sent, or "income" for incoming funds/deposits.
-6. "currency": Detect whether the currency is "IDR" (Rupiah, Rp) or "USD" (Dollar, $).
+6. "currency": 3-letter ISO currency code printed on the receipt (usually "IDR" for Rupiah/Rp or "USD" for US Dollar/$; return the printed ISO code like "SGD" or "EUR" if it is another currency).
 7. "paymentMethod": e.g. "QRIS", "Bank Transfer", "Virtual Account", "Debit Card", "Credit Card", "E-Wallet", "Cash", or "E-Money".
 8. "items": Extract ALL purchased products, services, or line items shown on the receipt as an array of objects:
    - "name": Clean item description / product name
@@ -187,7 +195,7 @@ Rules:
                 category: { type: Type.STRING },
                 type: { type: Type.STRING, enum: ['expense', 'income'] },
                 totalAmount: { type: Type.NUMBER },
-                currency: { type: Type.STRING, enum: ['IDR', 'USD'] },
+                currency: { type: Type.STRING },
                 paymentMethod: { type: Type.STRING },
                 taxAmount: { type: Type.NUMBER },
                 discountAmount: { type: Type.NUMBER },

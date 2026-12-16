@@ -47,6 +47,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
 
   const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bioInFlightRef = useRef<boolean>(false);
+  const verifyingPinRef = useRef<boolean>(false);
   const autoPromptedRef = useRef<boolean>(false);
   const sessionIdRef = useRef<number>(0);
   const isVisibleRef = useRef<boolean>(visible);
@@ -188,7 +189,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
   }, [shakeAnim]);
 
   const handleKeyPress = async (digit: string) => {
-    if (isVerifying || isLockedOut || pin.length >= 4) return;
+    if (isVerifying || verifyingPinRef.current || isLockedOut || pin.length >= 4) return;
     clearResetTimer();
     AppHaptics.light();
     setErrorMessage('');
@@ -197,6 +198,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
 
     if (nextPin.length === 4) {
       const opSession = sessionIdRef.current;
+      verifyingPinRef.current = true;
       setIsVerifying(true);
       let keepVerifyingForResetDelay = false;
       try {
@@ -226,8 +228,12 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
             keepVerifyingForResetDelay = true;
             resetTimerRef.current = setTimeout(() => {
               resetTimerRef.current = null;
-              if (sessionIdRef.current !== opSession || !isVisibleRef.current) return;
+              if (sessionIdRef.current !== opSession || !isVisibleRef.current) {
+                verifyingPinRef.current = false;
+                return;
+              }
               setPin('');
+              verifyingPinRef.current = false;
               setIsVerifying(false);
             }, 300);
           }
@@ -239,6 +245,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
         setPin('');
       } finally {
         if (!keepVerifyingForResetDelay) {
+          verifyingPinRef.current = false;
           setIsVerifying(false);
         }
       }
@@ -307,6 +314,8 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               onPress={() => handleKeyPress(num)}
               activeOpacity={0.65}
               disabled={isVerifying || isLockedOut}
+              accessibilityRole="button"
+              accessibilityLabel={`Digit ${num}`}
             >
               <Text style={styles.keyText}>{num}</Text>
             </TouchableOpacity>
@@ -320,6 +329,8 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               onPress={() => handleKeyPress(num)}
               activeOpacity={0.65}
               disabled={isVerifying || isLockedOut}
+              accessibilityRole="button"
+              accessibilityLabel={`Digit ${num}`}
             >
               <Text style={styles.keyText}>{num}</Text>
             </TouchableOpacity>
@@ -333,6 +344,8 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               onPress={() => handleKeyPress(num)}
               activeOpacity={0.65}
               disabled={isVerifying || isLockedOut}
+              accessibilityRole="button"
+              accessibilityLabel={`Digit ${num}`}
             >
               <Text style={styles.keyText}>{num}</Text>
             </TouchableOpacity>
@@ -346,6 +359,7 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
               onPress={handleBiometricAuth}
               activeOpacity={0.65}
               disabled={isVerifying}
+              accessibilityRole="button"
               accessibilityLabel={`Unlock with ${biometricType}`}
             >
               {biometricType === 'Face ID' ? (
@@ -364,6 +378,8 @@ export const AppLockScreen: React.FC<AppLockScreenProps> = ({
             onPress={() => handleKeyPress('0')}
             activeOpacity={0.65}
             disabled={isVerifying || isLockedOut}
+            accessibilityRole="button"
+            accessibilityLabel="Digit 0"
           >
             <Text style={styles.keyText}>0</Text>
           </TouchableOpacity>

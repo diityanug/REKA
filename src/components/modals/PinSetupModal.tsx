@@ -200,10 +200,12 @@ export const PinSetupModal: React.FC<PinSetupModalProps> = ({
           isBusyRef.current = false;
         }
       } else if (step === 'enter_new') {
+        isBusyRef.current = true;
         AppHaptics.light();
         setNewPinCandidate(nextPin);
         setStep('confirm_new');
         setInputPin('');
+        isBusyRef.current = false;
       } else if (step === 'confirm_new') {
         if (nextPin === newPinCandidate) {
           const opSession = sessionIdRef.current;

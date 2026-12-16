@@ -45,11 +45,16 @@ export const ModalHeader: React.FC<ModalHeaderProps> = ({
         </TouchableOpacity>
 
         <View style={[styles.pageTitleBox, rightAction ? styles.pageTitleBoxWithAction : null]}>
-          <Text style={styles.pageTitleText} numberOfLines={1} ellipsizeMode="tail">
+          <Text
+            style={styles.pageTitleText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.82}
+          >
             {title}
           </Text>
           {subtitle ? (
-            <Text style={styles.pageSubtitleText} numberOfLines={1} ellipsizeMode="tail">
+            <Text style={styles.pageSubtitleText} numberOfLines={2} ellipsizeMode="tail">
               {subtitle}
             </Text>
           ) : null}

@@ -21,6 +21,7 @@ import {
   parseAmount,
   formatCurrencyInput,
   formatCurrencyNumberForInput,
+  convertAmountInputForCurrency,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { ModalHeader } from '../ModalHeader';
@@ -34,6 +35,7 @@ interface AllocationPlanModalProps {
   activeCurrency: CurrencyType;
   plan: AllocationPlan | null;
   privacyMode?: boolean;
+  exchangeRate?: number;
   onSave: (plan: AllocationPlan) => void | Promise<void>;
   onDuplicate?: (plan: AllocationPlan) => void | Promise<void>;
   onDelete?: (planId: string) => void | Promise<void>;
@@ -71,6 +73,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   activeCurrency,
   plan,
   privacyMode = false,
+  exchangeRate,
   onSave,
   onDuplicate,
   onDelete,
@@ -134,12 +137,15 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     setRows((prev) =>
       prev.map((r) => {
         if (!r.amountStr.trim()) return r;
-        const parsed = parseAmount(r.amountStr, planCurrency);
-        if (isNaN(parsed) || parsed <= 0) return { ...r, amountStr: '' };
-        const normalizedVal = nextCurrency === 'IDR' ? Math.round(parsed) : parsed;
         return {
           ...r,
-          amountStr: formatCurrencyNumberForInput(normalizedVal, nextCurrency, nextMaxDigits),
+          amountStr: convertAmountInputForCurrency(
+            r.amountStr,
+            planCurrency,
+            nextCurrency,
+            exchangeRate,
+            nextMaxDigits
+          ),
         };
       })
     );
@@ -243,7 +249,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     return r.label.trim().length > 0 && !isNaN(amt) && amt > 0;
   });
   const hasValidRow = validRows.length > 0;
-  const canSave = !saving && !duplicating && !!title.trim() && !!planCurrency && hasValidRow;
+  const canSave = !saving && !duplicating && !deleting && !!title.trim() && !!planCurrency && hasValidRow;
 
   const handleSave = async () => {
     if (!canSave) return;
@@ -581,7 +587,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
                     <TouchableOpacity
                       style={[styles.secondaryActionBtn, styles.duplicatePlanBtn, duplicating && { opacity: 0.6 }]}
                       onPress={handleDuplicateCurrentPlan}
-                      disabled={duplicating || saving}
+                      disabled={duplicating || saving || deleting}
                       activeOpacity={0.8}
                       accessibilityRole="button"
                       accessibilityLabel="Duplicate this plan"

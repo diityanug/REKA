@@ -59,7 +59,7 @@ import {
   convertAmountInputForCurrency,
 } from './src/utils/formatters';
 import { isTimestampInPeriod } from './src/utils/billingCycle';
-import { saveReceiptImage } from './src/utils/receiptStorage';
+import { saveReceiptImage, deleteReceiptImageIfLocal } from './src/utils/receiptStorage';
 import {
   deleteTempCacheUri,
   withExternalSystemFlow,
@@ -77,6 +77,7 @@ import {
   Transaction,
   filterSelectableCategories,
   isReservedTransferCategory,
+  isTransferTransaction,
 } from './src/types';
 
 // Custom Hooks
@@ -141,16 +142,26 @@ function buildLocalTimestamp(dateStr: string, timeStr: string): string {
     timeParts.length === 2 && !isNaN(timeParts[1]) ? Math.min(Math.max(timeParts[1], 0), 59) : now.getMinutes();
 
   if (dateParts.length === 3 && dateParts.every((n) => !isNaN(n))) {
-    const localDate = new Date(
-      dateParts[0],
-      dateParts[1] - 1,
-      dateParts[2],
-      hours,
-      minutes,
-      now.getSeconds(),
-      now.getMilliseconds()
-    );
-    if (!isNaN(localDate.getTime())) return localDate.toISOString();
+    const [y, m, d] = dateParts;
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      const localDate = new Date(
+        y,
+        m - 1,
+        d,
+        hours,
+        minutes,
+        now.getSeconds(),
+        now.getMilliseconds()
+      );
+      if (
+        !isNaN(localDate.getTime()) &&
+        localDate.getFullYear() === y &&
+        localDate.getMonth() === m - 1 &&
+        localDate.getDate() === d
+      ) {
+        return localDate.toISOString();
+      }
+    }
   }
   return new Date().toISOString();
 }
@@ -770,7 +781,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       if (
         tx.type === 'income' &&
         tx.transferPairId &&
-        (tx.category === 'Transfer' || tx.merchantName.toLowerCase().startsWith('transfer '))
+        (isTransferTransaction(tx) || tx.merchantName.toLowerCase().startsWith('transfer '))
       ) {
         if (txById.has(tx.transferPairId)) {
           return false;
@@ -822,8 +833,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }
       }
 
-      const isTransferRow =
-        isReservedTransferCategory(tx.category) || Boolean(tx.transferPairId);
+      const isTransferRow = isTransferTransaction(tx);
       const matchesType =
         historyFilter === 'all' ? true : !isTransferRow && tx.type === historyFilter;
       const matchesCategory =
@@ -913,7 +923,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     let usdIncome = 0;
     let usdExpense = 0;
     filteredTransactions.forEach((tx) => {
-      if (isReservedTransferCategory(tx.category) || tx.transferPairId) return;
+      if (isTransferTransaction(tx)) return;
       if (tx.currency === 'USD') {
         if (tx.type === 'income') usdIncome += tx.amount;
         if (tx.type === 'expense') usdExpense += tx.amount;
@@ -1240,11 +1250,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     handlePickStatement();
   }, [handlePickStatement]);
 
+  const importingStatementRef = useRef<boolean>(false);
+
   const handleConfirmImportStatement = async (
     selectedTxs: ExtractedStatementTx[],
     targetWalletId: string,
     updateWalletBalance: boolean
   ) => {
+    if (importingStatementRef.current) return;
     const targetWallet = wallets.find((w) => w.id === targetWalletId);
     if (!targetWallet) {
       showAlert('Account Required', 'Please select a valid account to save these transactions.', undefined, 'warning');
@@ -1252,6 +1265,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     }
 
     const executeImport = async () => {
+      if (importingStatementRef.current) return;
+      importingStatementRef.current = true;
       try {
         AppHaptics.heavy();
         const mappedTxs: Omit<Transaction, 'id'>[] = selectedTxs.map((stx) => {
@@ -1290,6 +1305,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         );
       } catch (err: any) {
         showAlert('Import Notice', toUserFriendlyErrorMessage(err, 'statement'), undefined, 'error');
+      } finally {
+        importingStatementRef.current = false;
       }
     };
 
@@ -1323,6 +1340,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     await executeImport();
   };
 
+  const savingReceiptRef = useRef<boolean>(false);
+
   // Save scanned receipt transaction
   const handleSaveScanTransaction = async (
     notesFromModal?: string,
@@ -1332,6 +1351,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     typeOverride?: TransactionType,
     saveReceiptPhoto: boolean = true
   ) => {
+    if (savingReceiptRef.current) return;
     if (!modals.extractedData) return;
     const receiptCurrency = modals.extractedData.currency;
 
@@ -1413,7 +1433,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
       const rawItems = Array.isArray(modals.extractedData.items) ? modals.extractedData.items : [];
       const receiptItems = rawItems.map((it) => {
-        const qty = Math.max(Number(it.quantity) || 1, 1);
+        const qty = Math.max(Number(it.quantity) || 1, 0.01);
         const unit = Math.abs(Number(it.unitPrice) || 0);
         const total = Math.abs(Number(it.totalPrice) || (qty * unit));
         return {
@@ -1460,8 +1480,11 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       }
 
       const persistReceipt = async () => {
+        if (savingReceiptRef.current) return;
+        savingReceiptRef.current = true;
+        let persistedImageUri = '';
         try {
-          const persistedImageUri =
+          persistedImageUri =
             saveReceiptPhoto && (modals.scannedReceiptImageUri || modals.scannedReceiptBase64)
               ? await saveReceiptImage(modals.scannedReceiptImageUri, modals.scannedReceiptBase64)
               : '';
@@ -1493,7 +1516,12 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           await finance.loadData();
           AppHaptics.success();
         } catch (err: any) {
+          if (persistedImageUri) {
+            await deleteReceiptImageIfLocal(persistedImageUri);
+          }
           modals.showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        } finally {
+          savingReceiptRef.current = false;
         }
       };
 
@@ -1770,8 +1798,18 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   }, [handleSelectTab]);
 
   const handleNavigateToHistory = useCallback(() => {
+    setSearchQuery('');
+    setHistoryFilter('all');
+    setHistoryCategory('all');
+    setHistoryMonth(finance.selectedMonth);
+    setHistoryLentFilter('all');
+    setHistoryWalletId('all');
+    setHistoryPocketId('all');
+    setHistoryPaymentMethod('all');
+    setHistoryDateFrom('');
+    setHistoryDateTo('');
     handleSelectTab('history');
-  }, [handleSelectTab]);
+  }, [handleSelectTab, finance.selectedMonth]);
 
   const handleOpenOverviewMonthPicker = useCallback(() => {
     openMonthPicker('overview');
@@ -1788,10 +1826,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
   const handleEditFromTxDetail = useCallback(
     (tx: Transaction) => {
-      const isTransfer =
-        isReservedTransferCategory(tx.category) ||
-        tx.paymentMethod === 'Transfer' ||
-        !!tx.transferPairId;
+      const isTransfer = isTransferTransaction(tx);
 
       if (isTransfer) {
         const pairedTx = tx.transferPairId
@@ -1916,7 +1951,11 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
   return (
     <View style={styles.appRoot}>
-      <View style={[styles.mainWrapper, { paddingTop: Math.max(insets.top, 14) }]}>
+      <View
+        style={[styles.mainWrapper, { paddingTop: Math.max(insets.top, 14) }]}
+        accessibilityElementsHidden={isAppLocked}
+        importantForAccessibility={isAppLocked ? 'no-hide-descendants' : 'auto'}
+      >
         <StatusBar barStyle="dark-content" />
 
         {/* Top App Bar */}
@@ -2000,6 +2039,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
             <AnimatedTabPane active={activeTab === 'history'} direction={tabDirection}>
               <HistoryTab
                 transactions={filteredTransactions}
+                allTransactions={transactions}
                 activeCurrency={finance.activeCurrency}
                 privacyMode={privacyMode}
                 searchQuery={searchQuery}
@@ -2149,6 +2189,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         categories={finance.categories}
         activeCurrency={finance.activeCurrency}
         privacyMode={privacyMode}
+        exchangeRate={finance.exchangeRate}
         getCategoryIconName={getCategoryIconName}
         onSave={finance.handleSaveRoutine}
         onDelete={finance.handleDeleteRoutine}
@@ -2207,7 +2248,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         return (
           <TxDetailModal
             transaction={latestSelectedTx}
-            categoryIcon={latestSelectedTx ? finance.getCategoryIconName(latestSelectedTx.category, latestSelectedTx.type) : ''}
+            categoryIcon={
+              latestSelectedTx
+                ? finance.getCategoryIconName(latestSelectedTx.category, latestSelectedTx.type, {
+                    merchantName: latestSelectedTx.merchantName,
+                    notes: latestSelectedTx.notes,
+                  })
+                : ''
+            }
             pocketName={latestSelectedTx ? finance.getPocketName(latestSelectedTx.pocketId) : undefined}
             wallets={finance.wallets}
             pockets={finance.pockets}
@@ -2243,7 +2291,12 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       {/* Modal 5b: Record Lent Repayment */}
       <RecordLentRepaymentModal
         visible={modals.repaymentModalVisible}
-        parentTransaction={modals.repaymentParentTx}
+        parentTransaction={
+          modals.repaymentParentTx
+            ? finance.transactions.find((t) => t.id === modals.repaymentParentTx?.id) ||
+              modals.repaymentParentTx
+            : null
+        }
         wallets={finance.wallets}
         getUnallocated={finance.getUnallocated}
         privacyMode={privacyMode}
@@ -2332,6 +2385,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         cardSkin={modals.newAccCardSkin}
         privacyMode={privacyMode}
         lockCurrency={modals.returnModal === 'manual' && Boolean(modals.editingTransaction)}
+        exchangeRate={finance.exchangeRate}
         onChangeName={modals.setNewAccName}
         onChangeType={modals.setNewAccType}
         onChangeCurrency={modals.setNewAccCurrency}
@@ -2350,12 +2404,27 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               cardSkin: modals.newAccCardSkin,
             });
             if (retModal === 'statement') {
-              modals.setStatementTargetWalletId(createdId);
+              const stCurr = modals.statementData?.currency;
+              if (!stCurr || modals.newAccCurrency === stCurr) {
+                modals.setStatementTargetWalletId(createdId);
+              }
             } else if (retModal === 'manual') {
               if (!modals.editingTransaction) {
                 modals.setSelectedWalletId(createdId);
                 modals.setSelectedPocketId('');
-                modals.setManCurrency(modals.newAccCurrency);
+                if (modals.manCurrency !== modals.newAccCurrency) {
+                  if (modals.manAmount) {
+                    modals.setManAmount(
+                      convertAmountInputForCurrency(
+                        modals.manAmount,
+                        modals.manCurrency,
+                        modals.newAccCurrency,
+                        finance.exchangeRate
+                      )
+                    );
+                  }
+                  modals.setManCurrency(modals.newAccCurrency);
+                }
               } else if (modals.newAccCurrency === modals.manCurrency) {
                 modals.setSelectedWalletId(createdId);
                 modals.setSelectedPocketId('');
@@ -2406,12 +2475,26 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }}
         onSelectCategory={(cat) => {
           if (modals.returnModal === 'manual') {
+            const ed = modals.editingTransaction;
+            const isTypeLocked = Boolean(
+              ed && (ed.lentParentTxId || (ed.lentRepaidAmount || 0) > 0)
+            );
+            if (isTypeLocked && cat.type !== modals.manType) {
+              modals.showAlert(
+                'Transaction Type Locked',
+                'This linked loan or repayment transaction cannot switch between Expense and Income.',
+                undefined,
+                'info'
+              );
+              return;
+            }
             modals.setManType(cat.type);
             modals.setManCategory(cat.name);
             modals.closeCategoryManager();
           }
         }}
         onDeleteCategory={finance.handleDeleteCategory}
+        onUpdateCategory={finance.handleUpdateCategory}
         onClose={modals.closeCategoryManager}
       />
 
@@ -2584,6 +2667,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         activeCurrency={finance.activeCurrency}
         plan={modals.selectedAllocationPlan}
         privacyMode={privacyMode}
+        exchangeRate={finance.exchangeRate}
         onSave={async (plan) => {
           const ok = await finance.handleSaveAllocationPlan(plan);
           if (ok) modals.closeAllocationPlan();

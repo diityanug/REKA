@@ -79,8 +79,8 @@ export const MonthPickerModal: React.FC<MonthPickerModalProps> = ({
     return currentYear;
   });
 
-  // Sync view year when modal opens or selectedMonth changes
-  useSyncOnChange([visible, selectedMonth, currentYear], () => {
+  // Sync view year only when modal opens or selectedMonth changes (never overwrite on midnight/year tick)
+  useSyncOnChange([visible, selectedMonth], () => {
     if (!visible) return;
     if (selectedMonth && selectedMonth !== 'all') {
       const parts = selectedMonth.split('-');

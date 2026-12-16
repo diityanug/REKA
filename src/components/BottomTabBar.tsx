@@ -31,6 +31,13 @@ const AnimatedNavTabItem: React.FC<NavTabItemProps> = React.memo(({
     }).start();
   }, [active, activeAnim]);
 
+  useEffect(() => {
+    return () => {
+      pressScale.stopAnimation();
+      activeAnim.stopAnimation();
+    };
+  }, [pressScale, activeAnim]);
+
   const iconScale = activeAnim.interpolate({
     inputRange: [0, 1],
     outputRange: [1, 1.08],
@@ -91,6 +98,8 @@ const AnimatedNavTabItem: React.FC<NavTabItemProps> = React.memo(({
             active && styles.navTabLabelActive,
           ]}
           numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.8}
         >
           {label}
         </Text>
@@ -117,6 +126,13 @@ export const BottomTabBar = React.memo<BottomTabBarProps>(({
   const keyboardHeight = useKeyboardHeight();
   const [fabScale] = useState(() => new Animated.Value(1));
   const [fabRotate] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    return () => {
+      fabScale.stopAnimation();
+      fabRotate.stopAnimation();
+    };
+  }, [fabScale, fabRotate]);
 
   // Prevent Android adjustResize from pushing the floating nav bar up over search results
   if (keyboardHeight > 0) return null;

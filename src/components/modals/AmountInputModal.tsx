@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
+  ScrollView,
   View,
   Text,
   TextInput,
@@ -345,7 +346,12 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
         onClose={onClose}
       />
 
-      <View style={[styles.sheetContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}>
+      <ScrollView
+        bounces={false}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[styles.sheetContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
+      >
         {/* Interactive Display Card with Native Cursor, Paste & Live Math Preview */}
         <View
           style={[
@@ -688,7 +694,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             </>
           )}
         </TouchableOpacity>
-      </View>
+      </ScrollView>
     </BottomSheetModal>
   );
 };

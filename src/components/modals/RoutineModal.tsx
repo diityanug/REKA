@@ -30,6 +30,7 @@ import {
   RoutineItem,
   TransactionType,
   CurrencyType,
+  CategoryIconContext,
   filterSelectableCategories,
 } from '../../types';
 import { PAYMENT_METHODS } from '../../constants/presets';
@@ -42,6 +43,7 @@ import {
   formatCurrency,
   parseAmount,
   formatCurrencyNumberForInput,
+  convertAmountInputForCurrency,
   roundCurrencyAmount,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
@@ -66,7 +68,12 @@ interface RoutineModalProps {
   categories: Category[];
   activeCurrency: CurrencyType;
   privacyMode: boolean;
-  getCategoryIconName: (category: string, type?: TransactionType) => string;
+  exchangeRate?: number;
+  getCategoryIconName: (
+    category: string,
+    type?: TransactionType,
+    context?: CategoryIconContext
+  ) => string;
   onSave: (routine: RoutineBundle) => Promise<boolean> | boolean;
   onDelete?: (routineId: string) => Promise<boolean> | boolean;
   onClose: (options?: { skipReturn?: boolean }) => void;
@@ -105,6 +112,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
   categories,
   activeCurrency,
   privacyMode,
+  exchangeRate,
   getCategoryIconName,
   onSave,
   onDelete,
@@ -241,12 +249,17 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
         const w = walletById.get(it.walletId);
         const curr: CurrencyType = w?.currency || activeCurrency;
         const maxDigits = curr === 'IDR' ? 13 : 9;
+        const itemType: TransactionType = it.type === 'income' ? 'income' : 'expense';
+        const validCats = itemType === 'income' ? incomeCategories : expenseCategories;
+        const matchedCat = validCats.find(
+          (c) => c.name.toLowerCase() === (it.category || '').trim().toLowerCase()
+        );
         return {
           id: it.id,
           merchantName: it.merchantName,
           amountStr: it.amount > 0 ? formatCurrencyNumberForInput(it.amount, curr, maxDigits) : '',
-          type: it.type === 'income' ? 'income' : 'expense',
-          category: it.category || 'Others',
+          type: itemType,
+          category: matchedCat ? matchedCat.name : validCats[0]?.name || 'Others',
           walletId: w ? w.id : defaultWallet?.id || '',
           pocketId:
             w && it.pocketId && pockets.some((p) => p.id === it.pocketId && p.walletId === w.id)
@@ -667,7 +680,10 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                     ]}
                   >
                     <CategoryIcon
-                      name={getCategoryIconName(item.category, item.type)}
+                      name={getCategoryIconName(item.category, item.type, {
+                        merchantName: item.merchantName,
+                        notes: item.notes,
+                      })}
                       size={16}
                       color={item.type === 'income' ? Palette.success : Palette.primary}
                     />
@@ -884,7 +900,11 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                     }}
                     activeOpacity={0.8}
                     accessibilityRole="button"
-                    accessibilityLabel={`Item amount, ${draft.amountStr || '0'} ${draftCurr}`}
+                    accessibilityLabel={
+                      privacyMode
+                        ? 'Item amount, hidden in privacy mode'
+                        : `Item amount, ${draft.amountStr || '0'} ${draftCurr}`
+                    }
                   >
                     <View style={styles.currPrefixPill}>
                       <Text style={styles.currPrefixText}>
@@ -900,7 +920,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                       adjustsFontSizeToFit
                       minimumFontScale={0.68}
                     >
-                      {draft.amountStr || '0'}
+                      {privacyMode && draft.amountStr ? '••••••' : (draft.amountStr || '0')}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -1155,9 +1175,11 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                                 walletById.get(pickerItem.walletId)?.currency || activeCurrency;
                               const nextAmountStr =
                                 prevCurr !== w.currency && pickerItem.amountStr
-                                  ? formatCurrencyNumberForInput(
-                                      parseAmount(pickerItem.amountStr, prevCurr),
-                                      w.currency
+                                  ? convertAmountInputForCurrency(
+                                      pickerItem.amountStr,
+                                      prevCurr,
+                                      w.currency,
+                                      exchangeRate
                                     )
                                   : pickerItem.amountStr;
                               updateEditingDraft({
@@ -1793,6 +1815,7 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
   },
   pickerScroll: {
+    flexShrink: 1,
     maxHeight: 420,
   },
   pickerScrollContent: {

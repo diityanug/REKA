@@ -228,7 +228,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [cycleChevronAnim] = useState(() => new Animated.Value(0));
   const spinLoopRef = useRef<Animated.CompositeAnimation | null>(null);
 
-  const isDbBusy = importing || pickingFile || undoing || seedingDummy || wiping;
+  const isDbBusy =
+    importing ||
+    pickingFile ||
+    undoing ||
+    seedingDummy ||
+    wiping ||
+    exporting ||
+    exportingCSV ||
+    exportingPDF;
 
   useSyncOnChange([visible], () => {
     if (!visible) {
@@ -285,7 +293,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
   const handleExportPDF = async () => {
-    if (!onExportStatementPdf || exportingPDF) return;
+    if (!onExportStatementPdf || isDbBusy) return;
     setExportingPDF(true);
     try {
       await onExportStatementPdf();
@@ -634,12 +642,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   });
 
   return (
-    <BottomSheetModal
-      visible={visible}
-      onClose={onClose}
-      fullPage={true}
-      presentation="push"
-    >
+    <>
+      <BottomSheetModal
+        visible={visible}
+        onClose={onClose}
+        fullPage={true}
+        presentation="push"
+      >
       <ModalHeader
         title="Settings"
         onClose={onClose}
@@ -1232,6 +1241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </Text>
         </ScrollView>
       </BottomSheetModal>
+    </BottomSheetModal>
 
       <CustomAlertModal
         visible={alertConfig.visible}
@@ -1242,7 +1252,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         type={alertConfig.type}
         onClose={hideAlert}
       />
-    </BottomSheetModal>
+    </>
   );
 };
 

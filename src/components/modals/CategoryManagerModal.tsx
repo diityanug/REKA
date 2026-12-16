@@ -7,12 +7,14 @@ import {
   StyleSheet,
   Keyboard,
   ActivityIndicator,
+  useWindowDimensions,
 } from 'react-native';
 import { StableTextInput } from '../StableTextInput';
-import { Plus, Check, Trash2 } from 'lucide-react-native';
+import { Plus, Check, Trash2, Pencil } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { Category, TransactionType, filterSelectableCategories } from '../../types';
 import { AppHaptics } from '../../utils/haptics';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { CategoryIcon, AVAILABLE_ICONS, CATEGORY_ICON_GROUPS } from '../CategoryIcon';
@@ -30,10 +32,249 @@ interface CategoryManagerModalProps {
   onChangeName: (name: string) => void;
   onChangeIcon: (icon: string) => void;
   onCreateCategory: () => void | Promise<void>;
+  onUpdateCategory?: (params: {
+    id: string;
+    icon: string;
+    name?: string;
+  }) => Promise<boolean>;
   onSelectCategory: (cat: Category) => void;
   onDeleteCategory: (id: string, name: string) => void;
   onClose: () => void;
 }
+
+function defaultGroupKeyForCategory(name: string): string {
+  const n = name.trim().toLowerCase();
+  if (
+    n.includes('transport') ||
+    n.includes('vehicle') ||
+    n.includes('fuel') ||
+    n.includes('travel') ||
+    n.includes('commute') ||
+    n.includes('ojol') ||
+    n.includes('train') ||
+    n.includes('kereta') ||
+    n.includes('motor') ||
+    n.includes('bus')
+  ) {
+    return 'traffic';
+  }
+  if (
+    n.includes('bill') ||
+    n.includes('utilit') ||
+    n.includes('subscri') ||
+    n.includes('electric') ||
+    n.includes('water') ||
+    n.includes('internet') ||
+    n.includes('tax') ||
+    n.includes('insurance')
+  ) {
+    return 'utilities';
+  }
+  if (n.includes('food') || n.includes('dining') || n.includes('coffee') || n.includes('snack')) {
+    return 'food';
+  }
+  if (n.includes('shop')) return 'shopping';
+  if (n.includes('housing') || n.includes('kpr') || n.includes('rent')) return 'kpr';
+  if (n.includes('health') || n.includes('medical') || n.includes('fitness') || n.includes('gym')) {
+    return 'medical';
+  }
+  if (n.includes('personal')) return 'personal';
+  if (n.includes('family') || n.includes('charity')) return 'family';
+  if (n.includes('entertain')) return 'entertainment';
+  if (n.includes('educat')) return 'education';
+  if (n.includes('pet')) return 'pet';
+  if (n.includes('saving') || n.includes('invest')) return 'savings';
+  if (
+    n.includes('salary') ||
+    n.includes('bonus') ||
+    n.includes('interest') ||
+    n.includes('allowance') ||
+    n.includes('freelance') ||
+    n.includes('business') ||
+    n.includes('gift')
+  ) {
+    return 'income';
+  }
+  return 'all';
+}
+
+interface CategoryIconGridPickerProps {
+  selectedGroupKey: string;
+  onSelectGroupKey: (key: string) => void;
+  selectedIcon: string;
+  onSelectIcon: (icon: string) => void;
+  activeTint: string;
+  required?: boolean;
+  compact?: boolean;
+}
+
+const ICON_COLUMNS = 6;
+const ICON_MIN_GAP = 8;
+
+const CategoryIconGridPicker: React.FC<CategoryIconGridPickerProps> = ({
+  selectedGroupKey,
+  onSelectGroupKey,
+  selectedIcon,
+  onSelectIcon,
+  activeTint,
+  required = false,
+  compact = false,
+}) => {
+  const { width: screenWidth } = useWindowDimensions();
+  const [gridWidth, setGridWidth] = React.useState<number>(() =>
+    Math.max(screenWidth - (compact ? 64 : 44) - 20, 220)
+  );
+
+  const displayedIcons = React.useMemo(() => {
+    if (selectedGroupKey === 'all') return AVAILABLE_ICONS;
+    const group = CATEGORY_ICON_GROUPS.find((g) => g.key === selectedGroupKey);
+    return group ? group.icons : AVAILABLE_ICONS;
+  }, [selectedGroupKey]);
+
+  const iconRows = React.useMemo(() => {
+    const rows: string[][] = [];
+    for (let i = 0; i < displayedIcons.length; i += ICON_COLUMNS) {
+      rows.push(displayedIcons.slice(i, i + ICON_COLUMNS));
+    }
+    return rows;
+  }, [displayedIcons]);
+
+  const cellWidth = React.useMemo(() => {
+    const baseW = Math.max(gridWidth, 220);
+    return Math.max(
+      Math.floor((baseW - (ICON_COLUMNS - 1) * ICON_MIN_GAP) / ICON_COLUMNS),
+      32
+    );
+  }, [gridWidth]);
+
+  return (
+    <>
+      <Text style={[styles.inputLabel, { marginTop: compact ? 8 : 14 }]}>
+        Select Icon Category
+      </Text>
+      <ScrollView
+        horizontal={true}
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.groupChipsRow}
+      >
+        <TouchableOpacity
+          style={[
+            styles.groupChip,
+            selectedGroupKey === 'all' && [
+              styles.groupChipActive,
+              { backgroundColor: activeTint, borderColor: activeTint },
+            ],
+          ]}
+          onPress={() => {
+            AppHaptics.selection();
+            onSelectGroupKey('all');
+          }}
+        >
+          <Text
+            style={[
+              styles.groupChipText,
+              selectedGroupKey === 'all' && styles.groupChipTextActive,
+            ]}
+          >
+            All
+          </Text>
+        </TouchableOpacity>
+        {CATEGORY_ICON_GROUPS.map((grp) => {
+          const isGrpActive = selectedGroupKey === grp.key;
+          return (
+            <TouchableOpacity
+              key={grp.key}
+              style={[
+                styles.groupChip,
+                isGrpActive && [
+                  styles.groupChipActive,
+                  { backgroundColor: activeTint, borderColor: activeTint },
+                ],
+              ]}
+              onPress={() => {
+                AppHaptics.selection();
+                onSelectGroupKey(grp.key);
+              }}
+            >
+              <Text
+                style={[
+                  styles.groupChipText,
+                  isGrpActive && styles.groupChipTextActive,
+                ]}
+              >
+                {grp.name}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
+
+      <Text style={[styles.inputLabel, { marginTop: 10 }]}>
+        Choose Icon {required ? <Text style={styles.requiredStar}>*</Text> : null}
+      </Text>
+      <View
+        style={[styles.iconScrollBox, compact && { height: 210 }]}
+        onLayout={(e) => {
+          const w = Math.round(e.nativeEvent.layout.width - 20);
+          if (w > 0 && Math.abs(w - gridWidth) > 1) {
+            setGridWidth(w);
+          }
+        }}
+      >
+        <ScrollView
+          style={styles.iconScrollView}
+          contentContainerStyle={styles.iconGridContent}
+          nestedScrollEnabled={true}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {iconRows.map((row, rowIndex) => (
+            <View key={`row-${rowIndex}`} style={styles.iconRow}>
+              {row.map((ic) => {
+                const active = selectedIcon === ic;
+                return (
+                  <TouchableOpacity
+                    key={ic}
+                    style={[
+                      styles.iconCell,
+                      { width: cellWidth, height: cellWidth },
+                      active && {
+                        backgroundColor: activeTint,
+                        borderColor: activeTint,
+                      },
+                    ]}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      onSelectIcon(ic);
+                    }}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel={ic}
+                    accessibilityState={{ selected: active }}
+                  >
+                    <CategoryIcon
+                      name={ic}
+                      size={Math.min(22, Math.floor(cellWidth * 0.48))}
+                      color={active ? Palette.white : Palette.body}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+              {row.length < ICON_COLUMNS &&
+                Array.from({ length: ICON_COLUMNS - row.length }).map((_, i) => (
+                  <View
+                    key={`placeholder-${i}`}
+                    style={{ width: cellWidth, height: cellWidth }}
+                  />
+                ))}
+            </View>
+          ))}
+        </ScrollView>
+      </View>
+    </>
+  );
+};
 
 export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   visible,
@@ -47,12 +288,28 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
   onChangeName,
   onChangeIcon,
   onCreateCategory,
+  onUpdateCategory,
   onSelectCategory,
   onDeleteCategory,
   onClose,
 }) => {
   const [selectedGroupKey, setSelectedGroupKey] = React.useState<string>('all');
   const [saving, setSaving] = React.useState<boolean>(false);
+  const [editingCatId, setEditingCatId] = React.useState<string | null>(null);
+  const [editCatName, setEditCatName] = React.useState<string>('');
+  const [editCatIcon, setEditCatIcon] = React.useState<string>('');
+  const [editGroupKey, setEditGroupKey] = React.useState<string>('all');
+  const [savingEdit, setSavingEdit] = React.useState<boolean>(false);
+
+  useSyncOnChange([visible, activeType], () => {
+    setSelectedGroupKey('all');
+    setSaving(false);
+    setEditingCatId(null);
+    setEditCatName('');
+    setEditCatIcon('');
+    setEditGroupKey('all');
+    setSavingEdit(false);
+  });
   const expenseCategories = React.useMemo(
     () => filterSelectableCategories(categories, 'expense'),
     [categories]
@@ -76,11 +333,41 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
     }
   };
 
-  const displayedIcons = React.useMemo(() => {
-    if (selectedGroupKey === 'all') return AVAILABLE_ICONS;
-    const group = CATEGORY_ICON_GROUPS.find((g) => g.key === selectedGroupKey);
-    return group ? group.icons : AVAILABLE_ICONS;
-  }, [selectedGroupKey]);
+  const openInlineEditor = (cat: Category) => {
+    AppHaptics.light();
+    if (editingCatId === cat.id) {
+      Keyboard.dismiss();
+      setEditingCatId(null);
+      return;
+    }
+    if (showAddForm) {
+      onToggleAddForm(false);
+    }
+    setEditingCatId(cat.id);
+    setEditCatName(cat.name);
+    setEditCatIcon(cat.icon);
+    setEditGroupKey(defaultGroupKeyForCategory(cat.name));
+  };
+
+  const submitInlineEdit = async (cat: Category) => {
+    if (!onUpdateCategory || savingEdit) return;
+    if (!editCatIcon.trim()) return;
+    if (!cat.isDefault && !editCatName.trim()) return;
+    Keyboard.dismiss();
+    setSavingEdit(true);
+    try {
+      const ok = await onUpdateCategory({
+        id: cat.id,
+        icon: editCatIcon,
+        name: cat.isDefault ? undefined : editCatName.trim(),
+      });
+      if (ok) {
+        setEditingCatId(null);
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   return (
     <BottomSheetModal
@@ -144,6 +431,7 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
                   style={styles.openCreatorBtn}
                   onPress={() => {
                     AppHaptics.light();
+                    setEditingCatId(null);
                     onToggleAddForm(true);
                   }}
                   activeOpacity={0.85}
@@ -173,99 +461,14 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
                     onSubmitEditing={Keyboard.dismiss}
                   />
 
-                  <Text style={[styles.inputLabel, { marginTop: 14 }]}>
-                    Select Icon Category
-                  </Text>
-                  <ScrollView
-                    horizontal={true}
-                    showsHorizontalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={styles.groupChipsRow}
-                  >
-                    <TouchableOpacity
-                      style={[
-                        styles.groupChip,
-                        selectedGroupKey === 'all' && [styles.groupChipActive, { backgroundColor: activeTint, borderColor: activeTint }],
-                      ]}
-                      onPress={() => {
-                        AppHaptics.selection();
-                        setSelectedGroupKey('all');
-                      }}
-                    >
-                      <Text
-                        style={[
-                          styles.groupChipText,
-                          selectedGroupKey === 'all' && styles.groupChipTextActive,
-                        ]}
-                      >
-                        All
-                      </Text>
-                    </TouchableOpacity>
-                    {CATEGORY_ICON_GROUPS.map((grp) => {
-                      const isGrpActive = selectedGroupKey === grp.key;
-                      return (
-                        <TouchableOpacity
-                          key={grp.key}
-                          style={[
-                            styles.groupChip,
-                            isGrpActive && [styles.groupChipActive, { backgroundColor: activeTint, borderColor: activeTint }],
-                          ]}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            setSelectedGroupKey(grp.key);
-                          }}
-                        >
-                          <Text
-                            style={[
-                              styles.groupChipText,
-                              isGrpActive && styles.groupChipTextActive,
-                            ]}
-                          >
-                            {grp.name}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
-
-                  <Text style={[styles.inputLabel, { marginTop: 10 }]}>
-                    Choose Icon <Text style={styles.requiredStar}>*</Text>
-                  </Text>
-                  <View style={styles.iconScrollBox}>
-                    <ScrollView
-                      style={styles.iconScrollView}
-                      contentContainerStyle={styles.iconGrid}
-                      nestedScrollEnabled={true}
-                      keyboardShouldPersistTaps="handled"
-                      showsVerticalScrollIndicator={false}
-                    >
-                      {displayedIcons.map((ic) => {
-                        const active = newCatIcon === ic;
-                        return (
-                          <TouchableOpacity
-                            key={ic}
-                            style={[
-                              styles.iconCell,
-                              active && {
-                                backgroundColor: activeTint,
-                                borderColor: activeTint,
-                              },
-                            ]}
-                            onPress={() => {
-                              AppHaptics.selection();
-                              onChangeIcon(ic);
-                            }}
-                          >
-                            <CategoryIcon
-                              name={ic}
-                              size={20}
-                              color={active ? Palette.white : Palette.body}
-                            />
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
+                  <CategoryIconGridPicker
+                    selectedGroupKey={selectedGroupKey}
+                    onSelectGroupKey={setSelectedGroupKey}
+                    selectedIcon={newCatIcon}
+                    onSelectIcon={onChangeIcon}
+                    activeTint={activeTint}
+                    required={true}
+                  />
 
                   <View style={styles.inlineActionRow}>
                     <TouchableOpacity
@@ -310,31 +513,149 @@ export const CategoryManagerModal: React.FC<CategoryManagerModalProps> = ({
               {filteredCategories.map((cat) => {
                 const tint = cat.type === 'expense' ? Palette.primary : Palette.accentTeal;
                 const softBg = cat.type === 'expense' ? '#FDF0ED' : '#EBF7F4';
-                return (
-                  <View key={cat.id} style={styles.listCard}>
-                    <TouchableOpacity
-                      style={styles.listCardLeft}
-                      onPress={() => onSelectCategory(cat)}
-                      activeOpacity={0.75}
-                    >
-                      <View style={[styles.listIconBox, { backgroundColor: softBg }]}>
-                        <CategoryIcon name={cat.icon} size={20} color={tint} />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.listCardName}>{cat.name}</Text>
-                        <Text style={styles.listCardMeta}>
-                          {cat.isDefault ? 'Standard' : 'Custom'}
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
+                const isEditing = editingCatId === cat.id;
+                const canSaveEdit =
+                  !savingEdit &&
+                  !!editCatIcon.trim() &&
+                  (cat.isDefault ? true : !!editCatName.trim());
 
-                    <TouchableOpacity
-                      style={styles.deleteBtn}
-                      onPress={() => onDeleteCategory(cat.id, cat.name)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Trash2 size={16} color={Palette.error} />
-                    </TouchableOpacity>
+                return (
+                  <View
+                    key={cat.id}
+                    style={[
+                      styles.listCard,
+                      isEditing && { borderColor: tint },
+                    ]}
+                  >
+                    <View style={styles.listCardRow}>
+                      <TouchableOpacity
+                        style={styles.listCardLeft}
+                        onPress={() => onSelectCategory(cat)}
+                        activeOpacity={0.75}
+                      >
+                        <View style={[styles.listIconBox, { backgroundColor: softBg }]}>
+                          <CategoryIcon
+                            name={isEditing ? editCatIcon : cat.icon}
+                            size={20}
+                            color={tint}
+                          />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.listCardName}>
+                            {isEditing && !cat.isDefault && editCatName.trim()
+                              ? editCatName.trim()
+                              : cat.name}
+                          </Text>
+                          <Text style={styles.listCardMeta}>
+                            {cat.isDefault ? 'Standard' : 'Custom'}
+                          </Text>
+                        </View>
+                      </TouchableOpacity>
+
+                      <View style={styles.listCardActions}>
+                        {onUpdateCategory ? (
+                          <TouchableOpacity
+                            style={[
+                              styles.editBtn,
+                              isEditing && { backgroundColor: softBg },
+                            ]}
+                            onPress={() => openInlineEditor(cat)}
+                            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Edit ${cat.name}`}
+                          >
+                            <Pencil
+                              size={16}
+                              color={isEditing ? tint : Palette.muted}
+                            />
+                          </TouchableOpacity>
+                        ) : null}
+                        <TouchableOpacity
+                          style={styles.deleteBtn}
+                          onPress={() => onDeleteCategory(cat.id, cat.name)}
+                          hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Delete ${cat.name}`}
+                        >
+                          <Trash2 size={16} color={Palette.error} />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    {isEditing ? (
+                      <View style={styles.inlineEditPanel}>
+                        {!cat.isDefault ? (
+                          <>
+                            <Text style={styles.inputLabel}>
+                              Category Name <Text style={styles.requiredStar}>*</Text>
+                            </Text>
+                            <StableTextInput
+                              style={styles.textInputBox}
+                              placeholder="Category name"
+                              placeholderTextColor={Palette.mutedSoft}
+                              value={editCatName}
+                              onChangeText={setEditCatName}
+                              maxLength={30}
+                              returnKeyType="done"
+                              onSubmitEditing={Keyboard.dismiss}
+                            />
+                          </>
+                        ) : null}
+
+                        <CategoryIconGridPicker
+                          selectedGroupKey={editGroupKey}
+                          onSelectGroupKey={setEditGroupKey}
+                          selectedIcon={editCatIcon}
+                          onSelectIcon={setEditCatIcon}
+                          activeTint={tint}
+                          compact={true}
+                        />
+
+                        <View style={styles.inlineActionRow}>
+                          <TouchableOpacity
+                            style={styles.cancelBtn}
+                            onPress={() => {
+                              Keyboard.dismiss();
+                              setEditingCatId(null);
+                            }}
+                          >
+                            <Text style={styles.cancelText}>Cancel</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.saveBtn,
+                              { backgroundColor: tint },
+                              !canSaveEdit && { opacity: 0.5 },
+                            ]}
+                            onPress={() => submitInlineEdit(cat)}
+                            disabled={!canSaveEdit}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Save ${cat.name}`}
+                            accessibilityState={{ disabled: !canSaveEdit, busy: savingEdit }}
+                          >
+                            {savingEdit ? (
+                              <>
+                                <ActivityIndicator
+                                  size="small"
+                                  color={Palette.white}
+                                  style={{ marginRight: 6 }}
+                                />
+                                <Text style={styles.saveText}>Saving...</Text>
+                              </>
+                            ) : (
+                              <>
+                                <Check
+                                  size={16}
+                                  color={Palette.white}
+                                  style={{ marginRight: 6 }}
+                                />
+                                <Text style={styles.saveText}>Save Changes</Text>
+                              </>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ) : null}
                   </View>
                 );
               })}
@@ -456,9 +777,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   iconScrollBox: {
-    height: 235,
+    height: 240,
+    maxHeight: 280,
     backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
     padding: 10,
@@ -467,15 +789,16 @@ const styles = StyleSheet.create({
   iconScrollView: {
     flex: 1,
   },
-  iconGrid: {
+  iconGridContent: {
+    paddingBottom: 4,
+  },
+  iconRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    paddingBottom: 8,
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
   },
   iconCell: {
-    width: 46,
-    height: 46,
     borderRadius: 12,
     backgroundColor: Palette.white,
     borderWidth: 1,
@@ -527,15 +850,32 @@ const styles = StyleSheet.create({
     color: Palette.ink,
   },
   listCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     backgroundColor: Palette.white,
     borderRadius: 14,
     padding: 12,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: Palette.hairline,
+  },
+  listCardRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  listCardActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  editBtn: {
+    padding: 6,
+    borderRadius: 8,
+  },
+  inlineEditPanel: {
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: Palette.hairline,
   },
   listCardLeft: {
     flexDirection: 'row',

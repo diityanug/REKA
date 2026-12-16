@@ -3,6 +3,8 @@
  * Keeps `EXPO_PUBLIC_*` environment lookups static so Metro/Expo can inline them at build time.
  */
 
+import { getTodayDateStr } from '../utils/formatters';
+
 export const CANDIDATE_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash-lite',
@@ -194,18 +196,166 @@ export function getGeminiScannerConfig() {
 
 const MAX_SAFE_AI_AMOUNT = 1e13;
 
+const SUPPORTED_NON_USD_DOLLAR_PREFIXES = ['S$', 'A$', 'C$', 'HK$', 'NZ$', 'NT$', 'B$'];
+const FOREIGN_CURRENCY_SYMBOL_MAP: Record<string, string> = {
+  'S$': 'SGD',
+  'A$': 'AUD',
+  'C$': 'CAD',
+  'HK$': 'HKD',
+  'NZ$': 'NZD',
+  'NT$': 'TWD',
+  '€': 'EUR',
+  '£': 'GBP',
+  '¥': 'JPY',
+  '₩': 'KRW',
+  '฿': 'THB',
+  '₱': 'PHP',
+  '₹': 'INR',
+  'RM': 'MYR',
+};
+
 /**
- * Normalizes AI-extracted currency values (both numeric and formatted strings) safely.
+ * Normalizes a model-returned currency indicator into REKA's supported ledger currencies
+ * (`IDR` or `USD`) while flagging any non-IDR/USD foreign ISO currency code detected.
  */
-export function parseSafeAmount(val: unknown, currency: 'IDR' | 'USD' = 'IDR'): number {
+export function normalizeAiCurrency(rawCurrency: unknown): {
+  currency: 'IDR' | 'USD';
+  detectedForeignCurrency?: string;
+} {
+  const cleaned = String(rawCurrency || '').trim();
+  if (!cleaned) return { currency: 'IDR' };
+  const upper = cleaned.toUpperCase();
+
+  if (
+    upper === 'IDR' ||
+    upper === 'RP' ||
+    upper === 'RP.' ||
+    upper === 'RUPIAH' ||
+    upper === 'INDONESIAN RUPIAH'
+  ) {
+    return { currency: 'IDR' };
+  }
+
+  for (const sym of SUPPORTED_NON_USD_DOLLAR_PREFIXES) {
+    if (upper.startsWith(sym) || upper === sym) {
+      return {
+        currency: 'IDR',
+        detectedForeignCurrency: FOREIGN_CURRENCY_SYMBOL_MAP[sym] || sym,
+      };
+    }
+  }
+
+  if (
+    upper === 'USD' ||
+    upper === 'US$' ||
+    upper === '$' ||
+    upper === 'US DOLLAR' ||
+    upper === 'US DOLLARS' ||
+    upper === 'USD ($)'
+  ) {
+    return { currency: 'USD' };
+  }
+
+  for (const [sym, iso] of Object.entries(FOREIGN_CURRENCY_SYMBOL_MAP)) {
+    if (upper === sym || upper.startsWith(sym)) {
+      return { currency: 'IDR', detectedForeignCurrency: iso };
+    }
+  }
+
+  const isoMatch = /\b([A-Z]{3})\b/.exec(upper);
+  if (isoMatch) {
+    const code = isoMatch[1];
+    if (code === 'IDR' || code === 'USD') {
+      return { currency: code };
+    }
+    return { currency: 'IDR', detectedForeignCurrency: code };
+  }
+
+  return {
+    currency: 'IDR',
+    detectedForeignCurrency: upper.slice(0, 12),
+  };
+}
+
+/**
+ * Parses an AI-returned date string strictly (rejecting calendar overflows like `2026-02-30`
+ * and unrealistic future dates beyond `today + allowFutureDays`), falling back to local today.
+ */
+export function sanitizeAiDateStr(raw?: unknown, allowFutureDays: number = 1): string {
+  const todayStr = getTodayDateStr();
+  if (!raw) return todayStr;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return todayStr;
+
+  const todayDate = new Date();
+  todayDate.setHours(0, 0, 0, 0);
+  const maxFutureMs = new Date(
+    todayDate.getFullYear(),
+    todayDate.getMonth(),
+    todayDate.getDate() + Math.max(0, allowFutureDays)
+  ).getTime();
+
+  const validateYmd = (y: number, m: number, d: number): string | null => {
+    if (y < 1990 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const candidate = new Date(y, m - 1, d);
+    if (
+      candidate.getFullYear() !== y ||
+      candidate.getMonth() !== m - 1 ||
+      candidate.getDate() !== d
+    ) {
+      return null;
+    }
+    if (candidate.getTime() > maxFutureMs) return null;
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+
+  // Explicit YYYY-MM-DD (or YYYY-MM-DDTHH:mm...) validated before native Date to avoid silent V8 rollover
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[T\s])/.exec(trimmed);
+  if (isoMatch) {
+    return validateYmd(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]),
+      Number(isoMatch[3])
+    ) || todayStr;
+  }
+
+  // Fallback for textual dates (e.g. "12 Oct 2026")
+  const parsed = new Date(trimmed);
+  if (!isNaN(parsed.getTime())) {
+    return (
+      validateYmd(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate()) ||
+      todayStr
+    );
+  }
+
+  return todayStr;
+}
+
+/**
+ * Normalizes AI-extracted currency values (both numeric and US/EU/ID formatted strings) safely.
+ * Pass `allowSigned = true` only for fields that legally represent overdrafts/signed balances.
+ */
+export function parseSafeAmount(
+  val: unknown,
+  currency: 'IDR' | 'USD' = 'IDR',
+  allowSigned: boolean = false
+): number {
   if (typeof val === 'number') {
     if (!Number.isFinite(val) || Math.abs(val) > MAX_SAFE_AI_AMOUNT) return 0;
-    return currency === 'IDR'
-      ? Math.round(Math.abs(val))
-      : Math.round(Math.abs(val) * 100) / 100;
+    const signedVal = allowSigned ? val : Math.abs(val);
+    const rounded =
+      currency === 'IDR'
+        ? Math.round(signedVal)
+        : Math.round(signedVal * 100) / 100;
+    return Object.is(rounded, -0) ? 0 : rounded;
   }
   if (!val) return 0;
   let str = String(val).trim();
+  const isNegative =
+    allowSigned &&
+    (/^[\u2212-]/.test(str) || /-$/.test(str) || /^\(.*\)$/.test(str));
+  const sign = isNegative ? -1 : 1;
+
   if (currency === 'IDR') {
     // Strip trailing sen/decimal cents (.00, ,00, .50) before stripping dots
     str = str.replace(/[.,]\d{1,2}$/, '');
@@ -213,13 +363,48 @@ export function parseSafeAmount(val: unknown, currency: 'IDR' | 'USD' = 'IDR'): 
     if (!cleaned || cleaned.length > 14) return 0;
     const parsed = parseInt(cleaned, 10);
     if (!Number.isFinite(parsed) || Math.abs(parsed) > MAX_SAFE_AI_AMOUNT) return 0;
-    return Math.abs(parsed);
+    const result = Math.abs(parsed) * sign;
+    return Object.is(result, -0) ? 0 : result;
   }
-  const cleaned = str.replace(/,/g, '').replace(/[^0-9.]/g, '');
-  if (!cleaned) return 0;
-  const parsed = parseFloat(cleaned);
+
+  // Handle US ("1,250.50") vs EU/ID ("1.250,50" or "12,50") formats accurately for USD
+  const numericPart = str.replace(/[^0-9.,]/g, '');
+  if (!numericPart) return 0;
+
+  const lastDot = numericPart.lastIndexOf('.');
+  const lastComma = numericPart.lastIndexOf(',');
+  let normalized = numericPart;
+
+  if (lastDot !== -1 && lastComma !== -1) {
+    if (lastComma > lastDot) {
+      // EU/ID style: "1.250,50"
+      normalized = numericPart.replace(/\./g, '').replace(',', '.');
+    } else {
+      // US style: "1,250.50"
+      normalized = numericPart.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    const commaCount = (numericPart.match(/,/g) || []).length;
+    if (commaCount === 1 && /,\d{1,2}$/.test(numericPart)) {
+      // Single decimal comma: "12,50" -> "12.50"
+      normalized = numericPart.replace(',', '.');
+    } else {
+      // Thousands grouping commas: "1,250" or "1,250,000"
+      normalized = numericPart.replace(/,/g, '');
+    }
+  } else if (lastDot !== -1) {
+    const dotCount = (numericPart.match(/\./g) || []).length;
+    if (dotCount > 1) {
+      normalized = /\.\d{1,2}$/.test(numericPart)
+        ? numericPart.replace(/\.(?=.*\.)/g, '')
+        : numericPart.replace(/\./g, '');
+    }
+  }
+
+  const parsed = parseFloat(normalized);
   if (!Number.isFinite(parsed) || Math.abs(parsed) > MAX_SAFE_AI_AMOUNT) return 0;
-  return Math.round(Math.abs(parsed) * 100) / 100;
+  const result = (Math.round(Math.abs(parsed) * 100) / 100) * sign;
+  return Object.is(result, -0) ? 0 : result;
 }
 
 /**

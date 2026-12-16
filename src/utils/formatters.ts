@@ -155,12 +155,29 @@ export const getNextMonthKey = (currentKey?: string): string => {
   return `${y}-${String(m).padStart(2, '0')}`;
 };
 
-export const formatDateTime = (timestamp: string): string => {
-  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(timestamp.trim());
-  const date = dateOnlyMatch
-    ? new Date(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3]), 0, 0, 0)
-    : new Date(timestamp);
-  if (isNaN(date.getTime())) return timestamp;
+export const formatDateTime = (timestamp?: string): string => {
+  if (!timestamp || typeof timestamp !== 'string') return '';
+  const trimmed = timestamp.trim();
+  if (!trimmed) return '';
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  let date: Date;
+  if (dateOnlyMatch) {
+    const y = Number(dateOnlyMatch[1]);
+    const m = Number(dateOnlyMatch[2]);
+    const d = Number(dateOnlyMatch[3]);
+    date = new Date(y, m - 1, d, 0, 0, 0);
+    if (
+      isNaN(date.getTime()) ||
+      date.getFullYear() !== y ||
+      date.getMonth() !== m - 1 ||
+      date.getDate() !== d
+    ) {
+      return timestamp;
+    }
+  } else {
+    date = new Date(trimmed);
+    if (isNaN(date.getTime())) return timestamp;
+  }
   const day = date.getDate();
   const months = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -347,6 +364,7 @@ export const parseAmount = (value: string, currency: CurrencyType = 'IDR'): numb
     const res = evaluateMathExpression(strippedCurrency, currency);
     return Number.isFinite(res) ? res : 0;
   }
+  const isExplicitNegative = /^-\s*\d|-\s*(?:Rp|IDR|US\$|\$)|-\s*$/i.test(strippedCurrency);
   const numericCore = str.replace(/^(?:[^0-9.]|\.(?!\d))+/, '').replace(/[^0-9]+$/, '');
   if (!numericCore) return 0;
   if (currency === 'IDR') {
@@ -355,11 +373,14 @@ export const parseAmount = (value: string, currency: CurrencyType = 'IDR'): numb
       : numericCore;
     const cleaned = intOnly.replace(/\./g, '').replace(/[^0-9]/g, '');
     const parsed = parseInt(cleaned, 10);
-    return isNaN(parsed) ? 0 : parsed;
+    if (isNaN(parsed)) return 0;
+    return isExplicitNegative && parsed > 0 ? -parsed : parsed;
   }
   const normalizedUsd = parsePastedAmountInput(numericCore, 'USD', 13);
   const parsed = parseFloat(normalizedUsd);
-  return isNaN(parsed) ? 0 : Math.round(parsed * 100) / 100;
+  if (isNaN(parsed)) return 0;
+  const rounded = Math.round(parsed * 100) / 100;
+  return isExplicitNegative && rounded > 0 ? -rounded : rounded;
 };
 
 /**
@@ -448,8 +469,19 @@ export const getCurrentMonthKey = (): string => {
 // Extract local YYYY-MM-DD from an ISO timestamp, falling back to today's local date
 export const getDateStrFromTimestamp = (timestamp?: string): string => {
   if (!timestamp) return getTodayDateStr();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(timestamp)) return timestamp;
-  const date = new Date(timestamp);
+  const trimmed = timestamp.trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    const check = new Date(y, m - 1, d);
+    if (check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d) {
+      return trimmed;
+    }
+    return getTodayDateStr();
+  }
+  const date = new Date(trimmed);
   if (isNaN(date.getTime())) return getTodayDateStr();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 };

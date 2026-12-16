@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -23,6 +23,7 @@ import {
   Pocket,
   TransactionType,
   CurrencyType,
+  CategoryIconContext,
 } from '../../types';
 import { RunRoutineItemInput } from '../../services/database';
 import {
@@ -50,7 +51,11 @@ interface RunRoutineModalProps {
   wallets: Wallet[];
   pockets: Pocket[];
   privacyMode: boolean;
-  getCategoryIconName: (category: string, type?: TransactionType) => string;
+  getCategoryIconName: (
+    category: string,
+    type?: TransactionType,
+    context?: CategoryIconContext
+  ) => string;
   onRun: (
     routineId: string,
     targetDateStr: string,
@@ -80,6 +85,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   const [datePickerVisible, setDatePickerVisible] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [running, setRunning] = useState<boolean>(false);
+  const runningRef = useRef<boolean>(false);
 
   const walletById = useMemo(() => {
     const map = new Map<string, Wallet>();
@@ -96,11 +102,13 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   useSyncOnChange([visible, routine?.id], () => {
     if (!visible) {
       setDatePickerVisible(false);
+      runningRef.current = false;
       setRunning(false);
       return;
     }
     setTargetDate(todayStr);
     setDatePickerVisible(false);
+    runningRef.current = false;
     setRunning(false);
     if (routine) {
       const validIds = new Set<string>();
@@ -167,7 +175,8 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   };
 
   const executeRun = async () => {
-    if (running || checkedItems.length === 0) return;
+    if (running || runningRef.current || checkedItems.length === 0) return;
+    runningRef.current = true;
     setRunning(true);
     try {
       const payload: RunRoutineItemInput[] = checkedItems.map((it, idx) => {
@@ -191,12 +200,13 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
         onClose();
       }
     } finally {
+      runningRef.current = false;
       setRunning(false);
     }
   };
 
   const handlePressLog = () => {
-    if (running || checkedItems.length === 0) return;
+    if (running || runningRef.current || checkedItems.length === 0) return;
 
     // Consistent negative-balance confirmation across all touched accounts
     const deltaByWallet = new Map<string, number>();
@@ -445,7 +455,10 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
                   ]}
                 >
                   <CategoryIcon
-                    name={getCategoryIconName(item.category, item.type)}
+                    name={getCategoryIconName(item.category, item.type, {
+                      merchantName: item.merchantName,
+                      notes: item.notes,
+                    })}
                     size={17}
                     color={isIncome ? Palette.success : Palette.primary}
                   />
@@ -465,7 +478,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
                       adjustsFontSizeToFit
                       minimumFontScale={0.75}
                     >
-                      {isIncome ? '+ ' : '- '}
+                      {privacyMode ? '' : isIncome ? '+ ' : '- '}
                       {formatCurrency(item.amount, wallet?.currency || 'IDR', privacyMode)}
                     </Text>
                   </View>

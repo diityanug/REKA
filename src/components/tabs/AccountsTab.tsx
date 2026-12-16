@@ -97,6 +97,8 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
             onCreateAllocationPlan();
           }}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Create allocation plan"
         >
           <View style={styles.emptyPlanIconCircle}>
             <Layers size={22} color={Palette.primary} />
@@ -129,7 +131,7 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
       <View style={[styles.sectionHeaderRow, styles.accountsSectionHeader]}>
         <View style={styles.titleWithIcon}>
           <CreditCard size={16} color={Palette.primary} style={{ marginRight: 8 }} />
-          <Text style={styles.sectionHeaderTitle}>Your Accounts</Text>
+          <Text style={styles.sectionHeaderTitle} numberOfLines={1}>Your Accounts</Text>
         </View>
         {wallets.length > 0 ? (
           <View style={styles.accountsHeaderActions}>
@@ -137,7 +139,7 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
               style={styles.viewModeChip}
               onPress={handleToggleViewMode}
               activeOpacity={0.75}
-              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 3 }}
               accessibilityRole="button"
               accessibilityLabel={`Switch to ${viewMode === 'stack' ? 'list' : 'wallet stack'} view`}
             >
@@ -158,7 +160,7 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
                   onOpenManageOrder();
                 }}
                 activeOpacity={0.75}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                hitSlop={{ top: 8, bottom: 8, left: 3, right: 8 }}
                 accessibilityRole="button"
                 accessibilityLabel="Reorder accounts"
               >
@@ -283,12 +285,16 @@ const styles = StyleSheet.create({
   titleWithIcon: {
     flexDirection: 'row',
     alignItems: 'center',
+    flex: 1,
+    minWidth: 0,
+    marginRight: 8,
   },
   sectionHeaderTitle: {
     ...Typography.subheading,
     fontSize: 15,
     fontWeight: '700',
     color: Palette.ink,
+    flexShrink: 1,
   },
   newPlanLink: {
     ...Typography.caption,

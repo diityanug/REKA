@@ -41,54 +41,15 @@ import {
   computeSafetyRunway,
   computeMomComparison,
   computeBudgetPacing,
-  buildGroupedDonutSlices,
   CategoryBreakdownItem,
 } from '../../utils/analytics';
+import { getDistinctCategoryColor } from '../../utils/colors';
 import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { AppHaptics } from '../../utils/haptics';
 import { CategoryIcon } from '../CategoryIcon';
 import { DonutChart } from '../DonutChart';
 import { TrendChart, TrendPoint } from '../TrendChart';
 import { AnimatedProgressBar } from '../MotionPrimitives';
-
-// High-contrast, WCAG AA separated category colors (ordered so adjacent donut slices never look similar)
-const DISTINCT_CATEGORY_PALETTE = [
-  '#1D4ED8', // Cobalt Blue
-  '#B91C1C', // Crimson Red
-  '#047857', // Deep Emerald
-  '#B45309', // Deep Amber
-  '#6D28D9', // Deep Purple
-  '#0E7490', // Deep Cyan
-  '#C2410C', // Burnt Orange
-  '#3F6212', // Moss Green
-  '#0F766E', // Deep Teal
-  '#A21CAF', // Deep Orchid
-  '#78350F', // Espresso Brown
-  '#334155', // Charcoal Slate
-  '#1E3A8A', // Dark Navy
-  '#15803D', // Forest Green
-  '#92400E', // Dark Ochre
-  '#1E293B', // Graphite Slate
-];
-
-const hslToHex = (h: number, s: number, l: number): string => {
-  const sat = s / 100;
-  const light = l / 100;
-  const k = (n: number) => (n + h / 30) % 12;
-  const a = sat * Math.min(light, 1 - light);
-  const f = (n: number) =>
-    Math.round(255 * (light - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))));
-  return `#${[f(0), f(8), f(4)].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
-};
-
-const getDistinctCategoryColor = (index: number): string => {
-  if (index < DISTINCT_CATEGORY_PALETTE.length) {
-    return DISTINCT_CATEGORY_PALETTE[index];
-  }
-  const hue = Math.round(((index - DISTINCT_CATEGORY_PALETTE.length + 1) * 137.508 + 25) % 360);
-  const lightness = index % 2 === 0 ? 34 : 40;
-  return hslToHex(hue, 72, lightness);
-};
 
 interface AnalyticsTabProps {
   transactions: Transaction[];
@@ -430,7 +391,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           ? Palette.surfaceSoft
           : '#EBF7F4';
 
-  // Level 3: Category Breakdown (Donut capped at Top 4 + Others; full expandable list below)
+  // Level 3: Category Breakdown (Donut displays all categories; list below starts compact at Top 5 + Show all)
   const categoryBreakdown = useMemo<CategoryBreakdownItem[]>(() => {
     const map: Record<string, { amount: number; count: number }> = {};
     let total = 0;
@@ -466,8 +427,14 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     [categoryBreakdown, activeCurrency]
   );
 
-  const groupedDonut = useMemo(
-    () => buildGroupedDonutSlices(categoryBreakdown, 4),
+  const donutSlices = useMemo(
+    () =>
+      categoryBreakdown.map((item) => ({
+        label: item.category,
+        value: item.amount,
+        percentage: item.percentage,
+        color: item.color,
+      })),
     [categoryBreakdown]
   );
 
@@ -586,6 +553,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                     AppHaptics.selection();
                     onCurrencyChange(curr);
                   }}
+                  hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
                   activeOpacity={0.75}
                   accessibilityRole="button"
                   accessibilityState={{ selected: active }}
@@ -846,7 +814,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           <View style={styles.metricTextCol}>
             <Text style={styles.metricTitle}>Safety Runway</Text>
             <Text style={styles.metricSubtitle}>
-              {summary.runway.basisLabel} · Target 3–6 months
+              {privacyMode ? 'Hidden in privacy mode' : `${summary.runway.basisLabel} · Target 3–6 months`}
             </Text>
           </View>
           <Text
@@ -862,7 +830,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         <View style={styles.metricRow}>
           <View style={styles.metricTextCol}>
             <Text style={styles.metricTitle}>Daily Average Spend</Text>
-            <Text style={styles.metricSubtitle}>{summary.dailyAvgSubtitle}</Text>
+            <Text style={styles.metricSubtitle}>
+              {privacyMode ? 'Hidden in privacy mode' : summary.dailyAvgSubtitle}
+            </Text>
           </View>
           <Text
             style={styles.metricValue}
@@ -1007,7 +977,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                 </Text>
               </View>
               <View style={styles.budgetSummaryRow}>
-                <Text style={styles.budgetSummaryLabel}>{budgetPacing.dailyMetricLabel}</Text>
+                <Text style={styles.budgetSummaryLabel}>
+                  {privacyMode ? 'Daily pace' : budgetPacing.dailyMetricLabel}
+                </Text>
                 <Text
                   style={styles.budgetSummaryValue}
                   numberOfLines={1}
@@ -1023,12 +995,13 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
             {categoryBudgetRows.length > 0 ? (
               <View style={styles.catBudgetSection}>
                 <Text style={styles.subSectionLabel}>
-                  By Category ({categoryBudgetRows.length})
+                  {privacyMode ? 'By Category (••)' : `By Category (${categoryBudgetRows.length})`}
                 </Text>
 
                 <View style={styles.catBudgetList}>
                   {categoryBudgetRows.map((row, idx) => {
-                    const isLast = idx === categoryBudgetRows.length - 1 && unbudgetedSpent <= 0;
+                    const isLast =
+                      idx === categoryBudgetRows.length - 1 && (privacyMode || unbudgetedSpent <= 0);
                     const rowColor = privacyMode
                       ? Palette.muted
                       : row.remaining < 0
@@ -1115,7 +1088,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                     );
                   })}
 
-                  {unbudgetedSpent > 0 ? (
+                  {!privacyMode && unbudgetedSpent > 0 ? (
                     <View style={styles.unbudgetedRow}>
                       <View style={styles.catBudgetIdentity}>
                         <View
@@ -1172,7 +1145,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       </View>
 
       {/* ================================================================= */}
-      {/* LEVEL 3: CATEGORY BREAKDOWN (Top 4 + Others Donut & Full List)    */}
+      {/* LEVEL 3: CATEGORY BREAKDOWN (All-Slice Donut & Expandable List)   */}
       {/* ================================================================= */}
       <View style={styles.sectionHeaderRow}>
         <Text style={styles.sectionHeaderTitle}>Category Breakdown</Text>
@@ -1238,20 +1211,17 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
             const visibleItems = showAllBreakdown
               ? categoryBreakdown
               : categoryBreakdown.slice(0, 5);
-            const focusedItem = selectedBreakdownCategory
-              ? categoryBreakdown.find((it) => it.category === selectedBreakdownCategory) || null
-              : null;
-            const donutSelectedLabel = focusedItem
-              ? groupedDonut.othersCategories.has(focusedItem.category)
-                ? groupedDonut.othersLabel
-                : focusedItem.category
-              : null;
+            const focusedItem =
+              !privacyMode && selectedBreakdownCategory
+                ? categoryBreakdown.find((it) => it.category === selectedBreakdownCategory) || null
+                : null;
+            const donutSelectedLabel = focusedItem ? focusedItem.category : null;
 
             return (
               <>
                 <View style={styles.donutWrap}>
                   <DonutChart
-                    data={groupedDonut.slices}
+                    data={donutSlices}
                     size={200}
                     strokeWidth={22}
                     privacyMode={privacyMode}
@@ -1279,16 +1249,18 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                         ? privacyMode
                           ? '••% of total'
                           : `${focusedItem.percentage.toFixed(1)}% of total`
-                        : `${categoryBreakdown.length} ${
-                            categoryBreakdown.length === 1 ? 'category' : 'categories'
-                          }`
+                        : privacyMode
+                          ? '•• categories'
+                          : `${categoryBreakdown.length} ${
+                              categoryBreakdown.length === 1 ? 'category' : 'categories'
+                            }`
                     }
                   />
                   <Text style={styles.donutHint}>
-                    {focusedItem
-                      ? 'Tap center or row again to reset'
-                      : groupedDonut.othersCategories.size > 0
-                        ? 'Top 4 shown on ring · Tap a row to focus'
+                    {privacyMode
+                      ? 'Details hidden in privacy mode'
+                      : focusedItem
+                        ? 'Tap center or row again to reset'
                         : 'Tap a category to focus'}
                   </Text>
                 </View>
@@ -1306,6 +1278,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                           isFocused && { backgroundColor: `${item.color}10` },
                           focusedItem && !isFocused && { opacity: 0.58 },
                         ]}
+                        disabled={privacyMode}
                         onPress={() => {
                           AppHaptics.selection();
                           setSelectedBreakdownCategory((prev) =>
@@ -1314,8 +1287,12 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                         }}
                         activeOpacity={0.78}
                         accessibilityRole="button"
-                        accessibilityLabel={`${item.category}, ${item.count} transactions`}
-                        accessibilityState={{ selected: isFocused }}
+                        accessibilityLabel={
+                          privacyMode
+                            ? `${item.category}, hidden in privacy mode`
+                            : `${item.category}, ${item.count} transactions`
+                        }
+                        accessibilityState={{ selected: isFocused, disabled: privacyMode }}
                       >
                         <View
                           style={[
@@ -1359,7 +1336,9 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
 
                           <View style={styles.categoryMetaRow}>
                             <Text style={styles.categoryTxCount}>
-                              {item.count} {item.count === 1 ? 'transaction' : 'transactions'}
+                              {privacyMode
+                                ? '•• tx'
+                                : `${item.count} ${item.count === 1 ? 'transaction' : 'transactions'}`}
                             </Text>
                             <View
                               style={[styles.sharePill, { backgroundColor: `${item.color}16` }]}
@@ -1939,6 +1918,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.ink,
     flex: 1,
+    minWidth: 0,
   },
   pctChip: {
     paddingHorizontal: 8,
@@ -2130,6 +2110,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.ink,
     flex: 1,
+    minWidth: 0,
   },
   categoryAmount: {
     ...Typography.mono,

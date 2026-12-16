@@ -56,7 +56,7 @@ Rules:
    - Expense categories (use when "type" is "expense"): "Food & Dining", "Coffee & Snacks", "Transport", "Vehicle & Fuel", "Shopping", "Housing & KPR", "Bills & Utilities", "Subscriptions", "Health & Medical", "Fitness & Gym", "Personal", "Family", "Charity & Gifts", "Entertainment", "Travel", "Education", "Insurance & Tax", "Others".
    - Income categories (use when "type" is "income"): "Salary", "Freelance / Business", "Bonus", "Investments", "Interest", "Allowance", "Gift", "Others".
 5. "type": "expense" for purchases/transfers sent, or "income" for incoming funds/deposits.
-6. "currency": Detect whether the currency is "IDR" (Rupiah, Rp) or "USD" (Dollar, $).
+6. "currency": 3-letter ISO currency code printed on the receipt (usually "IDR" for Rupiah/Rp or "USD" for US Dollar/$; return the printed ISO code like "SGD" or "EUR" if it is another currency).
 7. "paymentMethod": Choose strictly one of: "QRIS", "Bank Transfer", "Virtual Account", "Debit Card", "Credit Card", "E-Wallet", "Cash", or "E-Money". Never return bare "Transfer" (use "Bank Transfer").
 8. "items": Extract ALL purchased products, services, or line items shown on the receipt as an array of objects:
    - "name": Clean item description / product name
@@ -76,7 +76,7 @@ const RECEIPT_SCHEMA = {
     category: { type: 'STRING' },
     type: { type: 'STRING', enum: ['expense', 'income'] },
     totalAmount: { type: 'NUMBER' },
-    currency: { type: 'STRING', enum: ['IDR', 'USD'] },
+    currency: { type: 'STRING' },
     paymentMethod: { type: 'STRING' },
     taxAmount: { type: 'NUMBER' },
     discountAmount: { type: 'NUMBER' },
@@ -113,10 +113,10 @@ Rules:
 1. "bankName": Clean official short name of the bank, card issuer, or e-wallet (e.g. "SeaBank", "BCA", "Mandiri", "BNI", "BRI", "Bank Jago", "Blu", "Jenius", "BSI", "CIMB", "GoPay", "ShopeePay", "OVO", "DANA").
 2. "accountNumber": Account number or last 4 digits shown on the statement (or "" if not visible).
 3. "accountType": One of "Bank", "E-Wallet", "Credit Card", or "E-Money".
-4. "currency": "IDR" (Rupiah) or "USD" (US Dollar).
+4. "currency": 3-letter ISO currency code shown on the statement (usually "IDR" or "USD"; return the printed ISO code like "SGD" or "EUR" if another currency).
 5. "periodLabel": Statement period if shown (e.g. "Oct 2026" or "01 Oct - 31 Oct 2026"), or "".
-6. "openingBalance": Opening/starting balance number if shown, otherwise 0.
-7. "closingBalance": Ending/closing balance number if shown, otherwise 0.
+6. "openingBalance": Opening/starting balance number if shown (keep negative sign for overdrafts), otherwise 0.
+7. "closingBalance": Ending/closing balance number if shown (keep negative sign for overdrafts), otherwise 0.
 8. "transactions": Array of ALL transactions listed in the statement (skip "Saldo Awal" / "Opening Balance" summary rows that are not actual transactions):
    - "merchantName": Clean, human-readable merchant, recipient, sender, or transaction title. Strip noisy bank codes like "TRSF E-BANKING DB 1204/FTSCY/WS95031" or "QRIS 001928" and keep the meaningful name (e.g. "Tokopedia", "Indomaret", "Transfer ke Budi", "Bunga Tabungan SeaBank", "Pajak Bunga", "ShopeePay Top Up").
    - "transactionDate": Date of the transaction in YYYY-MM-DD format. If only DD/MM is shown, infer the year from the statement period or current year.
@@ -141,7 +141,7 @@ const STATEMENT_SCHEMA = {
       type: 'STRING',
       enum: ['Bank', 'E-Wallet', 'Credit Card', 'E-Money'],
     },
-    currency: { type: 'STRING', enum: ['IDR', 'USD'] },
+    currency: { type: 'STRING' },
     periodLabel: { type: 'STRING' },
     openingBalance: { type: 'NUMBER' },
     closingBalance: { type: 'NUMBER' },
@@ -214,8 +214,8 @@ function isPlausibleBase64(value) {
  */
 function decodeBase64PrefixBytes(base64Str, maxBytes = 16) {
   try {
-    const cleanHead = base64Str.slice(0, 64).replace(/\s+/g, '');
-    const usableLen = Math.floor(Math.min(cleanHead.length, 32) / 4) * 4;
+    const cleanHead = base64Str.replace(/\s+/g, '').slice(0, Math.ceil((maxBytes * 4) / 3) + 8);
+    const usableLen = Math.floor(cleanHead.length / 4) * 4;
     if (usableLen < 8) return null;
     const bin = atob(cleanHead.slice(0, usableLen));
     const bytes = new Uint8Array(Math.min(bin.length, maxBytes));
@@ -228,7 +228,55 @@ function decodeBase64PrefixBytes(base64Str, maxBytes = 16) {
   }
 }
 
+function isValidTextBytes(bytes) {
+  if (!bytes || bytes.length === 0) return false;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    // Reject NUL and non-whitespace ASCII control bytes (binary headers like PNG/PDF/PE/ELF)
+    if (b === 0x00 || (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d)) {
+      return false;
+    }
+  }
+  try {
+    // Allow trailing multi-byte UTF-8 sequence cut off cleanly on prefix slices by trimming <= 3 continuation bytes
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    // If prefix slice cut a multi-byte UTF-8 character at the boundary, strip up to 3 trailing continuation bytes
+    for (let trim = 1; trim <= 3 && bytes.length - trim >= 4; trim++) {
+      const last = bytes[bytes.length - trim];
+      if ((last & 0xc0) === 0x80 || (last & 0xc0) === 0xc0) {
+        try {
+          new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytes.length - trim));
+          return true;
+        } catch {
+          // continue trimming boundary bytes
+        }
+      }
+    }
+    return false;
+  }
+}
+
+function decodeBase64Utf8Text(base64Str) {
+  const clean = base64Str.replace(/\s+/g, '');
+  const bin = atob(clean);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    const code = bin.charCodeAt(i);
+    if (code === 0x00 || (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d)) {
+      throw new Error('Invalid binary byte in text statement.');
+    }
+    bytes[i] = code;
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
 function matchesDeclaredMime(base64Str, mimeType) {
+  if (mimeType === 'text/csv' || mimeType === 'text/plain') {
+    const textPrefixBytes = decodeBase64PrefixBytes(base64Str, 512);
+    return isValidTextBytes(textPrefixBytes);
+  }
   const bytes = decodeBase64PrefixBytes(base64Str, 16);
   if (!bytes || bytes.length < 8) return false;
 
@@ -466,16 +514,46 @@ function buildGeminiTask(body) {
         text: `Untrusted CSV / Text Statement Content (filename: ${safeFileName}):\n${textContent}`,
       });
     } else if (base64) {
-      if (base64.length > MAX_STATEMENT_BASE64_CHARS) {
-        return {
-          errorResponse: jsonResponse({ error: 'Statement file exceeds maximum allowed size.' }, 413),
-        };
+      const isTextStatement = mimeType === 'text/csv' || mimeType === 'text/plain';
+      if (isTextStatement) {
+        const maxTextBase64Chars = Math.ceil((MAX_STATEMENT_TEXT_CHARS * 4) / 3) + 64;
+        if (base64.length > maxTextBase64Chars) {
+          return {
+            errorResponse: jsonResponse({ error: 'Statement text exceeds maximum allowed size.' }, 413),
+          };
+        }
+        if (!isPlausibleBase64(base64) || !matchesDeclaredMime(base64, mimeType)) {
+          return { errorResponse: jsonResponse({ error: 'Invalid or mismatched statement file format.' }, 400) };
+        }
+        let decodedText = '';
+        try {
+          decodedText = decodeBase64Utf8Text(base64).trim();
+        } catch {
+          return { errorResponse: jsonResponse({ error: 'Invalid or non-UTF-8 statement text payload.' }, 400) };
+        }
+        if (!decodedText) {
+          return { errorResponse: jsonResponse({ error: 'Missing e-Statement file content.' }, 400) };
+        }
+        if (decodedText.length > MAX_STATEMENT_TEXT_CHARS) {
+          return {
+            errorResponse: jsonResponse({ error: 'Statement text exceeds maximum allowed size.' }, 413),
+          };
+        }
+        parts.push({
+          text: `Untrusted CSV / Text Statement Content (filename: ${safeFileName}):\n${decodedText}`,
+        });
+      } else {
+        if (base64.length > MAX_STATEMENT_BASE64_CHARS) {
+          return {
+            errorResponse: jsonResponse({ error: 'Statement file exceeds maximum allowed size.' }, 413),
+          };
+        }
+        if (!isPlausibleBase64(base64) || !matchesDeclaredMime(base64, mimeType)) {
+          return { errorResponse: jsonResponse({ error: 'Invalid or mismatched statement file format.' }, 400) };
+        }
+        parts.push({ text: 'Extract all transactions from the attached statement file.' });
+        parts.push({ inlineData: { data: base64, mimeType } });
       }
-      if (!isPlausibleBase64(base64) || !matchesDeclaredMime(base64, mimeType)) {
-        return { errorResponse: jsonResponse({ error: 'Invalid or mismatched statement file format.' }, 400) };
-      }
-      parts.push({ text: 'Extract all transactions from the attached statement file.' });
-      parts.push({ inlineData: { data: base64, mimeType } });
     } else {
       return { errorResponse: jsonResponse({ error: 'Missing e-Statement file content.' }, 400) };
     }

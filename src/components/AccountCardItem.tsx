@@ -41,6 +41,7 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
   const displayName = w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
   const resolvedSkin = resolveCardSkin(w);
   const badgeColor = resolvedSkin.gradient[0] || w.color;
+  const badgeIconColor = resolvedSkin.isDarkBackground ? Palette.white : resolvedSkin.primaryText;
 
   if (variant === 'horizontal') {
     return (
@@ -55,7 +56,7 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
         <View style={styles.cardTop}>
           <View style={styles.cardTopLeft}>
             <View style={[styles.smallIconBox, { backgroundColor: badgeColor }]}>
-              {renderWalletIcon(w.type, 13, Palette.white)}
+              {renderWalletIcon(w.type, 13, badgeIconColor)}
             </View>
             <Text style={styles.typeLabel} numberOfLines={1}>
               {w.type}
@@ -103,10 +104,10 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
       <View style={styles.fullTopRow}>
         <View style={styles.fullLeft}>
           <View style={[styles.largeIconBox, { backgroundColor: badgeColor }]}>
-            {renderWalletIcon(w.type, 20, Palette.white)}
+            {renderWalletIcon(w.type, 20, badgeIconColor)}
           </View>
           <View style={styles.fullTextCol}>
-            <Text style={styles.fullTitle} numberOfLines={1} ellipsizeMode="tail">
+            <Text style={styles.fullTitle} numberOfLines={2} ellipsizeMode="tail">
               {displayName}
             </Text>
             <View style={styles.fullSubRow}>

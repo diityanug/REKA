@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
@@ -72,6 +72,37 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
   const pressDelayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didShrinkRef = useRef<boolean>(false);
 
+  const resetPressVisuals = useCallback(() => {
+    if (pressDelayTimerRef.current) {
+      clearTimeout(pressDelayTimerRef.current);
+      pressDelayTimerRef.current = null;
+    }
+    if (didShrinkRef.current) {
+      didShrinkRef.current = false;
+      scaleAnim.stopAnimation();
+      opacityAnim.stopAnimation();
+      Animated.parallel([
+        Animated.spring(scaleAnim, {
+          toValue: 1,
+          speed: 26,
+          bounciness: 5,
+          useNativeDriver: true,
+        }),
+        Animated.timing(opacityAnim, {
+          toValue: 1,
+          duration: 140,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    }
+  }, [scaleAnim, opacityAnim]);
+
+  useEffect(() => {
+    if (disabled) {
+      resetPressVisuals();
+    }
+  }, [disabled, resetPressVisuals]);
+
   useEffect(() => {
     return () => {
       if (pressDelayTimerRef.current) {
@@ -84,6 +115,8 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
 
   const triggerShrink = () => {
     didShrinkRef.current = true;
+    scaleAnim.stopAnimation();
+    opacityAnim.stopAnimation();
     Animated.parallel([
       Animated.spring(scaleAnim, {
         toValue: scaleTo,
@@ -183,11 +216,13 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
   );
   const [renderVisible, setRenderVisible] = useState<boolean>(active);
   const [prevActive, setPrevActive] = useState<boolean>(active);
+  const [transitionDir, setTransitionDir] = useState<number>(direction);
   const [isTransitioning, setIsTransitioning] = useState<boolean>(active && direction !== 0);
   const wasActiveRef = useRef<boolean>(active && direction === 0);
 
   if (active !== prevActive) {
     setPrevActive(active);
+    setTransitionDir(direction);
     setIsTransitioning(true);
     if (active && !renderVisible) {
       setRenderVisible(true);
@@ -202,7 +237,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
     slideOffset.stopAnimation();
 
     if (active) {
-      slideOffset.setValue(direction === 0 ? 0 : direction > 0 ? 14 : -14);
+      slideOffset.setValue(transitionDir === 0 ? 0 : transitionDir > 0 ? 14 : -14);
       progress.setValue(0);
       const enterAnim = Animated.parallel([
         Animated.timing(progress, {
@@ -227,7 +262,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
         enterAnim.stop();
       };
     } else {
-      const exitTargetX = direction === 0 ? 0 : direction > 0 ? -10 : 10;
+      const exitTargetX = transitionDir === 0 ? 0 : transitionDir > 0 ? -10 : 10;
       const exitAnim = Animated.parallel([
         Animated.timing(progress, {
           toValue: 0,
@@ -252,7 +287,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
         exitAnim.stop();
       };
     }
-  }, [active, direction, progress, slideOffset]);
+  }, [active, transitionDir, progress, slideOffset]);
 
   return (
     <Animated.View

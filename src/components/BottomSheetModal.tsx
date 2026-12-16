@@ -205,7 +205,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
           fullPage && [styles.sheetFullPage, { paddingTop: insets.top }],
           isPush && styles.sheetPushShadow,
           height && !fullPage ? { height } : null,
-          maxHeight && !fullPage ? { maxHeight } : null,
+          maxHeight && !fullPage ? { maxHeight } : !fullPage ? { maxHeight: '90%' } : null,
           sheetStyle,
           animatedContainerStyle,
         ]}

@@ -146,7 +146,7 @@ export function buildDevDummyBackupJson(): string {
     // Expense (18 — exact 6x3 symmetrical grid)
     { id: 'cat_e_food', name: 'Food & Dining', type: 'expense', icon: 'Utensils', color: '#CC785C', isDefault: true },
     { id: 'cat_e_snacks', name: 'Coffee & Snacks', type: 'expense', icon: 'Coffee', color: '#D97706', isDefault: true },
-    { id: 'cat_e_trans', name: 'Transport', type: 'expense', icon: 'Car', color: '#0284C7', isDefault: true },
+    { id: 'cat_e_trans', name: 'Transport', type: 'expense', icon: 'Route', color: '#0284C7', isDefault: true },
     { id: 'cat_e_veh', name: 'Vehicle & Fuel', type: 'expense', icon: 'Fuel', color: '#EF4444', isDefault: true },
     { id: 'cat_e_shop', name: 'Shopping', type: 'expense', icon: 'ShoppingCart', color: '#EC4899', isDefault: true },
     { id: 'cat_e_house', name: 'Housing & KPR', type: 'expense', icon: 'mci:home-percent-outline', color: '#0EA5E9', isDefault: true },

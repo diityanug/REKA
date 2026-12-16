@@ -15,10 +15,12 @@ import {
   LentStatus,
   CategoryBudgetsMap,
   isReservedTransferCategory,
+  isTransferTransaction,
   filterSelectableCategories,
 } from '../services/database';
 import { ExtractedReceiptData } from '../services/receiptScanner';
 import { BillingCycleConfig } from '../utils/billingCycle';
+import { CategoryIconContext } from '../utils/categoryIconMatch';
 
 export type TabType = 'overview' | 'accounts' | 'history' | 'analytics';
 export type FilterType = 'all' | 'expense' | 'income';
@@ -42,6 +44,8 @@ export {
   LentStatus,
   CategoryBudgetsMap,
   BillingCycleConfig,
+  CategoryIconContext,
   isReservedTransferCategory,
+  isTransferTransaction,
   filterSelectableCategories,
 };

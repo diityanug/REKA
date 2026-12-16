@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { View, Text, Image, StyleSheet, StyleProp, ViewStyle } from 'react-native';
 import Svg, {
   Defs,
@@ -42,6 +42,14 @@ function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
       <Text style={[styles.schemeVisaText, { color: skin.primaryText }]}>VISA</Text>
     );
   }
+  if (scheme === 'gpn') {
+    return (
+      <View style={styles.schemeGpnPill}>
+        <View style={styles.schemeGpnDotRed} />
+        <Text style={styles.schemePillTextDark}>GPN</Text>
+      </View>
+    );
+  }
   if (scheme === 'flazz') {
     return (
       <View style={styles.schemePill}>
@@ -53,6 +61,13 @@ function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
     return (
       <View style={styles.schemePill}>
         <Text style={styles.schemePillTextDark}>TapCash</Text>
+      </View>
+    );
+  }
+  if (scheme === 'brizzi') {
+    return (
+      <View style={styles.schemePill}>
+        <Text style={styles.schemePillTextDark}>BRIZZI</Text>
       </View>
     );
   }
@@ -144,24 +159,21 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
     !imageAsset &&
     !isLeather &&
     skin.finish !== 'pass' &&
+    skin.finish !== 'transit' &&
     skin.scheme !== 'flazz' &&
     skin.scheme !== 'tapcash' &&
+    skin.scheme !== 'brizzi' &&
     skin.scheme !== 'emoney' &&
     (!skin.minimalFront || skin.id === 'blu_debit');
 
   const showContactless =
     !imageAsset &&
     !isLeather &&
-    (skin.finish === 'transit' ||
-      skin.id === 'blu_debit' ||
-      skin.id === 'bca_paspor_blue' ||
-      skin.id === 'bca_paspor_gold' ||
-      skin.id === 'bca_paspor_platinum' ||
-      skin.id === 'jago_visa_purple' ||
-      skin.id === 'jago_visa_yellow' ||
-      skin.id === 'krom_visa');
+    skin.finish !== 'pass' &&
+    skin.scheme !== 'emas';
 
-  const safeSvgId = `skin_${skin.id}_${wallet.id}`.replace(/[^a-zA-Z0-9_]/g, '_');
+  const svgInstanceId = useId();
+  const safeSvgId = `skin_${skin.id}_${svgInstanceId}`.replace(/[^a-zA-Z0-9_]/g, '_');
 
   return (
     <View
@@ -215,7 +227,7 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
               <Stop offset="1" stopColor={skin.gradient[2]} />
             </LinearGradient>
             <LinearGradient id={`${safeSvgId}_sheen`} x1="0" y1="0" x2="0.8" y2="1">
-              <Stop offset="0" stopColor="#FFFFFF" stopOpacity={skin.isDarkBackground ? '0.16' : '0.32'} />
+              <Stop offset="0" stopColor="#FFFFFF" stopOpacity={skin.isDarkBackground ? '0.08' : '0.18'} />
               <Stop offset="0.5" stopColor="#FFFFFF" stopOpacity="0.02" />
               <Stop offset="1" stopColor="#000000" stopOpacity={skin.isDarkBackground ? '0.14' : '0'} />
             </LinearGradient>
@@ -225,13 +237,20 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
 
           {isLeather ? (
             <>
-              {/* Stitched Leather Wallet Surface */}
-              <Rect x={0} y={0} width={cardWidth} height={64} fill="#000000" fillOpacity={0.14} />
+              {/* Stitched Leather Wallet Surface (aligned with peek header boundary) */}
+              <Rect
+                x={0}
+                y={0}
+                width={cardWidth}
+                height={compactPreview ? 48 : CARD_PEEK_HEIGHT}
+                fill="#000000"
+                fillOpacity={0.14}
+              />
               <Line
                 x1={0}
-                y1={64}
+                y1={compactPreview ? 48 : CARD_PEEK_HEIGHT}
                 x2={cardWidth}
-                y2={64}
+                y2={compactPreview ? 48 : CARD_PEEK_HEIGHT}
                 stroke="#1A0E0A"
                 strokeWidth={1.5}
                 strokeOpacity={0.6}
@@ -366,6 +385,8 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
                 { color: imageAsset ? 'rgba(255,255,255,0.9)' : skin.secondaryText },
               ]}
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.82}
             >
               {maskedNumber}
             </Text>
@@ -522,6 +543,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
+  },
+  schemeGpnPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(15,23,42,0.10)',
+  },
+  schemeGpnDotRed: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: '#DC2626',
   },
   schemePillTextDark: {
     fontFamily: FontFamily.sans,

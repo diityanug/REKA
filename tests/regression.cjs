@@ -23,9 +23,11 @@ function loadTsModule(relPath, mocks = {}) {
   const fullPath = path.isAbsolute(relPath) ? relPath : path.join(ROOT, relPath);
   const src = fs.readFileSync(fullPath, 'utf8');
   const transpiled = ts.transpileModule(src, {
+    fileName: fullPath,
     compilerOptions: {
       module: ts.ModuleKind.CommonJS,
       target: ts.ScriptTarget.ES2020,
+      jsx: fullPath.endsWith('.tsx') ? ts.JsxEmit.React : undefined,
     },
   }).outputText;
 
@@ -564,6 +566,69 @@ async function main() {
     assert.strictEqual(futureRunway.basisLabel, 'Selected period');
   });
 
+  await test('Category breakdown renders all categories in DonutChart with distinct WCAG-AA colors & 5-row expand', () => {
+    const colorsMod = loadTsModule('src/utils/colors.ts');
+    assert(colorsMod.DISTINCT_CATEGORY_PALETTE.length >= 18);
+
+    const parseRgb = (hex) => {
+      const clean = hex.replace('#', '');
+      return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+    };
+    const relLumRgb = ([r, g, b]) => {
+      const [lr, lg, lb] = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    };
+    const contrastRgb = (rgb1, rgb2) => {
+      const l1 = relLumRgb(rgb1);
+      const l2 = relLumRgb(rgb2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const mixOverWhite = (rgb, alphaByte) => {
+      const alpha = alphaByte / 255;
+      return rgb.map((v) => Math.round(v * alpha + 255 * (1 - alpha)));
+    };
+    const toLab = (rgb) => {
+      const [lr, lg, lb] = rgb.map((v) => {
+        const s = v / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      let x = (lr * 0.4124 + lg * 0.3576 + lb * 0.1805) / 0.95047;
+      let y = (lr * 0.2126 + lg * 0.7152 + lb * 0.0722) / 1.0;
+      let z = (lr * 0.0193 + lg * 0.1192 + lb * 0.9505) / 1.08883;
+      [x, y, z] = [x, y, z].map((v) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116));
+      return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+    };
+
+    const generated = Array.from({ length: 28 }, (_, i) => colorsMod.getDistinctCategoryColor(i));
+    assert.strictEqual(new Set(generated).size, 28, 'Category colors must be strictly unique');
+
+    const labs = generated.map((hex) => toLab(parseRgb(hex)));
+    for (let i = 0; i < generated.length; i++) {
+      const rgb = parseRgb(generated[i]);
+      assert(contrastRgb(rgb, [255, 255, 255]) >= 4.5, `Color ${i} (${generated[i]}) contrast on white < 4.5`);
+      assert(contrastRgb(rgb, mixOverWhite(rgb, 0x16)) >= 4.5, `Color ${i} (${generated[i]}) sharePill contrast < 4.5`);
+      assert(contrastRgb(rgb, mixOverWhite(rgb, 0x18)) >= 4.5, `Color ${i} (${generated[i]}) iconBox contrast < 4.5`);
+      for (let j = i + 1; j < generated.length; j++) {
+        const dE76 = Math.hypot(
+          labs[i][0] - labs[j][0],
+          labs[i][1] - labs[j][1],
+          labs[i][2] - labs[j][2]
+        );
+        assert(dE76 >= 18.5, `Close category colors ${i}(${generated[i]}) & ${j}(${generated[j]}): dE76=${dE76.toFixed(1)}`);
+      }
+    }
+
+    // Verify AnalyticsTab passes all categories directly into DonutChart & keeps 5-row Show all list
+    const analyticsTabSrc = readRepo('src/components/tabs/AnalyticsTab.tsx');
+    assert(!analyticsTabSrc.includes('buildGroupedDonutSlices'));
+    assert(analyticsTabSrc.includes('data={donutSlices}'));
+    assert(analyticsTabSrc.includes('categoryBreakdown.slice(0, 5)'));
+    assert(analyticsTabSrc.includes('Show all ${categoryBreakdown.length} categories'));
+  });
+
   // ---------------------------------------------------------------------------
   // Suite 4: Daily Routines Helpers, Atomic Runner & Modal Return Stack
   // ---------------------------------------------------------------------------
@@ -652,10 +717,21 @@ async function main() {
     assert.strictEqual(skins.resolveCardSkin({ name: 'BCA Dana Darurat', type: 'Bank' }).id, 'bca_paspor_blue');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Kemas Tabungan', type: 'Bank' }).id, 'generic_bank');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Kartu Kredit', type: 'Credit Card' }).id, 'generic_credit');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'BCA Credit Card', type: 'Credit Card' }).id, 'generic_credit');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'BRI BRIZZI', type: 'E-Money' }).id, 'bri_brizzi');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Topup Prepaid', type: 'E-Money' }).id, 'generic_emoney');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Mandiri e-Money', type: 'E-Money' }).id, 'mandiri_emoney');
     assert.strictEqual(skins.resolveCardSkin({ name: 'BCA Flazz', type: 'E-Money' }).id, 'bca_flazz_gen2');
     assert.strictEqual(skins.resolveCardSkin({ name: 'BNI TapCash', type: 'E-Money' }).id, 'bni_tapcash');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'SeaBank', type: 'Bank' }).id, 'seabank_id');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'neobank', type: 'Bank' }).id, 'neobank_bnc');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'Bank Saqu', type: 'Bank' }).id, 'bank_saqu');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'Jenius SMBC', type: 'Bank' }).id, 'jenius_smbc');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'Superbank', type: 'Bank' }).id, 'superbank_id');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'BSI Syariah', type: 'Bank' }).id, 'bsi_bank');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'LinkAja', type: 'E-Wallet' }).id, 'ewallet_linkaja');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'KMT Commuter', type: 'E-Money' }).id, 'kmt_commuter');
+    assert.strictEqual(skins.resolveCardSkin({ name: 'JakLingko', type: 'E-Money' }).id, 'jaklingko_card');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Pegadaian Emas', type: 'Investment' }).id, 'pegadaian_emas');
     assert.strictEqual(skins.resolveCardSkin({ name: 'Dompet Tunai', type: 'Cash' }).id, 'cash_leather');
     assert.strictEqual(
@@ -718,6 +794,538 @@ async function main() {
     assert(!dbSrc.includes('Available: ${sourcePocket.balance}'));
     assert(!dbSrc.includes('Available: ${fromWallet.balance}'));
     assert(!dbSrc.includes('allocated pocket funds (${allocated})'));
+  });
+
+  await test('Batch A: Account palette AA contrast, sheen AA, History income headers, icons & tab guards hold', () => {
+    const colorsMod = loadTsModule('src/utils/colors.ts');
+    assert.strictEqual(colorsMod.DISTINCT_ACCOUNT_COLORS.length, 20);
+    assert.strictEqual(colorsMod.getDistinctCategoryColor(NaN), colorsMod.DISTINCT_CATEGORY_PALETTE[0]);
+    assert.strictEqual(colorsMod.getDistinctCategoryColor(Infinity), colorsMod.DISTINCT_CATEGORY_PALETTE[0]);
+
+    const parseRgb = (str, bgRgb = [255, 255, 255]) => {
+      if (str.startsWith('#')) {
+        const clean = str.replace('#', '');
+        return [0, 2, 4].map((i) => parseInt(clean.slice(i, i + 2), 16));
+      }
+      const m = str.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/);
+      const [, r, g, b, a = '1'] = m;
+      const alpha = parseFloat(a);
+      return [Number(r), Number(g), Number(b)].map((c, idx) =>
+        Math.round(c * alpha + bgRgb[idx] * (1 - alpha))
+      );
+    };
+    const relLumRgb = ([r, g, b]) => {
+      const [lr, lg, lb] = [r, g, b].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    };
+    const contrastRgb = (rgb1, rgb2) => {
+      const l1 = relLumRgb(rgb1);
+      const l2 = relLumRgb(rgb2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const toLab = (rgb) => {
+      const [lr, lg, lb] = rgb.map((v) => {
+        const s = v / 255;
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      let x = (lr * 0.4124 + lg * 0.3576 + lb * 0.1805) / 0.95047;
+      let y = lr * 0.2126 + lg * 0.7152 + lb * 0.0722;
+      let z = (lr * 0.0193 + lg * 0.1192 + lb * 0.9505) / 1.08883;
+      [x, y, z] = [x, y, z].map((v) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116));
+      return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+    };
+
+    const accLabs = colorsMod.DISTINCT_ACCOUNT_COLORS.map((hex) => toLab(parseRgb(hex)));
+    const surfSoft = parseRgb('#F5F0E8');
+    for (let i = 0; i < colorsMod.DISTINCT_ACCOUNT_COLORS.length; i++) {
+      const rgb = parseRgb(colorsMod.DISTINCT_ACCOUNT_COLORS[i]);
+      assert(contrastRgb(rgb, surfSoft) >= 4.5, `Account color ${i} fails 4.5:1 on surfaceSoft`);
+      for (let j = i + 1; j < colorsMod.DISTINCT_ACCOUNT_COLORS.length; j++) {
+        const dE = Math.hypot(
+          accLabs[i][0] - accLabs[j][0],
+          accLabs[i][1] - accLabs[j][1],
+          accLabs[i][2] - accLabs[j][2]
+        );
+        assert(dE >= 19, `Account colors ${i} & ${j} too close: dE76=${dE.toFixed(1)}`);
+      }
+    }
+    // Least-used cycling avoids repeating twice-used colors when all 20 are taken once
+    const usedPool = [...colorsMod.DISTINCT_ACCOUNT_COLORS, colorsMod.DISTINCT_ACCOUNT_COLORS[0]];
+    assert.strictEqual(
+      colorsMod.getUniqueEntityColor(usedPool),
+      colorsMod.DISTINCT_ACCOUNT_COLORS[1]
+    );
+    const usedPoolTwiceAt01 = [...usedPool, colorsMod.DISTINCT_ACCOUNT_COLORS[1]];
+    assert.strictEqual(
+      colorsMod.getUniqueEntityColor(usedPoolTwiceAt01),
+      colorsMod.DISTINCT_ACCOUNT_COLORS[2]
+    );
+
+    // Every card skin passes >= 4.5:1 for badge icon and primary/secondary text behind card sheen
+    const skins = loadTsModule('src/constants/cardSkins.ts');
+    for (const skin of Object.values(skins.CARD_SKIN_REGISTRY)) {
+      const g0 = parseRgb(skin.gradient[0]);
+      const badgeIcon = parseRgb(skin.isDarkBackground ? '#FFFFFF' : skin.primaryText);
+      assert(contrastRgb(badgeIcon, g0) >= 4.5, `Badge icon contrast fail on ${skin.id}`);
+      const sheenAlpha = skin.isDarkBackground ? 0.08 : 0.18;
+      const g0Sheen = g0.map((c) => Math.round(255 * sheenAlpha + c * (1 - sheenAlpha)));
+      assert(
+        contrastRgb(parseRgb(skin.primaryText, g0Sheen), g0Sheen) >= 4.5,
+        `Primary text under sheen fail on ${skin.id}`
+      );
+      assert(
+        contrastRgb(parseRgb(skin.secondaryText, g0Sheen), g0Sheen) >= 4.5,
+        `Secondary text under sheen fail on ${skin.id}`
+      );
+    }
+
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': {},
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+    assert.strictEqual(dbMod.isTransferTransaction({ category: '  transfer ' }), true);
+    assert.strictEqual(dbMod.isTransferTransaction({ paymentMethod: 'Transfer' }), true);
+    assert.strictEqual(dbMod.isTransferTransaction({ transferPairId: 'pair_1' }), true);
+    assert.strictEqual(dbMod.isTransferTransaction({ category: 'Food', paymentMethod: 'QRIS' }), false);
+
+    const historySrc = readRepo('src/components/tabs/HistoryTab.tsx');
+    assert(historySrc.includes('totalIncome: g.totalIncome'));
+    assert(historySrc.includes('totalUsdIncome: g.totalUsdIncome'));
+    assert(historySrc.includes('historyFlowStats.incomePct > 0'));
+    assert(historySrc.includes('allTransactions ?? transactions'));
+    assert(historySrc.includes('styles.monthHeaderRow'));
+    assert(historySrc.includes('styles.monthAmountsCol'));
+    assert(historySrc.includes('section.totalIncome + section.totalExpense'));
+
+    const cardItemSrc = readRepo('src/components/AccountCardItem.tsx');
+    assert(cardItemSrc.includes('resolvedSkin.isDarkBackground ? Palette.white : resolvedSkin.primaryText'));
+
+    const motionSrc = readRepo('src/components/MotionPrimitives.tsx');
+    assert(motionSrc.includes('setTransitionDir(direction)'));
+    assert(motionSrc.includes('[active, transitionDir, progress, slideOffset]'));
+    assert(motionSrc.includes('resetPressVisuals'));
+
+    const pmIconSrc = readRepo('src/components/PaymentMethodIcon.tsx');
+    assert(pmIconSrc.includes('brizzi'));
+    assert(pmIconSrc.includes('tapcash'));
+    assert(pmIconSrc.includes('shopee'));
+    assert(pmIconSrc.includes("'dots-horizontal-circle-outline'"));
+  });
+
+  await test('Batch B: Formatter calendar/negative checks, modal FX conversion, privacyMode masking & modal resets hold', () => {
+    const formatters = loadTsModule('src/utils/formatters.ts');
+    assert.strictEqual(formatters.formatDateTime(undefined), '');
+    assert.strictEqual(formatters.formatDateTime('2026-02-31'), '2026-02-31');
+    assert.notStrictEqual(formatters.getDateStrFromTimestamp('2026-02-31'), '2026-02-31');
+    assert.strictEqual(formatters.parseAmount('Rp 250.000,00-', 'IDR'), -250000);
+    assert.strictEqual(formatters.parseAmount('-Rp 50.000', 'IDR'), -50000);
+
+    // FX rate wired cleanly across currency-switching modals
+    for (const file of [
+      'src/components/modals/NewAccountModal.tsx',
+      'src/components/modals/AllocationPlanModal.tsx',
+      'src/components/modals/RoutineModal.tsx',
+    ]) {
+      const src = readRepo(file);
+      assert(src.includes('convertAmountInputForCurrency('), `${file} missing convertAmountInputForCurrency`);
+      assert(src.includes('exchangeRate'), `${file} missing exchangeRate prop`);
+    }
+
+    // Privacy mode masks modal amounts, progress percentages, signs, counterparty & counts
+    for (const file of [
+      'src/components/modals/RecordLentRepaymentModal.tsx',
+      'src/components/modals/AdjustPocketModal.tsx',
+      'src/components/modals/ManualTxModal.tsx',
+      'src/components/modals/RoutineModal.tsx',
+      'src/components/modals/TransferModal.tsx',
+    ]) {
+      const src = readRepo(file);
+      assert(src.includes('privacyMode &&'), `${file} missing masked amount field`);
+    }
+    const accDetail = readRepo('src/components/modals/AccountDetailModal.tsx');
+    assert(accDetail.includes('percentage={privacyMode ? 0 : allocatedPct}'));
+    assert(accDetail.includes('percentage={privacyMode ? 0 : goalWidth}'));
+    assert(accDetail.includes("'Target goal set'"));
+    const txDetail = readRepo('src/components/modals/TxDetailModal.tsx');
+    assert(txDetail.includes("privacyMode ? '••% settled'"));
+    const runRoutine = readRepo('src/components/modals/RunRoutineModal.tsx');
+    assert(runRoutine.includes("privacyMode ? '' : isIncome ? '+ ' : '- '"));
+    const txRow = readRepo('src/components/TransactionItemRow.tsx');
+    assert(txRow.includes("privacyMode ? '' : tx.lentTo?.trim()"));
+    const analytics = readRepo('src/components/tabs/AnalyticsTab.tsx');
+    assert(analytics.includes('disabled={privacyMode}'));
+    assert(analytics.includes('!privacyMode && unbudgetedSpent > 0'));
+    assert(analytics.includes("'•• categories'"));
+
+    // Sheet maxHeight guard, TransferModal fresh reset, midnight guards & SettingsModal alert placement
+    const sheetSrc = readRepo('src/components/BottomSheetModal.tsx');
+    assert(sheetSrc.includes("maxHeight: '90%'"));
+    const transferSrc = readRepo('src/components/modals/TransferModal.tsx');
+    assert(transferSrc.includes('Fresh create session: reset From/To accounts'));
+    const planSrc = readRepo('src/components/modals/AllocationPlanModal.tsx');
+    assert(planSrc.includes('!saving && !duplicating && !deleting'));
+    const settingsSrc = readRepo('src/components/modals/SettingsModal.tsx');
+    assert(settingsSrc.includes('exportingPDF'));
+    assert(settingsSrc.includes('</BottomSheetModal>\n\n      <CustomAlertModal'));
+    const datePickerSrc = readRepo('src/components/modals/DatePickerModal.tsx');
+    assert(datePickerSrc.includes('useSyncOnChange([visible, selectedDate],'));
+    const monthPickerSrc = readRepo('src/components/modals/MonthPickerModal.tsx');
+    assert(monthPickerSrc.includes('useSyncOnChange([visible, selectedMonth],'));
+  });
+
+  await test('Batch C: AI parser hardens EU/ID USD decimals, strict dates, foreign currency & signed overdrafts', async () => {
+    const geminiClient = loadTsModule('src/services/geminiProxyClient.ts');
+    assert.strictEqual(geminiClient.parseSafeAmount('1.250,50', 'USD'), 1250.5);
+    assert.strictEqual(geminiClient.parseSafeAmount('12,50', 'USD'), 12.5);
+    assert.strictEqual(geminiClient.parseSafeAmount('1,250.50', 'USD'), 1250.5);
+    assert.strictEqual(geminiClient.parseSafeAmount('-125.50', 'USD', true), -125.5);
+    assert.strictEqual(geminiClient.parseSafeAmount('(50.000)', 'IDR', true), -50000);
+    assert.strictEqual(geminiClient.parseSafeAmount('-125.50', 'USD', false), 125.5);
+
+    const sgd = geminiClient.normalizeAiCurrency('SGD');
+    assert.strictEqual(sgd.currency, 'IDR');
+    assert.strictEqual(sgd.detectedForeignCurrency, 'SGD');
+    const sDollar = geminiClient.normalizeAiCurrency('S$');
+    assert.strictEqual(sDollar.currency, 'IDR');
+    assert.strictEqual(sDollar.detectedForeignCurrency, 'SGD');
+    const usd = geminiClient.normalizeAiCurrency('USD ($)');
+    assert.strictEqual(usd.currency, 'USD');
+    assert.strictEqual(usd.detectedForeignCurrency, undefined);
+
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    assert.strictEqual(geminiClient.sanitizeAiDateStr('2026-02-30'), todayStr);
+    assert.strictEqual(geminiClient.sanitizeAiDateStr('2099-01-01'), todayStr);
+    assert.strictEqual(geminiClient.sanitizeAiDateStr('2026-10-15'), '2026-10-15');
+
+    const receiptScanner = loadTsModule('src/services/receiptScanner.ts', {
+      '@google/genai': { GoogleGenAI: function () {}, Type: {} },
+    });
+    const receiptNorm = receiptScanner.normalizeReceiptResult({
+      merchantName: 'FairPrice',
+      currency: 'S$',
+      transactionDate: '2026-02-30',
+      totalAmount: 18500,
+      items: [{ name: ' Salmon ', quantity: 0.5, unitPrice: 20000, totalPrice: 10000 }],
+    });
+    assert.strictEqual(receiptNorm.detectedForeignCurrency, 'SGD');
+    assert.strictEqual(receiptNorm.transactionDate, todayStr);
+    assert.strictEqual(receiptNorm.items[0].quantity, 0.5);
+
+    const statementScanner = loadTsModule('src/services/statementScanner.ts', {
+      '@google/genai': { GoogleGenAI: function () {}, Type: {} },
+      'react-native': { Platform: { OS: 'android' } },
+      'expo-file-system/legacy': {},
+      'expo-document-picker': {},
+      './database': {},
+    });
+    const stmtNorm = statementScanner.normalizeStatementResult({
+      bankName: 'DBS',
+      currency: 'SGD',
+      openingBalance: -120.5,
+      closingBalance: 0,
+      transactions: [
+        {
+          merchantName: 'Grab',
+          transactionDate: '2099-12-31',
+          type: 'expense',
+          amount: '15,50',
+          category: 'Transport',
+        },
+      ],
+    });
+    assert.strictEqual(stmtNorm.detectedForeignCurrency, 'SGD');
+    assert.strictEqual(stmtNorm.openingBalance, -120);
+    assert.strictEqual(stmtNorm.closingBalance, 0);
+    assert.strictEqual(stmtNorm.transactions[0].transactionDate, todayStr);
+  });
+
+  await test('Batch C: errorHandling blocks secret leaks and avoids misclassifying context errors', async () => {
+    const errorHandling = loadTsModule('src/utils/errorHandling.ts');
+    const apiMsg = errorHandling.toUserFriendlyErrorMessage(
+      new Error('Request failed: API Key AIzaSyD98765secret is invalid'),
+      'receipt'
+    );
+    assert.ok(!apiMsg.includes('AIzaSyD') && !apiMsg.includes('API Key'));
+
+    const secMsg = errorHandling.toUserFriendlyErrorMessage(
+      new Error('Security check failed'),
+      'general'
+    );
+    assert.ok(!secMsg.toLowerCase().includes('password-protected'));
+
+    const fmtMsg = errorHandling.toUserFriendlyErrorMessage(
+      new Error('Invalid date format'),
+      'general'
+    );
+    assert.strictEqual(fmtMsg, 'Invalid date format');
+
+    const diskQuotaMsg = errorHandling.toUserFriendlyErrorMessage(
+      new Error('Disk quota exceeded'),
+      'database'
+    );
+    assert.ok(!diskQuotaMsg.toLowerCase().includes('scanning service'));
+  });
+
+  await test('Batch C: database guards prototype pollution, invalid budgets & pocket/pair restore links', async () => {
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': {},
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+    const payload = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":500,"Food & Dining":150000,"Transfer":90000}'
+    );
+    const cleaned = dbMod.sanitizeCategoryBudgetsMap(payload, 'IDR');
+    assert.strictEqual(({}).polluted, undefined);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(cleaned, 'constructor'), false);
+    assert.strictEqual(cleaned['Food & Dining'], 150000);
+    assert.strictEqual(cleaned.Transfer, undefined);
+
+    assert.strictEqual(dbMod.sanitizeBudgetNumber(-5000, 'IDR'), 0);
+    assert.strictEqual(dbMod.sanitizeBudgetNumber(Infinity, 'USD'), 0);
+    assert.strictEqual(dbMod.validateImportedSettingValue('monthly_budget_2026-10_USD', '-100'), null);
+    assert.strictEqual(dbMod.validateImportedSettingValue('daily_routines_v1', '{bad json'), null);
+    assert.strictEqual(
+      dbMod.validateImportedSettingValue('allocation_plans_IDR', '[{"id":"__proto__","title":"x","items":[]}]'),
+      '[]'
+    );
+
+    const dbSrc = readRepo('src/services/database.ts');
+    assert.ok(dbSrc.includes('export async function clearAndSetMonthlyBudget('));
+    assert.ok(dbSrc.includes('pocketWalletMap.get(rawTxPocketId) === cleanTxWalletId'));
+    assert.ok(dbSrc.includes('cleanPairId && cleanPairId !== cleanTxId && txIds.has(cleanPairId)'));
+  });
+
+  await test('Batch C: Worker proxy rejects binary disguised as CSV and oversized base64 text statements', async () => {
+    const workerUrl = pathToFileURL(path.join(ROOT, 'workers/gemini-proxy/src/index.js')).href;
+    const workerMod = await import(workerUrl);
+
+    // Binary PNG header bytes (>= 32 base64 chars) sent as text/csv must fail with 400
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const binRes = await workerMod.default.fetch(
+      new Request('https://proxy.example/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'statement', mimeType: 'text/csv', base64: pngBase64 }),
+      }),
+      { GEMINI_API_KEY: 'dummy' }
+    );
+    assert.strictEqual(binRes.status, 400);
+
+    // Oversized text CSV sent via base64 (> 120,000 decoded chars) must fail with 413
+    const hugeCsvBase64 = Buffer.from('2026-10-01,Test,10000\n'.repeat(6500), 'utf8').toString('base64');
+    const sizeRes = await workerMod.default.fetch(
+      new Request('https://proxy.example/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'statement', mimeType: 'text/csv', base64: hugeCsvBase64 }),
+      }),
+      { GEMINI_API_KEY: 'dummy' }
+    );
+    assert.strictEqual(sizeRes.status, 413);
+  });
+
+  await test('Batch C: authService serializes biometric reset and async/fileStorage guards are wired', async () => {
+    const authSrc = readRepo('src/services/authService.ts');
+    assert.ok(authSrc.includes('runSerializedPinCheck(() => resetPinLockout())'));
+
+    const appSrc = readRepo('App.tsx');
+    assert.ok(appSrc.includes('importingStatementRef'));
+    assert.ok(appSrc.includes('savingReceiptRef'));
+    assert.ok(appSrc.includes('deleteReceiptImageIfLocal(persistedImageUri)'));
+    assert.ok(appSrc.includes('accessibilityElementsHidden={isAppLocked}'));
+    assert.ok(appSrc.includes('Math.max(Number(it.quantity) || 1, 0.01)'));
+    assert.ok(appSrc.includes('Transaction Type Locked'));
+
+    const hookSrc = readRepo('src/hooks/useFinanceData.ts');
+    assert.ok(hookSrc.includes('loadSeqRef'));
+    assert.ok(hookSrc.includes('clearAndSetMonthlyBudget'));
+
+    const fileSrc = readRepo('src/utils/fileStorage.ts');
+    assert.ok(fileSrc.includes('byteLength > MAX_BACKUP_FILE_BYTES'));
+
+    for (const rel of [
+      'src/components/modals/RunRoutineModal.tsx',
+      'src/components/modals/PinSetupModal.tsx',
+      'src/components/modals/ReviewReceiptModal.tsx',
+      'src/components/modals/ReviewStatementModal.tsx',
+      'src/components/AppLockScreen.tsx',
+    ]) {
+      const content = readRepo(rel);
+      assert.ok(
+        content.includes('Ref.current'),
+        `${rel} missing synchronous useRef submit guard`
+      );
+    }
+  });
+
+  await test('CategoryIcon groups, bills/transport variants & ROUTINE_ICONS resolve without duplicates or missing glyphs', async () => {
+    const iconMod = loadTsModule('src/components/CategoryIcon.tsx', {
+      react: { default: { createElement: () => null }, createElement: () => null },
+      '@expo/vector-icons': { MaterialCommunityIcons: function () {} },
+      'lucide-react-native': new Proxy({}, { get: (_t, prop) => String(prop) }),
+    });
+    const routinesMod = loadTsModule('src/utils/routines.ts', {
+      '../services/database': {},
+      '../types': { isReservedTransferCategory: (n) => (n || '').trim().toLowerCase() === 'transfer' },
+    });
+    const mciGlyphs = require(path.join(
+      ROOT,
+      'node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/glyphmaps/MaterialCommunityIcons.json'
+    ));
+
+    assert(iconMod.AVAILABLE_ICONS.length >= 160, 'Expected rich catalog of category icons');
+    assert.strictEqual(
+      new Set(iconMod.AVAILABLE_ICONS).size,
+      iconMod.AVAILABLE_ICONS.length,
+      'AVAILABLE_ICONS contains duplicate keys'
+    );
+
+    const utilsGroup = iconMod.CATEGORY_ICON_GROUPS.find((g) => g.key === 'utilities');
+    const trafficGroup = iconMod.CATEGORY_ICON_GROUPS.find((g) => g.key === 'traffic');
+    assert(utilsGroup && utilsGroup.icons.length >= 30, 'Bills & Utilities should include rich variants');
+    assert(trafficGroup && trafficGroup.icons.length >= 30, 'Transport & Travel should include rich variants');
+
+    for (const grp of [...iconMod.CATEGORY_ICON_GROUPS, ...iconMod.POCKET_ICON_GROUPS]) {
+      assert.strictEqual(
+        new Set(grp.icons).size,
+        grp.icons.length,
+        `Group "${grp.key}" contains duplicate icons`
+      );
+      for (const ic of grp.icons) {
+        if (ic.startsWith('mci:')) {
+          const entry = iconMod.MCI_ICON_MAP[ic];
+          assert(entry, `Missing MCI_ICON_MAP entry for ${ic}`);
+          assert(mciGlyphs[entry.glyph] !== undefined, `Invalid MaterialCommunityIcons glyph "${entry.glyph}"`);
+        } else {
+          assert(iconMod.ICON_MAP[ic], `Missing ICON_MAP entry for ${ic}`);
+        }
+      }
+    }
+
+    const pocketBills = iconMod.POCKET_ICON_GROUPS.find((g) => g.key === 'bills');
+    const pocketTravel = iconMod.POCKET_ICON_GROUPS.find((g) => g.key === 'travel');
+    assert(pocketBills && pocketBills.icons.length >= 40, 'Pocket Bills group must include utilities & living icons');
+    assert(pocketTravel && pocketTravel.icons.length >= 30, 'Pocket Travel group must include expanded transit icons');
+
+    for (const ic of routinesMod.ROUTINE_ICONS) {
+      if (ic.startsWith('mci:')) {
+        assert(iconMod.MCI_ICON_MAP[ic], `Routine icon missing in MCI_ICON_MAP: ${ic}`);
+      } else {
+        assert(iconMod.ICON_MAP[ic], `Routine icon missing in ICON_MAP: ${ic}`);
+      }
+    }
+
+    const dbSrc = readRepo('src/services/database.ts');
+    const dummySrc = readRepo('src/utils/devDummyData.ts');
+    const hookSrc = readRepo('src/hooks/useFinanceData.ts');
+    const appSrc = readRepo('App.tsx');
+    const catModalSrc = readRepo('src/components/modals/CategoryManagerModal.tsx');
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': {},
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    assert.strictEqual(typeof dbMod.updateCategory, 'function', 'database.ts must export updateCategory');
+    assert(
+      /\{\s*name:\s*'Transport',\s*type:\s*'expense',\s*icon:\s*'Route'/.test(dbSrc),
+      'Default Transport category must use neutral Route icon instead of Car'
+    );
+    assert(
+      /name:\s*'Transport',\s*type:\s*'expense',\s*icon:\s*'Route'/.test(dummySrc),
+      'devDummyData Transport category must use neutral Route icon'
+    );
+    assert(dbSrc.includes("'transport_icon_neutral_v1'"), 'Missing transport_icon_neutral_v1 migration flag');
+    assert(hookSrc.includes("transport: 'Route'"), 'SEMANTIC_CATEGORY_ICON_FALLBACKS should map transport to Route');
+    assert(hookSrc.includes('handleUpdateCategory'), 'useFinanceData must expose handleUpdateCategory');
+    assert(appSrc.includes('onUpdateCategory={finance.handleUpdateCategory}'), 'App.tsx must wire onUpdateCategory');
+    assert(
+      catModalSrc.includes('onUpdateCategory') && catModalSrc.includes('<Pencil'),
+      'CategoryManagerModal must support inline icon/category editing via Pencil action'
+    );
+  });
+
+  await test('Smart contextual transaction icons resolve per-item mode without cross-domain leaks', async () => {
+    const iconMod = loadTsModule('src/components/CategoryIcon.tsx', {
+      react: { default: { createElement: () => null }, createElement: () => null },
+      '@expo/vector-icons': { MaterialCommunityIcons: function () {} },
+      'lucide-react-native': new Proxy({}, { get: (_t, prop) => String(prop) }),
+    });
+    const matchMod = loadTsModule('src/utils/categoryIconMatch.ts', {});
+    const resolveIcon = matchMod.resolveContextualCategoryIcon;
+
+    // 1. Every icon referenced by smart matcher must resolve in ICON_MAP or MCI_ICON_MAP
+    for (const ic of matchMod.getAllContextualIconNames()) {
+      if (ic.startsWith('mci:')) {
+        assert(iconMod.MCI_ICON_MAP[ic], `Smart contextual icon missing in MCI_ICON_MAP: ${ic}`);
+      } else {
+        assert(iconMod.ICON_MAP[ic], `Smart contextual icon missing in ICON_MAP: ${ic}`);
+      }
+    }
+
+    // 2. Transport modes disambiguate cleanly (KRL, MRT, Bus, Motorbike, Car, Parking, Fuel)
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'KRL Commuter Line' }), 'mci:train');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'Stasiun MRT Blok M' }), 'mci:subway-variant');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'LRT Jabodebek' }), 'mci:tram');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'TransJakarta' }), 'mci:bus-side');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'GoRide' }), 'mci:motorbike');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'GoCar' }), 'Car');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'Parkir Motor Stasiun' }), 'CircleParking');
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'Bensin Motor Pertamina' }), 'Fuel');
+
+    // 3. Word-boundary & precedence guards
+    assert.strictEqual(resolveIcon('Transport', 'expense', { merchantName: 'Pakai Mobil' }), 'Car');
+    assert.strictEqual(
+      resolveIcon('Transport', 'expense', { merchantName: 'GoRide', notes: 'naik KRL setelahnya' }),
+      'mci:motorbike'
+    );
+    assert.strictEqual(
+      resolveIcon('Transport', 'expense', { merchantName: 'Tap Kartu', notes: 'Naik MRT Jakarta' }),
+      'mci:subway-variant'
+    );
+
+    // 4. Cross-domain & neutral fallback guards
+    assert.strictEqual(
+      resolveIcon('Coffee & Snacks', 'expense', { merchantName: 'Kopi Kenangan', notes: 'dekat stasiun KRL' }),
+      'Coffee'
+    );
+    assert.strictEqual(
+      resolveIcon('Others', 'expense', { merchantName: 'KRL Commuter Line' }),
+      null
+    );
+    assert.strictEqual(
+      resolveIcon('Transport', 'expense', { merchantName: 'Ongkos Harian' }),
+      null
+    );
+    assert.strictEqual(
+      resolveIcon('Transport', 'expense', null),
+      null
+    );
+
+    // 5. All transaction card consumers pass merchant/notes context cleanly
+    const historySrc = readRepo('src/components/tabs/HistoryTab.tsx');
+    const overviewSrc = readRepo('src/components/tabs/OverviewTab.tsx');
+    const detailModalSrc = readRepo('src/components/modals/AccountDetailModal.tsx');
+    const routineSrc = readRepo('src/components/modals/RoutineModal.tsx');
+    const runRoutineSrc = readRepo('src/components/modals/RunRoutineModal.tsx');
+    const statementSrc = readRepo('src/components/modals/ReviewStatementModal.tsx');
+    const hookSrc = readRepo('src/hooks/useFinanceData.ts');
+    const appSrc = readRepo('App.tsx');
+
+    assert(hookSrc.includes('resolveContextualCategoryIcon'));
+    assert(historySrc.includes('merchantName: item.merchantName'));
+    assert(overviewSrc.includes('merchantName: tx.merchantName'));
+    assert(detailModalSrc.includes('merchantName: tx.merchantName'));
+    assert(routineSrc.includes('merchantName: item.merchantName'));
+    assert(runRoutineSrc.includes('merchantName: item.merchantName'));
+    assert(statementSrc.includes('merchantName: item.merchantName'));
+    assert(appSrc.includes('merchantName: latestSelectedTx.merchantName'));
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

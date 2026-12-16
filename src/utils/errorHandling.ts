@@ -66,28 +66,37 @@ export function toUserFriendlyErrorMessage(
     return 'The request took too long to complete. Please check your internet connection and try again.';
   }
 
-  // 4. Rate limits / Server busy / Quota / 503 / 429
+  // 4. Rate limits / Server busy / Quota / 503 / 429 / Storage full
+  const isScanContext = context === 'statement' || context === 'receipt';
+  if (
+    lower.includes('enospc') ||
+    lower.includes('no space left') ||
+    (!isScanContext && lower.includes('quota'))
+  ) {
+    return 'Your device storage is almost full. Please free up some space and try again.';
+  }
   if (
     lower.includes('503') ||
     lower.includes('429') ||
     lower.includes('service unavailable') ||
-    lower.includes('overload') ||
-    lower.includes('demand') ||
-    lower.includes('quota') ||
     lower.includes('resource exhausted') ||
     lower.includes('rate limit') ||
-    lower.includes('too many requests')
+    lower.includes('too many requests') ||
+    (isScanContext &&
+      (lower.includes('overload') ||
+        lower.includes('demand') ||
+        lower.includes('quota')))
   ) {
     return 'The scanning service is temporarily busy. Please wait a moment and try again, or enter the details manually.';
   }
 
-  // 5. Password-protected or encrypted PDF
+  // 5. Password-protected or encrypted PDF (strictly in statement context)
   if (
-    lower.includes('password') ||
-    lower.includes('encrypted') ||
-    lower.includes('protected') ||
-    lower.includes('decrypt') ||
-    lower.includes('security')
+    context === 'statement' &&
+    (lower.includes('password') ||
+      lower.includes('encrypted') ||
+      lower.includes('protected') ||
+      lower.includes('decrypt'))
   ) {
     return 'This PDF appears to be password-protected. Please unlock or remove the password from your e-Statement PDF before importing.';
   }
@@ -113,13 +122,18 @@ export function toUserFriendlyErrorMessage(
   }
 
   // 7. Parsing / Corrupt document / Empty document
+  const isFormatError =
+    lower.includes('invalid format') ||
+    lower.includes('unsupported format') ||
+    lower.includes('file format') ||
+    ((isScanContext || context === 'file') && lower.includes('format'));
   if (
     lower.includes('syntaxerror') ||
     lower.includes('json.parse') ||
     lower.includes('unexpected token') ||
     lower.includes('no readable content') ||
     lower.includes('corrupt') ||
-    lower.includes('format')
+    isFormatError
   ) {
     if (context === 'statement') {
       return 'We could not recognize transaction records in this file. Please make sure it is a valid bank e-Statement (PDF or CSV).';
@@ -144,7 +158,7 @@ export function toUserFriendlyErrorMessage(
     return 'Could not update local storage. Please restart the app and try again.';
   }
 
-  // 9. If the message already looks clean and doesn't contain tech jargon, preserve it
+  // 9. If the message already looks clean and doesn't contain tech jargon or secrets, preserve it
   const isTechnical =
     lower.includes('exception') ||
     lower.includes('runtime') ||
@@ -154,7 +168,21 @@ export function toUserFriendlyErrorMessage(
     lower.includes('cannot read property') ||
     lower.includes('object') ||
     lower.includes('at line') ||
-    lower.includes('error:');
+    lower.includes('error:') ||
+    lower.includes('api key') ||
+    lower.includes('apikey') ||
+    lower.includes('aizasy') ||
+    lower.includes('bearer') ||
+    lower.includes('token') ||
+    lower.includes('x-reka-proxy-token') ||
+    lower.includes('http://') ||
+    lower.includes('https://') ||
+    /\bhttp\b/.test(lower) ||
+    /\bstatus\s*\d{3}\b/.test(lower) ||
+    /\b(400|401|403|404|500|502|503|504)\b/.test(lower) ||
+    lower.includes('unauthorized') ||
+    lower.includes('forbidden') ||
+    lower.includes('failed with');
 
   if (!isTechnical && raw.length > 5 && raw.length < 180) {
     return raw;

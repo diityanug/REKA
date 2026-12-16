@@ -34,7 +34,7 @@ import {
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { Palette, Typography } from '../../theme/tokens';
-import { Wallet, Pocket, Transaction, AccountType } from '../../types';
+import { Wallet, Pocket, Transaction, AccountType, CategoryIconContext } from '../../types';
 import {
   formatCurrency,
   formatCurrencyNumberForInput,
@@ -99,7 +99,11 @@ interface AccountDetailModalProps {
   onDeletePocket: (pocket: Pocket) => void;
   onSelectTransaction: (tx: Transaction) => void;
   onDeleteWallet: (w: Wallet) => void;
-  getCategoryIconName: (category: string, type?: Transaction['type']) => string;
+  getCategoryIconName: (
+    category: string,
+    type?: Transaction['type'],
+    context?: CategoryIconContext
+  ) => string;
   getPocketName: (pocketId?: string) => string;
   onClose: () => void;
 }
@@ -109,7 +113,11 @@ interface AccountActivityListProps {
   visibleCount: number;
   walletDisplayName: string;
   privacyMode: boolean;
-  getCategoryIconName: (category: string, type?: Transaction['type']) => string;
+  getCategoryIconName: (
+    category: string,
+    type?: Transaction['type'],
+    context?: CategoryIconContext
+  ) => string;
   getPocketName: (pocketId?: string) => string;
   onSelectTransaction: (tx: Transaction) => void;
   onLoadMore: () => void;
@@ -166,7 +174,10 @@ const AccountActivityList = React.memo<AccountActivityListProps>(
               <TransactionItemRow
                 key={tx.id}
                 transaction={tx}
-                categoryIcon={getCategoryIconName(tx.category, tx.type)}
+                categoryIcon={getCategoryIconName(tx.category, tx.type, {
+                  merchantName: tx.merchantName,
+                  notes: tx.notes,
+                })}
                 walletName={walletDisplayName}
                 pocketName={getPocketName(tx.pocketId)}
                 privacyMode={privacyMode}
@@ -504,7 +515,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
 
             <View style={styles.allocationSummaryCard}>
               <AnimatedProgressBar
-                percentage={allocatedPct}
+                percentage={privacyMode ? 0 : allocatedPct}
                 fillColor={Palette.accentTeal}
                 trackColor={Palette.surfaceSoft}
                 height={6}
@@ -822,9 +833,11 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                         </Text>
                         <Text style={styles.pocketSubMeta} numberOfLines={1}>
                           {hasGoal
-                            ? goalReached
-                              ? 'Goal reached'
-                              : `${goalPct}% of target`
+                            ? privacyMode
+                              ? 'Target goal set'
+                              : goalReached
+                                ? 'Goal reached'
+                                : `${goalPct}% of target`
                             : 'Allocated pocket'}
                         </Text>
                       </View>
@@ -846,7 +859,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
                   {hasGoal && p.targetAmount ? (
                     <View style={styles.pocketGoalWrap}>
                       <AnimatedProgressBar
-                        percentage={goalWidth}
+                        percentage={privacyMode ? 0 : goalWidth}
                         fillColor={goalReached ? Palette.success : p.color || Palette.primary}
                         trackColor={Palette.surfaceSoft}
                         height={6}

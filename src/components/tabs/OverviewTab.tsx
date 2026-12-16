@@ -22,7 +22,15 @@ import {
   Zap,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
-import { Wallet, Transaction, RoutineBundle, CurrencyType, BillingCycleConfig } from '../../types';
+import {
+  Wallet,
+  Transaction,
+  RoutineBundle,
+  CurrencyType,
+  BillingCycleConfig,
+  CategoryIconContext,
+  isTransferTransaction,
+} from '../../types';
 import { isRoutineLoggedOnDate } from '../../utils/routines';
 import { CategoryIcon } from '../CategoryIcon';
 import { formatCurrency, formatMonthYear, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
@@ -43,31 +51,32 @@ interface RoutineCardProps {
   routine: RoutineBundle;
   todayStr: string;
   walletById: Map<string, Wallet>;
-  activeCurrency: CurrencyType;
   privacyMode: boolean;
   onRun: (routine: RoutineBundle) => void;
   onEdit?: (routine: RoutineBundle) => void;
 }
 
 const RoutineCard = React.memo<RoutineCardProps>(
-  ({ routine, todayStr, walletById, activeCurrency, privacyMode, onRun, onEdit }) => {
+  ({ routine, todayStr, walletById, privacyMode, onRun, onEdit }) => {
     const doneToday = isRoutineLoggedOnDate(routine, todayStr);
     const iconBoxBg = doneToday ? Palette.accentTeal : Palette.primary;
 
     const totals = routine.items.reduce(
       (acc, it) => {
-        const curr: CurrencyType = walletById.get(it.walletId)?.currency || activeCurrency;
-        acc[curr] = roundCurrencyAmount(acc[curr] + it.amount, curr);
+        const w = walletById.get(it.walletId);
+        if (!w) return acc;
+        acc[w.currency] = roundCurrencyAmount(acc[w.currency] + it.amount, w.currency);
         return acc;
       },
       { IDR: 0, USD: 0 } as Record<CurrencyType, number>
     );
-    const totalLabel =
-      totals.IDR > 0 && totals.USD > 0
-        ? `${formatCurrency(totals.IDR, 'IDR', privacyMode)} + ${formatCurrency(totals.USD, 'USD', privacyMode)}`
+    const totalLabel = privacyMode
+      ? '••••••'
+      : totals.IDR > 0 && totals.USD > 0
+        ? `${formatCurrency(totals.IDR, 'IDR', false)} + ${formatCurrency(totals.USD, 'USD', false)}`
         : totals.USD > 0
-          ? formatCurrency(totals.USD, 'USD', privacyMode)
-          : formatCurrency(totals.IDR, 'IDR', privacyMode);
+          ? formatCurrency(totals.USD, 'USD', false)
+          : formatCurrency(totals.IDR, 'IDR', false);
 
     const itemCountLabel = `${routine.items.length} ${routine.items.length === 1 ? 'item' : 'items'}`;
 
@@ -163,7 +172,11 @@ interface OverviewTabProps {
   onOpenAddAccount: () => void;
   onSelectTransaction: (tx: Transaction) => void;
   onCurrencyChange?: (currency: CurrencyType) => void;
-  getCategoryIconName: (category: string, type?: Transaction['type']) => string;
+  getCategoryIconName: (
+    category: string,
+    type?: Transaction['type'],
+    context?: CategoryIconContext
+  ) => string;
   getPocketName: (pocketId?: string) => string;
 }
 
@@ -234,11 +247,6 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     return getCurrentPeriodKey(billingCycle, nowDate);
   }, [todayStr, billingCycle]);
 
-  // Oldest month with recorded activity (availableMonths is sorted newest first)
-  const oldestMonthKey = availableMonths.length > 0
-    ? availableMonths[availableMonths.length - 1]
-    : null;
-
   // Deduplicate paired transfers (both same-currency and cross-currency) in O(N) via Set lookup
   const unifiedTransactions = useMemo(() => {
     const txIds = new Set<string>();
@@ -249,7 +257,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
       if (
         tx.type === 'income' &&
         tx.transferPairId &&
-        (tx.category === 'Transfer' || tx.merchantName.toLowerCase().startsWith('transfer '))
+        (isTransferTransaction(tx) || tx.merchantName.toLowerCase().startsWith('transfer '))
       ) {
         if (txIds.has(tx.transferPairId)) {
           return false;
@@ -272,7 +280,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     let rawIncome = 0;
     let rawExpense = 0;
     monthTransactions.forEach((tx) => {
-      if (tx.category === 'Transfer' || tx.transferPairId) return;
+      if (isTransferTransaction(tx)) return;
       if (tx.currency === activeCurrency) {
         if (tx.type === 'income') rawIncome += tx.amount;
         if (tx.type === 'expense') rawExpense += tx.amount;
@@ -286,7 +294,6 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     const incomePctLabel = totalVolume > 0 ? Math.round(incomePct) : 50;
     const expensePctLabel = totalVolume > 0 ? 100 - incomePctLabel : 50;
     const net = roundCurrencyAmount(income - expense, activeCurrency);
-    const savingsRate = income > 0 ? Math.max((net / income) * 100, -100) : 0;
     return {
       income,
       expense,
@@ -296,7 +303,6 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
       expensePct,
       incomePctLabel,
       expensePctLabel,
-      savingsRate,
     };
   }, [monthTransactions, activeCurrency]);
 
@@ -304,24 +310,28 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     return monthTransactions.slice(0, 10);
   }, [monthTransactions]);
 
-  // Stepper navigation logic (respects Payday Cycle & reaches any future-dated transactions)
-  const maxPeriodKey = useMemo(() => {
+  // Stepper navigation logic (aligned with AnalyticsTab bounds & respects Payday Cycle)
+  const { minPeriodKey, maxPeriodKey } = useMemo(() => {
+    let minKey = shiftPeriodKey(currentPeriodKey, -11);
     let maxKey = currentPeriodKey;
     availableMonths.forEach((k) => {
-      if (k && k !== 'all' && k > maxKey) maxKey = k;
+      if (k && k !== 'all') {
+        if (k < minKey) minKey = k;
+        if (k > maxKey) maxKey = k;
+      }
     });
-    return maxKey;
+    return { minPeriodKey: minKey, maxPeriodKey: maxKey };
   }, [availableMonths, currentPeriodKey]);
 
   const isNextDisabled = selectedMonth === 'all' || selectedMonth >= maxPeriodKey;
-  const isPrevDisabled =
-    selectedMonth !== 'all' && oldestMonthKey !== null && selectedMonth <= oldestMonthKey;
+  const isPrevDisabled = selectedMonth !== 'all' && selectedMonth <= minPeriodKey;
 
   const handlePrevMonth = () => {
     if (isPrevDisabled) return;
     AppHaptics.selection();
     if (selectedMonth === 'all') {
-      onSelectMonth(shiftPeriodKey(currentPeriodKey, -1));
+      const target = shiftPeriodKey(currentPeriodKey, -1);
+      onSelectMonth(target < minPeriodKey ? minPeriodKey : target);
       return;
     }
     onSelectMonth(getPrevMonthKey(selectedMonth));
@@ -361,6 +371,10 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
                       onCurrencyChange(curr);
                     }}
                     activeOpacity={0.75}
+                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Show ${curr} overview`}
+                    accessibilityState={{ selected: isSelected }}
                   >
                     <Text
                       style={[
@@ -394,6 +408,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             onPress={handlePrevMonth}
             activeOpacity={0.7}
             disabled={isPrevDisabled}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel="Previous month"
             accessibilityState={{ disabled: isPrevDisabled }}
@@ -408,6 +423,8 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               onOpenMonthPicker();
             }}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Select period, currently ${periodTitle}`}
           >
             <View style={styles.periodCenterRow}>
               <Calendar size={13} color={Palette.primary} />
@@ -422,7 +439,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               {selectedMonth === 'all'
                 ? 'All-Time Flow'
                 : cycleRangeSubtitle
-                  ? `${cycleRangeSubtitle}  •  Payday cycle`
+                  ? `${cycleRangeSubtitle} • Payday cycle`
                   : 'Tap to change month'}
             </Text>
           </TouchableOpacity>
@@ -432,6 +449,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             onPress={handleNextMonth}
             activeOpacity={0.7}
             disabled={isNextDisabled}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel="Next month"
             accessibilityState={{ disabled: isNextDisabled }}
@@ -546,109 +564,115 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
         <Text style={styles.sectionTitle}>Quick Actions</Text>
       </View>
 
-      <View style={styles.actionRow4Col}>
-        {/* Transfer Button */}
-        <ScalePressable
-          style={styles.actionTileOuter}
-          contentStyle={styles.actionTile}
-          scaleTo={0.93}
-          onPress={() => {
-            AppHaptics.light();
-            onOpenTransferModal();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Transfer funds between accounts or pockets"
-        >
-          <View style={[styles.actionIconBadge, { backgroundColor: Palette.surfaceDark }]}>
-            <ArrowLeftRight size={17} color={Palette.white} />
-          </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Transfer</Text>
-          <Text style={styles.actionTileSub} numberOfLines={1}>Move</Text>
-        </ScalePressable>
-
-        {/* Manual Entry Button */}
-        <ScalePressable
-          style={styles.actionTileOuter}
-          contentStyle={styles.actionTile}
-          scaleTo={0.93}
-          onPress={() => {
-            AppHaptics.light();
-            onOpenManualModal();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Add manual income or expense"
-        >
-          <View style={[styles.actionIconBadge, { backgroundColor: Palette.primary }]}>
-            <Edit3 size={17} color={Palette.white} />
-          </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Manual</Text>
-          <Text style={styles.actionTileSub} numberOfLines={1}>Entry</Text>
-        </ScalePressable>
-
-        {/* Scan Slip Button */}
-        <ScalePressable
-          style={styles.actionTileOuter}
-          contentStyle={styles.actionTile}
-          scaleTo={0.93}
-          onPress={() => {
-            AppHaptics.light();
-            onScanReceipt();
-          }}
-          disabled={scanning}
-          accessibilityRole="button"
-          accessibilityLabel="Scan receipt with camera"
-          accessibilityState={{ disabled: scanning }}
-        >
-          <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentTeal }]}>
-            <Camera size={17} color={Palette.white} />
-          </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Scan</Text>
-          <Text style={styles.actionTileSub} numberOfLines={1}>Camera</Text>
-        </ScalePressable>
-
-        {/* Upload Button */}
-        <ScalePressable
-          style={styles.actionTileOuter}
-          contentStyle={styles.actionTile}
-          scaleTo={0.93}
-          onPress={() => {
-            AppHaptics.light();
-            onPickFromGallery();
-          }}
-          disabled={scanning}
-          accessibilityRole="button"
-          accessibilityLabel="Upload receipt from gallery"
-          accessibilityState={{ disabled: scanning }}
-        >
-          <View style={[styles.actionIconBadge, { backgroundColor: '#6D28D9' }]}>
-            <ImageIcon size={17} color={Palette.white} />
-          </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Upload</Text>
-          <Text style={styles.actionTileSub} numberOfLines={1}>Gallery</Text>
-        </ScalePressable>
-
-        {/* e-Statement Button */}
-        {onImportStatement ? (
+      <View style={styles.quickActionsGrid}>
+        <View style={styles.quickActionsRow}>
+          {/* Transfer Button */}
           <ScalePressable
             style={styles.actionTileOuter}
             contentStyle={styles.actionTile}
             scaleTo={0.93}
             onPress={() => {
               AppHaptics.light();
-              onImportStatement();
+              onOpenTransferModal();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Transfer funds between accounts or pockets"
+          >
+            <View style={[styles.actionIconBadge, { backgroundColor: Palette.surfaceDark }]}>
+              <ArrowLeftRight size={17} color={Palette.white} />
+            </View>
+            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Transfer</Text>
+            <Text style={styles.actionTileSub} numberOfLines={1}>Move</Text>
+          </ScalePressable>
+
+          {/* Manual Entry Button */}
+          <ScalePressable
+            style={styles.actionTileOuter}
+            contentStyle={styles.actionTile}
+            scaleTo={0.93}
+            onPress={() => {
+              AppHaptics.light();
+              onOpenManualModal();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Add manual income or expense"
+          >
+            <View style={[styles.actionIconBadge, { backgroundColor: Palette.primary }]}>
+              <Edit3 size={17} color={Palette.white} />
+            </View>
+            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Manual</Text>
+            <Text style={styles.actionTileSub} numberOfLines={1}>Entry</Text>
+          </ScalePressable>
+
+          {/* Scan Slip Button */}
+          <ScalePressable
+            style={styles.actionTileOuter}
+            contentStyle={styles.actionTile}
+            scaleTo={0.93}
+            onPress={() => {
+              AppHaptics.light();
+              onScanReceipt();
             }}
             disabled={scanning}
             accessibilityRole="button"
-            accessibilityLabel="Import e-Statement PDF or mutation"
+            accessibilityLabel="Scan receipt with camera"
             accessibilityState={{ disabled: scanning }}
           >
-            <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentAmber }]}>
-              <FileText size={17} color={Palette.white} />
+            <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentTeal }]}>
+              <Camera size={17} color={Palette.white} />
             </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Import</Text>
-            <Text style={styles.actionTileSub} numberOfLines={1}>e-Bank</Text>
+            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Scan</Text>
+            <Text style={styles.actionTileSub} numberOfLines={1}>Camera</Text>
           </ScalePressable>
-        ) : null}
+        </View>
+
+        <View style={styles.quickActionsRow}>
+          {/* Upload Button */}
+          <ScalePressable
+            style={styles.actionTileOuter}
+            contentStyle={styles.actionTile}
+            scaleTo={0.93}
+            onPress={() => {
+              AppHaptics.light();
+              onPickFromGallery();
+            }}
+            disabled={scanning}
+            accessibilityRole="button"
+            accessibilityLabel="Upload receipt from gallery"
+            accessibilityState={{ disabled: scanning }}
+          >
+            <View style={[styles.actionIconBadge, { backgroundColor: '#6D28D9' }]}>
+              <ImageIcon size={17} color={Palette.white} />
+            </View>
+            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Upload</Text>
+            <Text style={styles.actionTileSub} numberOfLines={1}>Gallery</Text>
+          </ScalePressable>
+
+          {/* e-Statement Button */}
+          {onImportStatement ? (
+            <ScalePressable
+              style={styles.actionTileOuter}
+              contentStyle={styles.actionTile}
+              scaleTo={0.93}
+              onPress={() => {
+                AppHaptics.light();
+                onImportStatement();
+              }}
+              disabled={scanning}
+              accessibilityRole="button"
+              accessibilityLabel="Import e-Statement PDF or CSV"
+              accessibilityState={{ disabled: scanning }}
+            >
+              <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentAmber }]}>
+                <FileText size={17} color={Palette.white} />
+              </View>
+              <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Import</Text>
+              <Text style={styles.actionTileSub} numberOfLines={1}>e-Bank</Text>
+            </ScalePressable>
+          ) : (
+            <View style={styles.actionTileOuter} />
+          )}
+        </View>
       </View>
 
       {/* Daily Routines — 1-Tap Commute & Recurring Shortcuts */}
@@ -700,7 +724,6 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
                   routine={routine}
                   todayStr={todayStr}
                   walletById={walletById}
-                  activeCurrency={activeCurrency}
                   privacyMode={privacyMode}
                   onRun={onOpenRunRoutine}
                   onEdit={onOpenEditRoutine}
@@ -735,6 +758,8 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
           style={styles.emptyAddCard}
           onPress={onOpenAddAccount}
           activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Create your first account"
         >
           <View style={styles.emptyAddIconCircle}>
             <Plus size={22} color={Palette.primary} />
@@ -765,6 +790,8 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             style={styles.addAccountCardHorizontal}
             onPress={onOpenAddAccount}
             activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Add new account"
           >
             <View style={styles.addAccountIconCircle}>
               <Plus size={20} color={Palette.primary} />
@@ -833,7 +860,10 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               <TransactionItemRow
                 key={tx.id}
                 transaction={tx}
-                categoryIcon={getCategoryIconName(tx.category, tx.type)}
+                categoryIcon={getCategoryIconName(tx.category, tx.type, {
+                  merchantName: tx.merchantName,
+                  notes: tx.notes,
+                })}
                 walletName={w ? w.name?.trim() || w.type : undefined}
                 walletType={w?.type}
                 pocketName={getPocketName(tx.pocketId)}
@@ -852,10 +882,16 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               }}
               activeOpacity={0.8}
               accessibilityRole="button"
-              accessibilityLabel={`See all ${monthTransactions.length} transactions in history`}
+              accessibilityLabel={
+                privacyMode
+                  ? 'See all transactions in history'
+                  : `See all ${monthTransactions.length} transactions in history`
+              }
             >
               <Text style={styles.seeAllBottomBtnText}>
-                See All {monthTransactions.length} Transactions
+                {privacyMode
+                  ? 'See All Transactions'
+                  : `See All ${monthTransactions.length} Transactions`}
               </Text>
               <ChevronRight size={15} color={Palette.primary} />
             </TouchableOpacity>
@@ -1119,16 +1155,17 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.primary,
   },
-  actionRow4Col: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
+  quickActionsGrid: {
     gap: 8,
     marginBottom: 16,
   },
+  quickActionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
   actionTileOuter: {
-    flexGrow: 1,
-    flexBasis: '29%',
-    minWidth: 78,
+    flex: 1,
+    minWidth: 0,
   },
   actionTile: {
     width: '100%',

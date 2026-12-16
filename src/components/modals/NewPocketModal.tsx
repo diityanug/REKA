@@ -17,244 +17,24 @@ import { Wallet, CurrencyType } from '../../types';
 import { POCKET_PRESETS } from '../../constants/presets';
 import { formatCurrency, parseAmount } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
-import { CategoryIcon, AVAILABLE_ICONS, getIconDisplayName } from '../CategoryIcon';
+import {
+  CategoryIcon,
+  AVAILABLE_ICONS,
+  POCKET_ICON_GROUPS,
+  IconCategoryGroup,
+  getIconDisplayName,
+} from '../CategoryIcon';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { AmountInputModal } from './AmountInputModal';
 
-export interface PocketIconCategory {
-  key: string;
-  name: string;
-  icons: string[];
-}
+export type PocketIconCategory = IconCategoryGroup;
 
-export const POCKET_ICON_CATEGORIES: PocketIconCategory[] = [
-  {
-    key: 'savings',
-    name: 'Savings & Goals',
-    icons: [
-      'mci:safe-square-outline',
-      'PiggyBank',
-      'mci:gold',
-      'mci:bullseye-arrow',
-      'mci:sack-percent',
-      'mci:sprout-outline',
-      'mci:chart-areaspline',
-      'mci:treasure-chest-outline',
-      'mci:diamond-stone',
-      'mci:rocket-launch-outline',
-      'mci:shield-star-outline',
-      'mci:wallet-plus-outline',
-      'mci:cash-multiple',
-      'mci:bitcoin',
-      'Landmark',
-      'TrendingUp',
-      'DollarSign',
-      'CircleDollarSign',
-      'Coins',
-      'HandCoins',
-      'Wallet',
-      'Award',
-      'CreditCard',
-      'Banknote',
-      'Percent',
-      'Receipt',
-    ],
-  },
-  {
-    key: 'kpr',
-    name: 'KPR & Property',
-    icons: [
-      'mci:home-percent-outline',
-      'mci:home-city-outline',
-      'mci:home-heart',
-      'mci:home-lock',
-      'mci:key-chain-variant',
-      'mci:file-sign',
-      'mci:handshake-outline',
-      'mci:scale-balance',
-      'mci:office-building-outline',
-      'Home',
-      'Key',
-      'Building2',
-      'Armchair',
-      'BedDouble',
-    ],
-  },
-  {
-    key: 'personal',
-    name: 'Personal & Care',
-    icons: [
-      'mci:account-heart-outline',
-      'mci:account-circle-outline',
-      'mci:face-woman-shimmer-outline',
-      'mci:face-man-shimmer-outline',
-      'mci:spa-outline',
-      'mci:lotion-outline',
-      'mci:hair-dryer-outline',
-      'mci:lipstick',
-      'mci:hanger',
-      'mci:shoe-sneaker',
-      'mci:sunglasses',
-      'mci:meditation',
-      'mci:ring',
-      'User',
-      'SmilePlus',
-      'Scissors',
-      'Sparkles',
-    ],
-  },
-  {
-    key: 'bills',
-    name: 'Bills & Living',
-    icons: [
-      'Home',
-      'Zap',
-      'Droplet',
-      'Flame',
-      'Lightbulb',
-      'Wifi',
-      'Tv',
-      'Smartphone',
-      'Trash2',
-      'Armchair',
-      'Bed',
-      'BedDouble',
-    ],
-  },
-  {
-    key: 'safety',
-    name: 'Safety & Health',
-    icons: [
-      'mci:shield-star-outline',
-      'ShieldCheck',
-      'Shield',
-      'Lock',
-      'Key',
-      'Umbrella',
-      'HeartPulse',
-      'Stethoscope',
-      'Pill',
-      'Activity',
-      'Syringe',
-    ],
-  },
-  {
-    key: 'travel',
-    name: 'Travel & Transport',
-    icons: [
-      'Plane',
-      'mci:beach',
-      'mci:tent',
-      'Luggage',
-      'Hotel',
-      'Car',
-      'mci:motorbike',
-      'mci:scooter',
-      'mci:train',
-      'mci:ferry',
-      'mci:car-wrench',
-      'Fuel',
-      'CircleParking',
-      'Bus',
-      'Bike',
-      'Compass',
-      'MapPin',
-    ],
-  },
-  {
-    key: 'shopping',
-    name: 'Shopping & Goods',
-    icons: [
-      'ShoppingBag',
-      'ShoppingCart',
-      'Tag',
-      'Shirt',
-      'Watch',
-      'mci:hanger',
-      'mci:shoe-sneaker',
-      'mci:sunglasses',
-      'Sparkles',
-      'Package',
-      'Glasses',
-      'Scissors',
-    ],
-  },
-  {
-    key: 'food',
-    name: 'Food & Drinks',
-    icons: [
-      'Utensils',
-      'Coffee',
-      'Pizza',
-      'Sandwich',
-      'Cake',
-      'Soup',
-      'Apple',
-      'Beer',
-      'Wine',
-    ],
-  },
-  {
-    key: 'work',
-    name: 'Work & Education',
-    icons: [
-      'Briefcase',
-      'GraduationCap',
-      'Laptop',
-      'Monitor',
-      'Book',
-      'BookOpen',
-      'PenTool',
-      'Newspaper',
-      'Calendar',
-      'Clock',
-    ],
-  },
-  {
-    key: 'leisure',
-    name: 'Entertainment & Fun',
-    icons: [
-      'Film',
-      'Gamepad2',
-      'Camera',
-      'Palette',
-      'Ticket',
-      'Music2',
-      'Headphones',
-      'Mic',
-      'PartyPopper',
-      'Gift',
-      'Dumbbell',
-      'Trophy',
-    ],
-  },
-  {
-    key: 'family',
-    name: 'Family & Charity',
-    icons: [
-      'mci:human-male-female-child',
-      'mci:hand-heart-outline',
-      'mci:mosque-outline',
-      'mci:charity',
-      'mci:baby-carriage',
-      'mci:ring',
-      'Users',
-      'User',
-      'Baby',
-      'Heart',
-      'HeartHandshake',
-      'SmilePlus',
-      'PawPrint',
-      'mci:dog',
-      'mci:cat',
-      'Footprints',
-    ],
-  },
-];
+export const POCKET_ICON_CATEGORIES: PocketIconCategory[] = POCKET_ICON_GROUPS;
 
 const getCategoryForIcon = (iconName: string): string => {
   const found = POCKET_ICON_CATEGORIES.find((grp) => grp.icons.includes(iconName));
@@ -308,6 +88,12 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
   const activeModalType = useLastDefined(amountModalType);
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>('all');
   const [saving, setSaving] = useState<boolean>(false);
+
+  useSyncOnChange([visible], () => {
+    setAmountModalType(null);
+    setSelectedGroupKey('all');
+    setSaving(false);
+  });
   const selectedWallet = wallets.find((w) => w.id === selectedWalletId);
   const effectiveAvailableAmount =
     useLastDefined(!saving && visible ? availableAmount : null) ?? availableAmount;

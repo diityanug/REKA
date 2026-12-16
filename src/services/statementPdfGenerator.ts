@@ -1,7 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
-import { Transaction, Wallet, CurrencyType, BillingCycleConfig } from '../types';
+import { Transaction, Wallet, CurrencyType, BillingCycleConfig, isTransferTransaction } from '../types';
 import { formatCurrency, getDateStrFromTimestamp, roundCurrencyAmount } from '../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
@@ -63,7 +63,7 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
   const categoryTotals: Record<string, number> = {};
 
   for (const tx of monthTxs) {
-    if (tx.category === 'Transfer' || tx.transferPairId) continue;
+    if (isTransferTransaction(tx)) continue;
     if (tx.type === 'income') {
       rawIncome += tx.amount;
     } else if (tx.type === 'expense') {
@@ -377,7 +377,7 @@ export async function generateAndShareStatementPdf(data: StatementPdfData): Prom
           : renderedTxs
               .map((tx) => {
                 const datePart = getDateStrFromTimestamp(tx.timestamp);
-                const isInternalTransfer = tx.category === 'Transfer' || Boolean(tx.transferPairId);
+                const isInternalTransfer = isTransferTransaction(tx);
                 const isIncome = tx.type === 'income';
                 const amountClass = isInternalTransfer
                   ? 'text-muted'

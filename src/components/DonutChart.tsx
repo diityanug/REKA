@@ -46,8 +46,8 @@ export const DonutChart = React.memo<DonutChartProps>(({
   );
 
   // Normalize tiny slices (<0.4%) proportionally so displayed arc lengths sum to `circumference`
-  // with zero overlap between adjacent thin slices.
-  const minVisualArc = validData.length > 1 ? Math.min(3.0, circumference / (validData.length * 2)) : 0;
+  // with crisp visibility even when displaying 10-25+ categories in the ring.
+  const minVisualArc = validData.length > 1 ? Math.min(4.0, circumference / (validData.length * 2.2)) : 0;
   const rawDisplayArcs = validData.map((s) =>
     Math.max((s.percentage / totalPct) * circumference, minVisualArc)
   );
@@ -140,7 +140,7 @@ export const DonutChart = React.memo<DonutChartProps>(({
                   const cos = Math.cos(spec.angle);
                   const sin = Math.sin(spec.angle);
                   const minAdjArc = Math.min(spec.prevArc, spec.nextArc);
-                  const dividerWidth = Math.min(2.5, Math.max(0.9, minAdjArc * 0.35));
+                  const dividerWidth = Math.min(2.2, Math.max(0.75, minAdjArc * 0.26));
                   return (
                     <Line
                       key={`div-${idx}`}

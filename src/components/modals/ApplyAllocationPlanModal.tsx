@@ -19,7 +19,7 @@ import {
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { AllocationPlan, Wallet, Pocket } from '../../types';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, roundCurrencyAmount } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { ModalHeader } from '../ModalHeader';
 import { BottomSheetModal } from '../BottomSheetModal';
@@ -146,14 +146,15 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
   const planItems = useMemo(() => currentPlan?.items || [], [currentPlan]);
 
   const totalToAllocate = useMemo(() => {
-    return planItems.reduce((sum, it) => {
+    const raw = planItems.reduce((sum, it) => {
       const assignedId = pocketMappings[it.id];
       if (assignedId && pocketById.has(assignedId)) {
         return sum + (it.amount || 0);
       }
       return sum;
     }, 0);
-  }, [planItems, pocketMappings, pocketById]);
+    return roundCurrencyAmount(raw, planCurrency);
+  }, [planItems, pocketMappings, pocketById, planCurrency]);
 
   const mappedCount = useMemo(() => {
     return planItems.filter((it) => {
@@ -218,7 +219,7 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
         style={styles.scrollArea}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 20) + 24 },
+          { paddingBottom: 20 },
         ]}
         showsVerticalScrollIndicator={false}
       >

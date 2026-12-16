@@ -224,10 +224,34 @@ export const TransferModal = React.memo<TransferModalProps>(({
               : initialExchangeRate;
         setExchangeRateStr(formatCurrencyInput(String(rateToUse), 'IDR'));
       } else {
-        setFromPocketId('');
-        setToPocketId('');
+        // Fresh create session: reset From/To accounts cleanly to default accounts
         setAmountStr('');
         setNotes('');
+        if (eligibleWallets.length >= 2) {
+          const first = eligibleWallets[0];
+          const second = eligibleWallets.find((w) => w.id !== first.id);
+          setFromWalletId(first.id);
+          setFromPocketId('');
+          setToWalletId(second ? second.id : '');
+          setToPocketId('');
+        } else if (eligibleWallets.length === 1) {
+          const onlyWallet = eligibleWallets[0];
+          const onlyPockets = eligiblePockets.filter((p) => p.walletId === onlyWallet.id);
+          setFromWalletId(onlyWallet.id);
+          setFromPocketId('');
+          if (onlyPockets.length > 0) {
+            setToWalletId(onlyWallet.id);
+            setToPocketId(onlyPockets[0].id);
+          } else {
+            setToWalletId('');
+            setToPocketId('');
+          }
+        } else {
+          setFromWalletId('');
+          setFromPocketId('');
+          setToWalletId('');
+          setToPocketId('');
+        }
         const activeRate =
           exchangeRateInfo?.rate && exchangeRateInfo.rate > 0
             ? exchangeRateInfo.rate
@@ -237,9 +261,8 @@ export const TransferModal = React.memo<TransferModalProps>(({
     }
   });
 
-  // Initialize selected accounts whenever modal is visible in create mode,
-  // preserving valid same-wallet pocket transfers (Main <-> Pocket or Pocket A <-> Pocket B)
-  useSyncOnChange([visible, eligibleWallets, editingTransfer], () => {
+  // Repair selected accounts/pockets if eligible items change while open in create mode
+  useSyncOnChange([eligibleWallets, eligiblePockets], () => {
     if (visible && !editingTransfer) {
       if (eligibleWallets.length >= 2) {
         const hasValidFrom =
@@ -1182,7 +1205,11 @@ export const TransferModal = React.memo<TransferModalProps>(({
                     }}
                     activeOpacity={0.8}
                     accessibilityRole="button"
-                    accessibilityLabel={`Transfer amount, ${amountStr || '0'} ${fromCurrency}`}
+                    accessibilityLabel={
+                      privacyMode
+                        ? 'Transfer amount, hidden in privacy mode'
+                        : `Transfer amount, ${amountStr || '0'} ${fromCurrency}`
+                    }
                   >
                     <View style={styles.currencyPrefixBadge}>
                       <Text style={styles.currencyPrefixText}>
@@ -1198,7 +1225,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
                       adjustsFontSizeToFit
                       minimumFontScale={0.62}
                     >
-                      {amountStr || '0'}
+                      {privacyMode && amountStr ? '••••••' : (amountStr || '0')}
                     </Text>
                   </TouchableOpacity>
 
@@ -1244,7 +1271,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
 
                   <View style={styles.quickPercentHintSlot}>
                     {quickPercentHint ? (
-                      <Text style={styles.quickPercentHint} numberOfLines={1}>
+                      <Text style={styles.quickPercentHint}>
                         {quickPercentHint}
                       </Text>
                     ) : null}

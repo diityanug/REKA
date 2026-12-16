@@ -10,16 +10,22 @@ export const DAY_LABELS_TINY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
 export const ROUTINE_ICONS = [
   'Bus',
+  'mci:train',
+  'mci:motorbike',
   'Car',
   'CircleParking',
   'Fuel',
+  'mci:credit-card-wireless-outline',
   'Coffee',
   'Utensils',
   'Briefcase',
   'ShoppingCart',
   'Home',
   'Zap',
+  'Wifi',
+  'Receipt',
   'Dumbbell',
+  'HeartPulse',
   'Tag',
 ] as const;
 

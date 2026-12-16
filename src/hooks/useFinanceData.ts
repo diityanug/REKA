@@ -11,6 +11,7 @@ import {
   TransactionType,
   CategoryBudgetsMap,
   BillingCycleConfig,
+  CategoryIconContext,
   isReservedTransferCategory,
 } from '../types';
 import {
@@ -30,6 +31,7 @@ import {
   applyAllocationPlanToWallet,
   deletePocket,
   createCategory,
+  updateCategory,
   deleteCategory,
   deleteTransaction,
   deleteTransactionsBatch,
@@ -42,7 +44,7 @@ import {
   updateTransferFunds,
   UpdateTransferFundsParams,
   getMonthlyBudget,
-  setMonthlyBudget,
+  clearAndSetMonthlyBudget,
   getCategoryBudgets,
   setCategoryBudgets,
   getBillingCycleConfig,
@@ -68,6 +70,7 @@ import { evaluateMathExpression, hasMathOperator } from '../utils/calculator';
 import { toUserFriendlyErrorMessage } from '../utils/errorHandling';
 import { getUniqueEntityColor } from '../utils/colors';
 import { sanitizeRoutineBundle } from '../utils/routines';
+import { resolveContextualCategoryIcon } from '../utils/categoryIconMatch';
 import { useCurrentDate } from './useCurrentDate';
 import {
   DEFAULT_BILLING_CYCLE,
@@ -185,18 +188,27 @@ const SEMANTIC_CATEGORY_ICON_FALLBACKS: Record<string, string> = {
   shell: 'Fuel',
   parking: 'CircleParking',
   parkir: 'CircleParking',
-  transport: 'Car',
-  transportation: 'Car',
+  transport: 'Route',
+  transportation: 'Route',
+  commute: 'Route',
+  ojol: 'mci:motorbike',
+  gojek: 'mci:motorbike',
+  motor: 'mci:motorbike',
+  motorbike: 'mci:motorbike',
+  grab: 'Car',
   taxi: 'Car',
   taksi: 'Car',
-  ojol: 'Car',
-  grab: 'Car',
-  gojek: 'Car',
+  car: 'Car',
   travel: 'Plane',
   flight: 'Plane',
   pesawat: 'Plane',
-  train: 'Bus',
-  kereta: 'Bus',
+  train: 'mci:train',
+  kereta: 'mci:train',
+  krl: 'mci:train',
+  mrt: 'mci:subway-variant',
+  lrt: 'mci:tram',
+  bus: 'Bus',
+  transjakarta: 'mci:bus-side',
 
   // Housing & KPR
   'housing & kpr': 'mci:home-percent-outline',
@@ -398,8 +410,11 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     return roundCurrencyAmount(monthlyBudgetsMap[activeCurrency] || 0, activeCurrency);
   }, [categoryBudgets, monthlyBudgetsMap, activeCurrency]);
 
+  const loadSeqRef = useRef<number>(0);
+
   // Load database state (pre-populating both currencies for instant switching)
   const loadData = useCallback(async () => {
+    const reqSeq = ++loadSeqRef.current;
     // Load app lock settings FIRST in an isolated try/catch so a SQLite or network error
     // can never skip or delay the startup lock gate.
     try {
@@ -407,16 +422,20 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         getLockSettings(),
         checkBiometricCapabilities(),
       ]);
+      if (reqSeq !== loadSeqRef.current) return;
       setLockSettings(fetchedLockSettings);
       setBiometricCaps(fetchedBioCaps);
     } catch {
       // Keep safe defaults if SecureStore is unavailable
     } finally {
-      setLockSettingsLoaded(true);
+      if (reqSeq === loadSeqRef.current) {
+        setLockSettingsLoaded(true);
+      }
     }
 
     try {
       const cycleCfg = await getBillingCycleConfig();
+      if (reqSeq !== loadSeqRef.current) return;
       setBillingCycle(cycleCfg);
       const currentSelectedMonth = selectedMonthRef.current;
       const activeBudgetPeriod =
@@ -447,6 +466,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         getAllocationPlans('USD'),
         getDailyRoutines(),
       ]);
+      if (reqSeq !== loadSeqRef.current) return;
       setWallets(wList);
       setPockets(pList);
       setTransactions(txList);
@@ -464,15 +484,19 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
 
       // Load cached exchange rate first for instant render, then refresh in background
       const rateResult = await getLiveExchangeRate(false);
-      if (rateResult.rate > 0) {
+      if (reqSeq === loadSeqRef.current && rateResult.rate > 0) {
         setExchangeRate(rateResult.rate);
         setExchangeRateInfo(rateResult);
       }
     } catch (err: any) {
-      showAlert('Storage Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+      if (reqSeq === loadSeqRef.current) {
+        showAlert('Storage Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+      }
     } finally {
-      setLoading(false);
-      setInitialAppReady(true);
+      if (reqSeq === loadSeqRef.current) {
+        setLoading(false);
+        setInitialAppReady(true);
+      }
     }
   }, [showAlert]);
 
@@ -561,10 +585,18 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   );
 
   const getCategoryIconName = useCallback(
-    (catName: string, type?: TransactionType): string => {
+    (
+      catName: string,
+      type?: TransactionType,
+      context?: CategoryIconContext
+    ): string => {
       const lower = (catName || '').toLowerCase().trim();
       if (lower === 'transfer') return 'ArrowLeftRight';
       if (lower === 'others') return 'CircleEllipsis';
+
+      // Contextual smart icon (e.g. KRL/MRT/Gojek/Parkir inside Transport)
+      const contextualIcon = resolveContextualCategoryIcon(catName, type, context);
+      if (contextualIcon) return contextualIcon;
 
       // 1. Exact match in user's category list with matching type (respects user-chosen icons on custom categories)
       if (type) {
@@ -1187,6 +1219,25 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     [showAlert, loadData]
   );
 
+  const handleUpdateCategory = useCallback(
+    async (params: {
+      id: string;
+      icon: string;
+      name?: string;
+    }): Promise<boolean> => {
+      try {
+        await updateCategory(params);
+        await loadData();
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert('Error', err.message || 'Failed to update category.', undefined, 'error');
+        return false;
+      }
+    },
+    [showAlert, loadData]
+  );
+
   const handleDeleteCategory = useCallback(
     (id: string, name: string) => {
       showAlert('Delete Category', `Remove "${name}" from your categories?`, [
@@ -1403,13 +1454,12 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     async (amount: number) => {
       try {
         AppHaptics.heavy();
-        await setCategoryBudgets({}, activeCurrency, budgetMonthKey);
-        await setMonthlyBudget(amount, activeCurrency, budgetMonthKey);
+        await clearAndSetMonthlyBudget(amount, activeCurrency, budgetMonthKey);
         setCategoryBudgetsMap((prev) => ({ ...prev, [activeCurrency]: {} }));
         setMonthlyBudgetsMap((prev) => ({ ...prev, [activeCurrency]: amount }));
         AppHaptics.success();
       } catch (err: any) {
-        showAlert('Error', err.message || 'Failed to save budget.', undefined, 'error');
+        showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
       }
     },
     [activeCurrency, budgetMonthKey, showAlert]
@@ -1444,13 +1494,12 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   const handleRemoveBudget = useCallback(async (): Promise<boolean> => {
     try {
       AppHaptics.light();
-      await setCategoryBudgets({}, activeCurrency, budgetMonthKey);
-      await setMonthlyBudget(0, activeCurrency, budgetMonthKey);
+      await clearAndSetMonthlyBudget(0, activeCurrency, budgetMonthKey);
       setCategoryBudgetsMap((prev) => ({ ...prev, [activeCurrency]: {} }));
       setMonthlyBudgetsMap((prev) => ({ ...prev, [activeCurrency]: 0 }));
       return true;
     } catch (err: any) {
-      showAlert('Error', err.message || 'Failed to remove budget.', undefined, 'error');
+      showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
       return false;
     }
   }, [activeCurrency, budgetMonthKey, showAlert]);
@@ -1831,6 +1880,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDirectAdjustPocketBalance,
     handleDeletePocket,
     handleCreateCategory,
+    handleUpdateCategory,
     handleDeleteCategory,
     handleExecuteTransfer,
     handleUpdateTransfer,
@@ -1906,6 +1956,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDirectAdjustPocketBalance,
     handleDeletePocket,
     handleCreateCategory,
+    handleUpdateCategory,
     handleDeleteCategory,
     handleExecuteTransfer,
     handleUpdateTransfer,

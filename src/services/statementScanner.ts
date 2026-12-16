@@ -8,9 +8,11 @@ import { toUserFriendlyErrorMessage } from '../utils/errorHandling';
 import {
   CANDIDATE_MODELS,
   getGeminiScannerConfig,
+  normalizeAiCurrency,
   parseSafeAmount,
   postToGeminiProxy,
   sanitizeAiCategory,
+  sanitizeAiDateStr,
   sanitizeAiPaymentMethod,
   sleep,
   withTimeout,
@@ -36,6 +38,7 @@ export interface ExtractedStatementData {
   accountNumber: string;
   accountType: AccountType;
   currency: CurrencyType;
+  detectedForeignCurrency?: string;
   periodLabel: string;
   openingBalance?: number;
   closingBalance?: number;
@@ -56,14 +59,7 @@ const sanitizeErrorMessage = (err: unknown): string => {
 };
 
 function normalizeDateStr(raw?: string): string {
-  if (!raw) return getTodayDateStr();
-  const trimmed = String(raw).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
-  const parsed = new Date(trimmed);
-  if (!isNaN(parsed.getTime())) {
-    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
-  }
-  return getTodayDateStr();
+  return sanitizeAiDateStr(raw);
 }
 
 function normalizeTimeStr(raw?: string, index: number = 0): string {
@@ -98,11 +94,11 @@ function normalizeAccountType(raw?: string): AccountType {
 
 const MAX_STATEMENT_TXS = 500;
 
-function normalizeStatementResult(
+export function normalizeStatementResult(
   parsed: any,
   fileName?: string
 ): ExtractedStatementData {
-  const currency: CurrencyType = parsed?.currency === 'USD' ? 'USD' : 'IDR';
+  const { currency, detectedForeignCurrency } = normalizeAiCurrency(parsed?.currency);
   const bankName = String(parsed?.bankName || 'Bank Account').trim().slice(0, 80) || 'Bank Account';
   const accountNumber = String(parsed?.accountNumber || '').replace(/\s+/g, '').trim().slice(0, 40);
   const accountType = normalizeAccountType(parsed?.accountType || bankName);
@@ -143,14 +139,22 @@ function normalizeStatementResult(
     })
     .filter((tx: ExtractedStatementTx) => tx.amount > 0);
 
+  const hasNumericField = (v: unknown) =>
+    v !== undefined && v !== null && String(v).trim() !== '';
+
   return {
     bankName,
     accountNumber,
     accountType,
     currency,
+    ...(detectedForeignCurrency ? { detectedForeignCurrency } : {}),
     periodLabel,
-    openingBalance: parsed?.openingBalance ? parseSafeAmount(parsed.openingBalance, currency) : undefined,
-    closingBalance: parsed?.closingBalance ? parseSafeAmount(parsed.closingBalance, currency) : undefined,
+    openingBalance: hasNumericField(parsed?.openingBalance)
+      ? parseSafeAmount(parsed?.openingBalance, currency, true)
+      : undefined,
+    closingBalance: hasNumericField(parsed?.closingBalance)
+      ? parseSafeAmount(parsed?.closingBalance, currency, true)
+      : undefined,
     fileName,
     transactions,
   };
@@ -366,6 +370,11 @@ export async function pickStatementFile(): Promise<{
     }
 
     const base64 = await readFileAsBase64Robust(asset.uri, asset.name);
+    if (base64.length > 20_000_000) {
+      throw new Error(
+        'The selected statement file is too large (max 14 MB). Please choose a smaller file or fewer pages.'
+      );
+    }
 
     return {
       cancelled: false,
@@ -437,21 +446,22 @@ export async function extractStatementFromFile(
 
   // Never send the user's private local account names to external AI prompts;
   // local matching happens offline in `matchWalletForStatement`.
+  const todayStr = getTodayDateStr();
   const prompt = `
 Carefully read this bank, credit card, or e-wallet e-Statement / mutation history (mutasi rekening).
-Extract the account header and EVERY individual transaction row into strict JSON.
+Today's local date is ${todayStr}. Extract the account header and EVERY individual transaction row into strict JSON.
 
 Rules:
 1. "bankName": Clean official short name of the bank, card issuer, or e-wallet (e.g. "SeaBank", "BCA", "Mandiri", "BNI", "BRI", "Bank Jago", "Blu", "Jenius", "BSI", "CIMB", "GoPay", "ShopeePay", "OVO", "DANA").
 2. "accountNumber": Account number or last 4 digits shown on the statement (or "" if not visible).
 3. "accountType": One of "Bank", "E-Wallet", "Credit Card", or "E-Money".
-4. "currency": "IDR" (Rupiah) or "USD" (US Dollar).
+4. "currency": 3-letter ISO currency code shown on the statement (usually "IDR" or "USD"; return the printed ISO code like "SGD" or "EUR" if another currency).
 5. "periodLabel": Statement period if shown (e.g. "Oct 2026" or "01 Oct - 31 Oct 2026"), or "".
-6. "openingBalance": Opening/starting balance number if shown, otherwise 0.
-7. "closingBalance": Ending/closing balance number if shown, otherwise 0.
+6. "openingBalance": Opening/starting balance number if shown (keep negative sign for overdrafts), otherwise 0.
+7. "closingBalance": Ending/closing balance number if shown (keep negative sign for overdrafts), otherwise 0.
 8. "transactions": Array of ALL transactions listed in the statement (skip "Saldo Awal" / "Opening Balance" summary rows that are not actual transactions):
    - "merchantName": Clean, human-readable merchant, recipient, sender, or transaction title. Strip noisy bank codes like "TRSF E-BANKING DB 1204/FTSCY/WS95031" or "QRIS 001928" and keep the meaningful name (e.g. "Tokopedia", "Indomaret", "Transfer ke Budi", "Bunga Tabungan SeaBank", "Pajak Bunga", "ShopeePay Top Up").
-   - "transactionDate": Date of the transaction in YYYY-MM-DD format. If only DD/MM is shown, infer the year from the statement period or current year.
+   - "transactionDate": Date of the transaction in YYYY-MM-DD format. If only DD/MM is shown, infer the year from the statement period (or relative to ${todayStr} so dates are not mistakenly placed in the future).
    - "transactionTime": Time in HH:mm (24h) if visible on the row, otherwise "".
    - "type":
      * For Bank / E-Wallet statements: Debit (DB / uang keluar / minus / payment / transfer out / tax / fee) = "expense"; Credit (CR / uang masuk / plus / deposit / transfer in / interest / cashback / salary) = "income".
@@ -506,7 +516,7 @@ Rules:
                     type: Type.STRING,
                     enum: ['Bank', 'E-Wallet', 'Credit Card', 'E-Money'],
                   },
-                  currency: { type: Type.STRING, enum: ['IDR', 'USD'] },
+                  currency: { type: Type.STRING },
                   periodLabel: { type: Type.STRING },
                   openingBalance: { type: Type.NUMBER },
                   closingBalance: { type: Type.NUMBER },
@@ -603,22 +613,39 @@ Rules:
 
 const BANK_ALIASES: Record<string, string[]> = {
   seabank: ['seabank', 'sea bank', 'bank seabank'],
+  neobank: ['neobank', 'neo bank', 'bnc', 'bank neo commerce', 'neo commerce'],
   bca: ['bca', 'bank central asia', 'mybca', 'klikbca', 'tahapan'],
   mandiri: ['mandiri', 'livin', 'bank mandiri'],
   bni: ['bni', 'bank negara indonesia', 'wondr'],
   bri: ['bri', 'bank rakyat indonesia', 'brimo', 'britama', 'simpedes'],
   jago: ['jago', 'bank jago'],
   blu: ['blu', 'bca digital'],
+  krom: ['krom', 'krom bank'],
   jenius: ['jenius', 'btpn', 'smbc'],
+  superbank: ['superbank', 'super bank'],
+  saqu: ['bank saqu', 'saqu'],
+  allo: ['allo bank', 'allobank', 'allo'],
+  hibank: ['hibank', 'hi bank'],
+  linebank: ['line bank', 'linebank', 'hana bank'],
+  aladin: ['bank aladin', 'aladin'],
   bsi: ['bsi', 'bank syariah indonesia', 'byond'],
   cimb: ['cimb', 'cimb niaga', 'octo'],
   permata: ['permata', 'permatabank', 'permatame'],
   danamon: ['danamon', 'd-bank'],
   ocbc: ['ocbc', 'nyala'],
+  btn: ['btn', 'bank btn', 'tabungan negara'],
+  maybank: ['maybank', 'm2u'],
+  mega: ['bank mega', 'm-smile'],
+  uob: ['uob', 'tmrw'],
+  dbs: ['dbs', 'digibank'],
   gopay: ['gopay', 'go-pay'],
   ovo: ['ovo'],
-  shopeepay: ['shopeepay', 'shopee pay'],
+  shopeepay: ['shopeepay', 'shopee pay', 'spay'],
   dana: ['dana'],
+  linkaja: ['linkaja', 'link aja'],
+  astrapay: ['astrapay', 'astra pay'],
+  isaku: ['isaku', 'i.saku'],
+  motionpay: ['motionpay', 'motion pay'],
 };
 
 function cleanToken(str: string): string {
@@ -732,6 +759,7 @@ export function markDuplicateStatementTransactions(
       const existingDateStr = getDateStrFromTimestamp(existing.timestamp);
       if (existingDateStr === stx.transactionDate) return true;
       const existingTime = new Date(`${existingDateStr}T12:00:00`).getTime();
+      if (!Number.isFinite(stxTime) || !Number.isFinite(existingTime)) return false;
       const diffDays = Math.abs(stxTime - existingTime) / (1000 * 60 * 60 * 24);
       return diffDays <= 1.05;
     });

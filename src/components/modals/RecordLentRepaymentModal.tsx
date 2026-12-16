@@ -27,6 +27,7 @@ import {
   formatCurrency,
   parseAmount,
   formatCurrencyNumberForInput,
+  roundCurrencyAmount,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { ModalHeader } from '../ModalHeader';
@@ -93,7 +94,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
   const currency = currentTx?.currency || 'IDR';
   const totalAmount = currentTx?.amount || 0;
   const repaidAmount = currentTx?.lentRepaidAmount || 0;
-  const remainingDue = Math.max(0, totalAmount - repaidAmount);
+  const remainingDue = roundCurrencyAmount(Math.max(0, totalAmount - repaidAmount), currency);
   const borrower =
     currentTx?.lentTo?.trim() ||
     currentTx?.merchantName ||
@@ -109,7 +110,10 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
   // Synchronize initial input when modal opens
   useSyncOnChange([visible, currentTx?.id], () => {
     if (visible && currentTx) {
-      const rem = Math.max(0, currentTx.amount - (currentTx.lentRepaidAmount || 0));
+      const rem = roundCurrencyAmount(
+        Math.max(0, currentTx.amount - (currentTx.lentRepaidAmount || 0)),
+        currentTx.currency
+      );
       setAmountStr(rem > 0 ? formatCurrencyNumberForInput(rem, currentTx.currency) : '');
       const matchOrig = compatibleWallets.find((w) => w.id === currentTx.walletId);
       setSelectedWalletId(matchOrig ? matchOrig.id : compatibleWallets[0]?.id || '');
@@ -305,6 +309,12 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
               Keyboard.dismiss();
               setAmountModalVisible(true);
             }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              privacyMode
+                ? 'Repayment amount, hidden in privacy mode'
+                : `Repayment amount, ${amountStr || '0'} ${currency}`
+            }
           >
             <View style={styles.currencyBadge}>
               <Text style={styles.currencyBadgeText}>{currency === 'IDR' ? 'Rp' : '$'}</Text>
@@ -317,7 +327,9 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
               numberOfLines={1}
               adjustsFontSizeToFit
             >
-              {amountStr || (currency === 'IDR' ? '0' : '0.00')}
+              {privacyMode && amountStr
+                ? '••••••'
+                : amountStr || (currency === 'IDR' ? '0' : '0.00')}
             </Text>
             <Calculator size={16} color={Palette.mutedSoft} />
           </TouchableOpacity>

@@ -958,13 +958,15 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
                   style={[
                     styles.lentProgressFill,
                     {
-                      width: `${lentProgressPct}%`,
+                      width: privacyMode ? '0%' : `${lentProgressPct}%`,
                       backgroundColor: isLentSettled ? Palette.success : Palette.accentAmber,
                     },
                   ]}
                 />
               </View>
-              <Text style={styles.lentProgressPct}>{lentProgressPct}% settled</Text>
+              <Text style={styles.lentProgressPct}>
+                {privacyMode ? '••% settled' : `${lentProgressPct}% settled`}
+              </Text>
             </View>
 
             <View style={styles.lentMetricsBox}>

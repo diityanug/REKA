@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -24,7 +24,7 @@ import {
   History,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
-import { Category, CurrencyType, Transaction, Wallet, filterSelectableCategories } from '../../types';
+import { Category, CurrencyType, Transaction, Wallet, CategoryIconContext, filterSelectableCategories } from '../../types';
 import {
   ExtractedStatementData,
   ExtractedStatementTx,
@@ -33,7 +33,7 @@ import {
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
-import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { useKeyboardHeight, useUncompensatedKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { ModalHeader } from '../ModalHeader';
 import { CategoryIcon } from '../CategoryIcon';
@@ -55,7 +55,11 @@ interface ReviewStatementModalProps {
     updateWalletBalance: boolean
   ) => Promise<void>;
   onClose: () => void;
-  getCategoryIconName: (category: string, type?: 'expense' | 'income') => string;
+  getCategoryIconName: (
+    category: string,
+    type?: 'expense' | 'income',
+    context?: CategoryIconContext
+  ) => string;
 }
 
 interface StatementTxRowProps {
@@ -271,11 +275,12 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
   getCategoryIconName,
 }) => {
   const insets = useSafeAreaInsets();
-  const keyboardHeight = useKeyboardHeight();
-  const isKeyboardVisible = keyboardHeight > 0;
+  const isKeyboardVisible = useKeyboardHeight() > 0;
+  const uncompensatedKeyboardHeight = useUncompensatedKeyboardHeight();
   const [items, setItems] = useState<ExtractedStatementTx[]>([]);
   const [updateBalance, setUpdateBalance] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const [editingCatItemId, setEditingCatItemId] = useState<string | null>(null);
 
   const [seededData, setSeededData] = useState<ExtractedStatementData | null>(null);
@@ -327,6 +332,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
   useSyncOnChange([visible], () => {
     if (visible) {
       setUpdateBalance(true);
+      submittingRef.current = false;
       setSaving(false);
     }
   });
@@ -439,7 +445,10 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
         privacyMode={privacyMode}
         isEditingCat={editingCatItemId === item.id}
         typeCategories={item.type === 'income' ? incomeCategories : expenseCategories}
-        iconName={getCategoryIconName(item.category, item.type)}
+        iconName={getCategoryIconName(item.category, item.type, {
+          merchantName: item.merchantName,
+          notes: item.notes,
+        })}
         onToggleSelected={toggleItemSelected}
         onToggleEditingCat={toggleEditingCat}
         onUpdateMerchant={updateItemMerchant}
@@ -469,7 +478,8 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
   const hasEmptySelectedMerchant = selectedItems.some((it) => !it.merchantName.trim());
 
   const handleConfirm = async () => {
-    if (saving || selectedItems.length === 0 || !selectedWallet || hasEmptySelectedMerchant) return;
+    if (saving || submittingRef.current || selectedItems.length === 0 || !selectedWallet || hasEmptySelectedMerchant) return;
+    submittingRef.current = true;
     try {
       setSaving(true);
       AppHaptics.heavy();
@@ -479,6 +489,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
       }));
       await onConfirmImport(sanitizedSelected, selectedWallet.id, updateBalance);
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -511,7 +522,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
         style={{ flex: 1 }}
         contentContainerStyle={[
           styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom, 20) + (isKeyboardVisible ? keyboardHeight + 24 : 96) },
+          { paddingBottom: uncompensatedKeyboardHeight > 0 ? uncompensatedKeyboardHeight + 16 : 20 },
         ]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
@@ -521,6 +532,14 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
         removeClippedSubviews={false}
         ListHeaderComponent={
           <>
+        {statementData.detectedForeignCurrency ? (
+          <View style={styles.foreignCurrencyBanner} accessibilityRole="text">
+            <AlertCircle size={15} color="#B45309" />
+            <Text style={styles.foreignCurrencyBannerText}>
+              Detected {statementData.detectedForeignCurrency} in this statement — amounts kept as read without FX conversion.
+            </Text>
+          </View>
+        ) : null}
         {/* 1. Target Account & Auto-Match Card */}
         <View style={styles.sectionCard}>
           <View style={styles.sectionTopRow}>
@@ -1213,6 +1232,26 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#FDE68A',
+  },
+  foreignCurrencyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  foreignCurrencyBannerText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+    flex: 1,
+    lineHeight: 16,
   },
   dupRowText: {
     ...Typography.caption,

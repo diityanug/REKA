@@ -17,6 +17,7 @@ import {
   parseAmount,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
@@ -54,6 +55,11 @@ export const AdjustPocketModal: React.FC<AdjustPocketModalProps> = ({
   const [showAmountModal, setShowAmountModal] = React.useState<boolean>(false);
   const [saving, setSaving] = React.useState<boolean>(false);
   const pocket = useLastDefined(propPocket);
+
+  useSyncOnChange([propPocket?.id], () => {
+    setShowAmountModal(false);
+    setSaving(false);
+  });
 
   const parentWallet = pocket ? wallets.find((w) => w.id === pocket.walletId) : undefined;
   const pCurrency = parentWallet ? parentWallet.currency : activeCurrency;
@@ -213,7 +219,11 @@ export const AdjustPocketModal: React.FC<AdjustPocketModalProps> = ({
                 }}
                 activeOpacity={0.8}
                 accessibilityRole="button"
-                accessibilityLabel={`Amount to ${mode === 'allocate' ? 'allocate' : 'release'}, ${amount || '0'} ${pCurrency}`}
+                accessibilityLabel={
+                  privacyMode
+                    ? `Amount to ${mode === 'allocate' ? 'allocate' : 'release'}, hidden in privacy mode`
+                    : `Amount to ${mode === 'allocate' ? 'allocate' : 'release'}, ${amount || '0'} ${pCurrency}`
+                }
               >
                 <View style={styles.amountPrefixTag}>
                   <Text style={styles.amountPrefixTagText}>
@@ -227,7 +237,9 @@ export const AdjustPocketModal: React.FC<AdjustPocketModalProps> = ({
                   ]}
                   numberOfLines={1}
                 >
-                  {amount || (pCurrency === 'IDR' ? '0' : '0.00')}
+                  {privacyMode && amount
+                    ? '••••••'
+                    : amount || (pCurrency === 'IDR' ? '0' : '0.00')}
                 </Text>
               </TouchableOpacity>
 

@@ -629,7 +629,7 @@ export async function authenticateWithBiometrics(promptMessage: string = 'Unlock
     });
 
     if (result.success) {
-      await resetPinLockout();
+      await runSerializedPinCheck(() => resetPinLockout());
     }
 
     return result.success;

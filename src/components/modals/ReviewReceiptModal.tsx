@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -23,6 +23,7 @@ import {
   TrendingUp,
   CreditCard,
   Layers,
+  AlertTriangle,
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { Palette, Typography } from '../../theme/tokens';
@@ -129,6 +130,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
   const [amountOverride, setAmountOverride] = useState<number | null>(null);
   const [amountModalVisible, setAmountModalVisible] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
   const currentData = useLastDefined(extractedData);
@@ -163,6 +165,8 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
       setPhotoPreviewVisible(false);
       setReviewNotes('');
       setAmountOverride(null);
+      setAmountModalVisible(false);
+      submittingRef.current = false;
       setSaving(false);
     }
   });
@@ -186,6 +190,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
   const canConfirm = hasWalletForCurrency && !!selectedDisplayWallet && finalAmount > 0 && !saving;
 
   const handleConfirm = async () => {
+    if (saving || submittingRef.current) return;
     if (!hasWalletForCurrency || !selectedDisplayWallet) {
       showAlert(
         'Account Required',
@@ -198,9 +203,9 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
       );
       return;
     }
-    if (saving) return;
 
     const finalMerchant = merchantName.trim() || currentData.merchantName || 'Receipt Transaction';
+    submittingRef.current = true;
     try {
       setSaving(true);
       await onConfirm(
@@ -214,6 +219,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
     } catch (err: any) {
       showAlert('Save Failed', err?.message || 'Could not save this transaction.', undefined, 'error');
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -294,6 +300,15 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                       {saveReceiptPhoto ? 'Saved' : 'Skip'}
                     </Text>
                   </TouchableOpacity>
+                </View>
+              ) : null}
+
+              {currentData.detectedForeignCurrency ? (
+                <View style={styles.foreignCurrencyBanner} accessibilityRole="text">
+                  <AlertTriangle size={15} color="#B45309" />
+                  <Text style={styles.foreignCurrencyBannerText}>
+                    Detected {currentData.detectedForeignCurrency} on this receipt — amounts kept as read without FX conversion.
+                  </Text>
                 </View>
               ) : null}
 
@@ -961,6 +976,26 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.error,
     marginBottom: 8,
+  },
+  foreignCurrencyBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    marginBottom: 12,
+  },
+  foreignCurrencyBannerText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
+    flex: 1,
+    lineHeight: 16,
   },
   noWalletNotice: {
     backgroundColor: Palette.surfaceSoft,

@@ -430,7 +430,11 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
                 }}
                 activeOpacity={0.8}
                 accessibilityRole="button"
-                accessibilityLabel={`Transaction amount, ${manAmount || '0'} ${manCurrency}`}
+                accessibilityLabel={
+                  privacyMode
+                    ? 'Transaction amount, hidden in privacy mode'
+                    : `Transaction amount, ${manAmount || '0'} ${manCurrency}`
+                }
               >
                 <View style={styles.currencyPrefixBadge}>
                   <Text style={styles.currencyPrefixText}>
@@ -446,17 +450,17 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
                   adjustsFontSizeToFit
                   minimumFontScale={0.62}
                 >
-                  {manAmount || '0'}
+                  {privacyMode && manAmount ? '••••••' : (manAmount || '0')}
                 </Text>
               </TouchableOpacity>
               {/* Dedicated fixed-height warning slot so layout never shifts/janks */}
               <View style={styles.balanceWarningSlot}>
                 {exceedsPocketBalance ? (
-                  <Text style={styles.balanceWarning} numberOfLines={1}>
+                  <Text style={styles.balanceWarning}>
                     This expense exceeds the selected pocket balance.
                   </Text>
                 ) : exceedsBalance ? (
-                  <Text style={styles.balanceWarning} numberOfLines={1}>
+                  <Text style={styles.balanceWarning}>
                     This expense is larger than the account balance.
                   </Text>
                 ) : null}

@@ -244,6 +244,16 @@ export async function pickBackupFile(): Promise<{
       throw new Error('Could not read the selected backup file content.');
     }
 
+    const byteLength =
+      typeof TextEncoder !== 'undefined'
+        ? new TextEncoder().encode(fileContent).byteLength
+        : fileContent.length * 2;
+    if (byteLength > MAX_BACKUP_FILE_BYTES) {
+      throw new Error(
+        'The selected backup file is too large (max 15 MB). Please select a valid REKA backup file.'
+      );
+    }
+
     return {
       success: true,
       content: fileContent,

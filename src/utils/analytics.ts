@@ -2,7 +2,7 @@ import {
   Transaction,
   CurrencyType,
   BillingCycleConfig,
-  isReservedTransferCategory,
+  isTransferTransaction,
 } from '../types';
 import { roundCurrencyAmount } from './formatters';
 import {
@@ -16,9 +16,9 @@ import {
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 export function isAnalyticsFlowTransaction(
-  tx: Pick<Transaction, 'category' | 'transferPairId'>
+  tx: Pick<Transaction, 'category' | 'transferPairId'> & { paymentMethod?: string }
 ): boolean {
-  return !tx.transferPairId && !isReservedTransferCategory(tx.category);
+  return !isTransferTransaction(tx);
 }
 
 function parseTimestampLocal(timestamp: string): Date | null {

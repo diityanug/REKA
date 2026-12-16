@@ -20,9 +20,19 @@ import {
   Pencil,
   CheckSquare,
   HandCoins,
+  ChevronRight,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
-import { Transaction, CurrencyType, FilterType, Wallet, Pocket, BillingCycleConfig } from '../../types';
+import {
+  Transaction,
+  CurrencyType,
+  FilterType,
+  Wallet,
+  Pocket,
+  BillingCycleConfig,
+  CategoryIconContext,
+  isTransferTransaction,
+} from '../../types';
 import { formatCurrency, formatMonthYear, formatMonthShort, formatDate } from '../../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
@@ -36,6 +46,7 @@ import { BatchRenameMerchantModal } from '../modals/BatchRenameMerchantModal';
 
 interface HistoryTabProps {
   transactions: Transaction[];
+  allTransactions?: Transaction[];
   activeCurrency: CurrencyType;
   privacyMode: boolean;
   searchQuery: string;
@@ -89,12 +100,17 @@ interface HistoryTabProps {
     newMerchantName: string,
     onRenamed?: () => void
   ) => Promise<boolean>;
-  getCategoryIconName: (category: string, type?: Transaction['type']) => string;
+  getCategoryIconName: (
+    category: string,
+    type?: Transaction['type'],
+    context?: CategoryIconContext
+  ) => string;
   getPocketName: (pocketId?: string) => string;
 }
 
 export const HistoryTab = React.memo<HistoryTabProps>(({
   transactions,
+  allTransactions,
   activeCurrency,
   privacyMode,
   searchQuery,
@@ -179,24 +195,26 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     return map;
   }, [wallets]);
 
+  const sourceTxsForArchive = allTransactions ?? transactions;
+
   const txById = useMemo(() => {
     const map = new Map<string, Transaction>();
-    for (let i = 0; i < transactions.length; i++) {
-      map.set(transactions[i].id, transactions[i]);
+    for (let i = 0; i < sourceTxsForArchive.length; i++) {
+      map.set(sourceTxsForArchive[i].id, sourceTxsForArchive[i]);
     }
     return map;
-  }, [transactions]);
+  }, [sourceTxsForArchive]);
 
   const archivedChildParentIds = useMemo(() => {
     const set = new Set<string>();
-    for (let i = 0; i < transactions.length; i++) {
-      const t = transactions[i];
+    for (let i = 0; i < sourceTxsForArchive.length; i++) {
+      const t = sourceTxsForArchive[i];
       if (t.lentParentTxId && (t.deletedWalletName || t.deletedPocketName)) {
         set.add(t.lentParentTxId);
       }
     }
     return set;
-  }, [transactions]);
+  }, [sourceTxsForArchive]);
 
   const isTxArchived = useCallback(
     (tx: Transaction) => {
@@ -228,13 +246,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     [txById, archivedChildParentIds]
   );
 
-  const isTxTransfer = useCallback((tx: Transaction) => {
-    return (
-      Boolean(tx.transferPairId) ||
-      (tx.category || '').trim().toLowerCase() === 'transfer' ||
-      (tx.paymentMethod || '').trim().toLowerCase() === 'transfer'
-    );
-  }, []);
+  const isTxTransfer = useCallback((tx: Transaction) => isTransferTransaction(tx), []);
 
   // Archived regular (non-transfer) transactions can be selected for Rename only (never deleted)
   const isTxMultiSelectable = useCallback(
@@ -423,7 +435,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
       group.transactions.push(tx);
       group.count += 1;
       // Only non-transfer rows contribute to cashflow totals
-      if (tx.category !== 'Transfer' && !tx.transferPairId) {
+      if (!isTransferTransaction(tx)) {
         if (tx.currency === 'USD') {
           if (tx.type === 'expense') group.totalUsdExpense += tx.amount;
           if (tx.type === 'income') group.totalUsdIncome += tx.amount;
@@ -441,11 +453,11 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
       title: g.monthTitle,
       rangeBadge: g.rangeBadge,
       count: g.count,
+      totalIncome: g.totalIncome,
       totalExpense: g.totalExpense,
+      totalUsdIncome: g.totalUsdIncome,
       totalUsdExpense: g.totalUsdExpense,
-      hasOnlyTransfers: g.transactions.every(
-        (tx) => tx.category === 'Transfer' || Boolean(tx.transferPairId)
-      ),
+      hasOnlyTransfers: g.transactions.every((tx) => isTransferTransaction(tx)),
       monthKey: g.monthKey,
       data: g.transactions,
     }));
@@ -488,7 +500,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
       <View style={styles.bannerHeader}>
         <Text style={styles.bannerTitle}>History</Text>
         <Text style={styles.bannerSubtitle}>
-          {transactions.length} record{transactions.length === 1 ? '' : 's'}
+          {privacyMode
+            ? 'Privacy mode active'
+            : `${transactions.length} record${transactions.length === 1 ? '' : 's'}`}
         </Text>
       </View>
 
@@ -533,26 +547,30 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
           </View>
         ) : null}
         <View style={styles.dualFlowTrack}>
-          {!privacyMode && hasAnyHistoryFlow ? (
+          {!privacyMode && hasAnyHistoryFlow && (historyFlowStats.incomePct > 0 || historyFlowStats.expensePct > 0) ? (
             <>
-              <View
-                style={[
-                  styles.dualFlowSegment,
-                  {
-                    flex: Math.max(historyFlowStats.incomePct, 4),
-                    backgroundColor: Palette.success,
-                  },
-                ]}
-              />
-              <View
-                style={[
-                  styles.dualFlowSegment,
-                  {
-                    flex: Math.max(historyFlowStats.expensePct, 4),
-                    backgroundColor: Palette.error,
-                  },
-                ]}
-              />
+              {historyFlowStats.incomePct > 0 ? (
+                <View
+                  style={[
+                    styles.dualFlowSegment,
+                    {
+                      flex: Math.max(historyFlowStats.incomePct, 4),
+                      backgroundColor: Palette.success,
+                    },
+                  ]}
+                />
+              ) : null}
+              {historyFlowStats.expensePct > 0 ? (
+                <View
+                  style={[
+                    styles.dualFlowSegment,
+                    {
+                      flex: Math.max(historyFlowStats.expensePct, 4),
+                      backgroundColor: Palette.error,
+                    },
+                  ]}
+                />
+              ) : null}
             </>
           ) : (
             <View
@@ -576,31 +594,38 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             AppHaptics.light();
             onChangeLentFilter?.('outstanding');
           }}
-          activeOpacity={0.7}
+          activeOpacity={0.75}
           accessibilityRole="button"
           accessibilityLabel={
             privacyMode
-              ? `Outstanding Lent: ${outstandingLentCount} unsettled ${activeCurrency} loans, amount hidden. Tap to filter.`
+              ? 'Outstanding Lent: details hidden in privacy mode. Tap to filter.'
               : `Outstanding Lent: ${outstandingLentCount} unsettled ${activeCurrency} loans totaling ${formatCurrency(outstandingLentTotal, activeCurrency, false)}. Tap to filter.`
           }
         >
-          <View style={styles.lentBannerIconBox}>
-            <HandCoins size={16} color={Palette.accentAmber} />
-          </View>
-          <View style={styles.lentBannerInfo}>
-            <Text style={styles.lentBannerTitle} numberOfLines={1}>Outstanding Lent</Text>
-            <Text style={styles.lentBannerSubtitle} numberOfLines={1}>
-              {outstandingLentCount} unsettled ({activeCurrency}) • Tap to filter
+          <View style={styles.lentBannerLeft}>
+            <View style={styles.lentBannerIconBox}>
+              <HandCoins size={14} color={Palette.accentAmber} />
+            </View>
+            <Text style={styles.lentBannerTitle} numberOfLines={1}>
+              Outstanding Lent
             </Text>
+            {!privacyMode ? (
+              <View style={styles.lentCountPill}>
+                <Text style={styles.lentCountPillText}>{outstandingLentCount}</Text>
+              </View>
+            ) : null}
           </View>
-          <Text
-            style={styles.lentBannerAmount}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-          >
-            {formatCurrency(outstandingLentTotal, activeCurrency, privacyMode)}
-          </Text>
+          <View style={styles.lentBannerRight}>
+            <Text
+              style={styles.lentBannerAmount}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {formatCurrency(outstandingLentTotal, activeCurrency, privacyMode)}
+            </Text>
+            <ChevronRight size={15} color={Palette.mutedSoft} />
+          </View>
         </TouchableOpacity>
       ) : null}
 
@@ -707,7 +732,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
           >
             <Text style={styles.selectionControlBtnText}>Cancel</Text>
           </TouchableOpacity>
-          <Text style={styles.selectionCountText}>
+          <Text style={styles.selectionCountText} numberOfLines={1}>
             {selectedIds.size} of {selectableCount} selected
           </Text>
           <TouchableOpacity
@@ -1001,47 +1026,56 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   }, [isFilterActive, handleResetAll, onOpenManualModal]);
 
   const renderSectionHeader = useCallback(({ section }: { section: any }) => {
-    const showIdr = !section.hasOnlyTransfers && (section.totalExpense > 0 || !section.totalUsdExpense);
-    const showUsd = !section.hasOnlyTransfers && section.totalUsdExpense > 0;
+    const idrTotal = section.totalIncome + section.totalExpense;
+    const usdTotal = section.totalUsdIncome + section.totalUsdExpense;
+    const txCountLabel = privacyMode
+      ? '•• transactions'
+      : `${section.count} ${section.count === 1 ? 'transaction' : 'transactions'}`;
+    const subLeftLabel = section.rangeBadge
+      ? `${txCountLabel} · ${section.rangeBadge}`
+      : txCountLabel;
+
+    let primaryTotalLabel = '';
+    let secondaryTotalLabel = '';
+    if (section.hasOnlyTransfers) {
+      primaryTotalLabel = 'Transfers';
+    } else if (privacyMode) {
+      primaryTotalLabel = '••••••';
+    } else if (idrTotal > 0 && usdTotal > 0) {
+      primaryTotalLabel = formatCurrency(idrTotal, 'IDR', false);
+      secondaryTotalLabel = formatCurrency(usdTotal, 'USD', false);
+    } else if (usdTotal > 0) {
+      primaryTotalLabel = formatCurrency(usdTotal, 'USD', false);
+    } else {
+      primaryTotalLabel = formatCurrency(idrTotal, 'IDR', false);
+    }
 
     return (
       <View style={styles.monthHeaderBlock}>
-        <View style={styles.monthHeaderTopRow}>
-          <Text style={styles.monthHeaderTitle}>{section.title}</Text>
-          <View style={styles.monthCountBadge}>
-            <Text style={styles.monthCountBadgeText}>{section.count} tx</Text>
+        <View style={styles.monthHeaderRow}>
+          <Text style={styles.monthHeaderTitle} numberOfLines={1}>
+            {section.title}
+          </Text>
+          <View style={styles.monthAmountsCol}>
+            <Text
+              style={styles.monthHeaderMeta}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.8}
+            >
+              {primaryTotalLabel}
+            </Text>
           </View>
         </View>
-        <View style={styles.monthHeaderSubRow}>
-          {section.rangeBadge ? (
-            <Text style={styles.monthRangeText}>{section.rangeBadge}</Text>
+        <View style={styles.monthSubRow}>
+          <Text style={styles.monthSubMeta} numberOfLines={1}>
+            {subLeftLabel}
+          </Text>
+          {secondaryTotalLabel ? (
+            <Text style={styles.monthSubAmount} numberOfLines={1}>
+              {secondaryTotalLabel}
+            </Text>
           ) : null}
-          <View
-            style={[
-              styles.monthAmountsRow,
-              section.rangeBadge ? styles.monthAmountsRowRight : null,
-            ]}
-          >
-            {section.hasOnlyTransfers ? (
-              <Text style={styles.monthHeaderMeta} numberOfLines={1}>
-                Transfers
-              </Text>
-            ) : (
-              <>
-                {showIdr ? (
-                  <Text style={styles.monthHeaderMeta} numberOfLines={1}>
-                    {formatCurrency(section.totalExpense, 'IDR', privacyMode)}
-                  </Text>
-                ) : null}
-                {showIdr && showUsd ? <View style={styles.monthAmountDivider} /> : null}
-                {showUsd ? (
-                  <Text style={styles.monthHeaderMeta} numberOfLines={1}>
-                    {formatCurrency(section.totalUsdExpense, 'USD', privacyMode)}
-                  </Text>
-                ) : null}
-              </>
-            )}
-          </View>
         </View>
       </View>
     );
@@ -1052,7 +1086,10 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     return (
       <TransactionItemRow
         transaction={item}
-        categoryIcon={getCategoryIconName(item.category, item.type)}
+        categoryIcon={getCategoryIconName(item.category, item.type, {
+          merchantName: item.merchantName,
+          notes: item.notes,
+        })}
         walletName={w ? w.name?.trim() || w.type : undefined}
         walletType={w?.type}
         pocketName={getPocketName(item.pocketId)}
@@ -1222,49 +1259,68 @@ const styles = StyleSheet.create({
     borderColor: Palette.hairline,
   },
   lentBanner: {
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.white,
     borderRadius: 14,
-    padding: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    minHeight: 48,
     marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
+  lentBannerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flex: 1,
+    minWidth: 0,
+  },
   lentBannerIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     backgroundColor: Palette.tintWarning,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
-  },
-  lentBannerInfo: {
-    flex: 1,
-    minWidth: 0,
-    marginRight: 8,
+    flexShrink: 0,
   },
   lentBannerTitle: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '600',
     color: Palette.ink,
+    flexShrink: 1,
   },
-  lentBannerSubtitle: {
+  lentCountPill: {
+    backgroundColor: Palette.tintWarning,
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    flexShrink: 0,
+  },
+  lentCountPillText: {
     ...Typography.caption,
     fontSize: 11,
-    color: Palette.muted,
-    marginTop: 1,
+    fontWeight: '700',
+    color: Palette.accentAmber,
+  },
+  lentBannerRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexShrink: 0,
   },
   lentBannerAmount: {
     ...Typography.mono,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: Palette.accentAmber,
-    maxWidth: '42%',
     textAlign: 'right',
-    flexShrink: 0,
+    fontVariant: ['tabular-nums'],
   },
   flowMetaRow: {
     flexDirection: 'row',
@@ -1401,6 +1457,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: Palette.ink,
+    flexShrink: 1,
   },
   floatingBatchBar: {
     position: 'absolute',
@@ -1510,74 +1567,61 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   monthHeaderBlock: {
-    marginTop: 4,
-    marginBottom: 8,
-    paddingHorizontal: 2,
+    marginTop: 18,
+    marginBottom: 10,
+    paddingHorizontal: 4,
   },
-  monthHeaderTopRow: {
+  monthHeaderRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 16,
   },
   monthHeaderTitle: {
-    ...Typography.heading,
-    fontSize: 15.5,
+    ...Typography.subheading,
+    fontSize: 16,
+    lineHeight: 22,
     fontWeight: '700',
     color: Palette.ink,
+    flexShrink: 1,
   },
-  monthCountBadge: {
-    backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  monthCountBadgeText: {
-    ...Typography.code,
-    fontSize: 10.5,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  monthHeaderSubRow: {
+  monthSubRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    columnGap: 10,
-    rowGap: 4,
-    marginTop: 4,
+    gap: 12,
+    marginTop: 3,
   },
-  monthRangeText: {
+  monthSubMeta: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 16,
     color: Palette.muted,
-    flexShrink: 0,
-  },
-  monthAmountsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    columnGap: 7,
-    rowGap: 2,
     flexShrink: 1,
   },
-  monthAmountsRowRight: {
-    justifyContent: 'flex-end',
-    marginLeft: 'auto',
+  monthSubAmount: {
+    ...Typography.mono,
+    fontSize: 12,
+    lineHeight: 16,
+    color: Palette.muted,
+    fontWeight: '600',
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
-  monthAmountDivider: {
-    width: 1,
-    height: 10,
-    backgroundColor: Palette.mutedSoft,
-    opacity: 0.45,
+  monthAmountsCol: {
+    flexShrink: 0,
+    alignItems: 'flex-end',
+    justifyContent: 'center',
   },
   monthHeaderMeta: {
     ...Typography.mono,
-    fontSize: 11.5,
-    color: Palette.muted,
+    fontSize: 14,
+    lineHeight: 20,
+    color: Palette.ink,
     fontWeight: '600',
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   emptyCard: {
     backgroundColor: Palette.surfaceSoft,

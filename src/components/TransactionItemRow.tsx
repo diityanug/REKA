@@ -91,7 +91,7 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
     const isSettled = tx.lentStatus === 'settled';
     const isPartial = tx.lentStatus === 'partial';
     const isBorrowed = tx.type === 'income';
-    const counterparty = tx.lentTo?.trim();
+    const counterparty = privacyMode ? '' : tx.lentTo?.trim();
     extraTitle = isBorrowed
       ? counterparty
         ? `Borrowed from ${counterparty}`

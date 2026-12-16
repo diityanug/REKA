@@ -541,6 +541,7 @@ export function useAppModals() {
 
   const closeRecordRepayment = useCallback(() => {
     setRepaymentModalVisible(false);
+    setRepaymentParentTx(null);
   }, []);
 
   return useMemo(() => ({

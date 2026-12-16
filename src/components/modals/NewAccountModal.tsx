@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import {
   View,
   Text,
   TouchableOpacity,
+  ScrollView,
   StyleSheet,
   Keyboard,
   ActivityIndicator,
@@ -41,6 +43,7 @@ interface NewAccountModalProps {
   cardSkin?: string;
   privacyMode?: boolean;
   lockCurrency?: boolean;
+  exchangeRate?: number;
   onChangeName: (text: string) => void;
   onChangeType: (type: AccountType) => void;
   onChangeCurrency: (currency: CurrencyType) => void;
@@ -55,10 +58,48 @@ interface NewAccountModalProps {
 const PRESET_CONFIG: Record<string, { type: AccountType; currency: CurrencyType }> = {
   BCA: { type: 'Bank', currency: 'IDR' },
   Mandiri: { type: 'Bank', currency: 'IDR' },
-  'Cash Wallet': { type: 'Cash', currency: 'IDR' },
+  BNI: { type: 'Bank', currency: 'IDR' },
+  BRI: { type: 'Bank', currency: 'IDR' },
+  BSI: { type: 'Bank', currency: 'IDR' },
+  SeaBank: { type: 'Bank', currency: 'IDR' },
+  neobank: { type: 'Bank', currency: 'IDR' },
+  blu: { type: 'Bank', currency: 'IDR' },
+  'Bank Jago': { type: 'Bank', currency: 'IDR' },
+  Krom: { type: 'Bank', currency: 'IDR' },
+  Jenius: { type: 'Bank', currency: 'IDR' },
+  Superbank: { type: 'Bank', currency: 'IDR' },
+  'Bank Saqu': { type: 'Bank', currency: 'IDR' },
+  'Allo Bank': { type: 'Bank', currency: 'IDR' },
+  hibank: { type: 'Bank', currency: 'IDR' },
+  'LINE Bank': { type: 'Bank', currency: 'IDR' },
+  'Bank Aladin': { type: 'Bank', currency: 'IDR' },
+  'CIMB Niaga': { type: 'Bank', currency: 'IDR' },
+  OCBC: { type: 'Bank', currency: 'IDR' },
+  PermataBank: { type: 'Bank', currency: 'IDR' },
+  Danamon: { type: 'Bank', currency: 'IDR' },
+  BTN: { type: 'Bank', currency: 'IDR' },
+  Maybank: { type: 'Bank', currency: 'IDR' },
+  'Bank Mega': { type: 'Bank', currency: 'IDR' },
+  UOB: { type: 'Bank', currency: 'IDR' },
+  digibank: { type: 'Bank', currency: 'IDR' },
   GoPay: { type: 'E-Wallet', currency: 'IDR' },
+  OVO: { type: 'E-Wallet', currency: 'IDR' },
+  DANA: { type: 'E-Wallet', currency: 'IDR' },
+  ShopeePay: { type: 'E-Wallet', currency: 'IDR' },
+  LinkAja: { type: 'E-Wallet', currency: 'IDR' },
+  AstraPay: { type: 'E-Wallet', currency: 'IDR' },
+  'i.saku': { type: 'E-Wallet', currency: 'IDR' },
+  MotionPay: { type: 'E-Wallet', currency: 'IDR' },
+  'BCA Flazz': { type: 'E-Money', currency: 'IDR' },
+  'Mandiri e-Money': { type: 'E-Money', currency: 'IDR' },
+  'BNI TapCash': { type: 'E-Money', currency: 'IDR' },
+  'BRI BRIZZI': { type: 'E-Money', currency: 'IDR' },
+  JakCard: { type: 'E-Money', currency: 'IDR' },
+  JakLingko: { type: 'E-Money', currency: 'IDR' },
+  KMT: { type: 'E-Money', currency: 'IDR' },
+  'Cash Wallet': { type: 'Cash', currency: 'IDR' },
+  'Pegadaian Emas': { type: 'Investment', currency: 'IDR' },
   'Credit Card': { type: 'Credit Card', currency: 'IDR' },
-  'Flazz / E-Toll': { type: 'E-Money', currency: 'IDR' },
   'USD Vault': { type: 'Bank', currency: 'USD' },
 };
 
@@ -72,6 +113,7 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
   cardSkin = '',
   privacyMode = false,
   lockCurrency = false,
+  exchangeRate,
   onChangeName,
   onChangeType,
   onChangeCurrency,
@@ -86,6 +128,20 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
   const [amountModalVisible, setAmountModalVisible] = useState(false);
   const [saving, setSaving] = useState<boolean>(false);
 
+  useSyncOnChange([visible], () => {
+    setAmountModalVisible(false);
+    setSaving(false);
+  });
+
+  const orderedPresets = useMemo(() => {
+    const selectedTypeLower = String(type || '').trim().toLowerCase();
+    return [...ACCOUNT_PRESETS].sort((a, b) => {
+      const aMatch = PRESET_CONFIG[a]?.type.toLowerCase() === selectedTypeLower ? 0 : 1;
+      const bMatch = PRESET_CONFIG[b]?.type.toLowerCase() === selectedTypeLower ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [type]);
+
   const canSubmit = !saving && !!name.trim() && !!String(type).trim() && !!currency;
   const parsedPreviewBal = balance ? parseAmount(balance, currency) : 0;
   const previewBalanceNum = Number.isFinite(parsedPreviewBal) && parsedPreviewBal > 0 ? parsedPreviewBal : 0;
@@ -94,7 +150,7 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
     if (lockCurrency || nextCurr === currency) return;
     onChangeCurrency(nextCurr);
     if (balance) {
-      onChangeBalance(convertAmountInputForCurrency(balance, currency, nextCurr));
+      onChangeBalance(convertAmountInputForCurrency(balance, currency, nextCurr, exchangeRate));
     }
   };
 
@@ -164,8 +220,13 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
           </View>
 
           {/* Quick Presets */}
-          <View style={styles.chipsRow}>
-            {ACCOUNT_PRESETS.map((preset) => (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.chipsRow}
+          >
+            {orderedPresets.map((preset) => (
               <TouchableOpacity
                 key={preset}
                 style={[
@@ -197,7 +258,7 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
                 </Text>
               </TouchableOpacity>
             ))}
-          </View>
+          </ScrollView>
         </View>
 
         {/* Section 2: Account Type */}
@@ -505,9 +566,10 @@ const styles = StyleSheet.create({
   },
   chipsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 8,
     marginTop: 10,
+    paddingVertical: 2,
   },
   presetChip: {
     paddingHorizontal: 13,

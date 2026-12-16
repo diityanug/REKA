@@ -52,7 +52,7 @@ export const DatePickerModal: React.FC<DatePickerModalProps> = ({
   const [viewMonth, setViewMonth] = useState<number>(currentMonthIndex); // 0-11
   const [tempSelectedDate, setTempSelectedDate] = useState<string>(selectedDate || todayStr);
 
-  useSyncOnChange([visible, selectedDate, todayStr], () => {
+  useSyncOnChange([visible, selectedDate], () => {
     if (visible) {
       const target = selectedDate || todayStr;
       setTempSelectedDate(target);

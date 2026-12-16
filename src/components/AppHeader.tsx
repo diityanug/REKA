@@ -41,18 +41,19 @@ export const AppHeader = React.memo<AppHeaderProps>(({
 
       <View style={styles.actionsBox}>
         <TouchableOpacity
-          style={styles.actionIconBtn}
+          style={[styles.actionIconBtn, privacyMode && styles.actionIconBtnActive]}
           onPress={() => {
             AppHaptics.selection();
             onTogglePrivacy();
           }}
           activeOpacity={0.7}
+          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
           accessibilityRole="button"
           accessibilityLabel={privacyMode ? 'Show amounts' : 'Hide amounts'}
           accessibilityState={{ selected: privacyMode }}
         >
           {privacyMode ? (
-            <EyeOff size={16} color={Palette.muted} />
+            <EyeOff size={16} color={Palette.primary} />
           ) : (
             <Eye size={16} color={Palette.muted} />
           )}
@@ -66,6 +67,7 @@ export const AppHeader = React.memo<AppHeaderProps>(({
               onOpenSettings();
             }}
             activeOpacity={0.7}
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
             accessibilityRole="button"
             accessibilityLabel="Open settings"
           >
@@ -143,5 +145,9 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: Palette.hairline,
+  },
+  actionIconBtnActive: {
+    backgroundColor: Palette.tintExpense,
+    borderColor: Palette.tintExpenseBorder,
   },
 });
