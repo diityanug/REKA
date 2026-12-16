@@ -13,6 +13,7 @@ import { ScalePressable } from './MotionPrimitives';
 import { Palette, Typography } from '../theme/tokens';
 import { Wallet } from '../types';
 import { formatCurrency } from '../utils/formatters';
+import { resolveCardSkin } from '../constants/cardSkins';
 
 interface AccountCardItemProps {
   wallet: Wallet;
@@ -38,6 +39,8 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
   variant = 'full',
 }) => {
   const displayName = w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
+  const resolvedSkin = resolveCardSkin(w);
+  const badgeColor = resolvedSkin.gradient[0] || w.color;
 
   if (variant === 'horizontal') {
     return (
@@ -51,7 +54,7 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
         {/* Symmetrical Top Row: Colored Icon + Type (left) | Currency Pill (right) */}
         <View style={styles.cardTop}>
           <View style={styles.cardTopLeft}>
-            <View style={[styles.smallIconBox, { backgroundColor: w.color }]}>
+            <View style={[styles.smallIconBox, { backgroundColor: badgeColor }]}>
               {renderWalletIcon(w.type, 13, Palette.white)}
             </View>
             <Text style={styles.typeLabel} numberOfLines={1}>
@@ -64,11 +67,15 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
         </View>
 
         <View style={styles.nameBlock}>
-          <Text style={styles.cardName} numberOfLines={1}>
+          <Text style={styles.cardName} numberOfLines={1} ellipsizeMode="tail">
             {displayName}
           </Text>
-          <Text style={styles.cardNumber} numberOfLines={1}>
-            {w.accountNumber || 'Local Vault'}
+          <Text style={styles.cardNumber} numberOfLines={1} ellipsizeMode="tail">
+            {privacyMode
+              ? '••••'
+              : w.accountNumber && w.accountNumber !== 'Main'
+                ? w.accountNumber
+                : `${w.currency} Account`}
           </Text>
         </View>
 
@@ -95,7 +102,7 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
       {/* Symmetrical Header: Icon + Name/Sub (left) | Currency Pill + Chevron (right) */}
       <View style={styles.fullTopRow}>
         <View style={styles.fullLeft}>
-          <View style={[styles.largeIconBox, { backgroundColor: w.color }]}>
+          <View style={[styles.largeIconBox, { backgroundColor: badgeColor }]}>
             {renderWalletIcon(w.type, 20, Palette.white)}
           </View>
           <View style={styles.fullTextCol}>
@@ -106,11 +113,11 @@ export const AccountCardItem = React.memo<AccountCardItemProps>(({
               <Text style={styles.fullSubType} numberOfLines={1}>
                 {w.type}
               </Text>
-              {w.accountNumber ? (
+              {w.accountNumber && w.accountNumber !== 'Main' ? (
                 <>
                   <Text style={styles.fullSubDot}>·</Text>
-                  <Text style={styles.fullSubNumber} numberOfLines={1}>
-                    {w.accountNumber}
+                  <Text style={styles.fullSubNumber} numberOfLines={1} ellipsizeMode="tail">
+                    {privacyMode ? '••••' : w.accountNumber}
                   </Text>
                 </>
               ) : null}
@@ -230,12 +237,13 @@ const styles = StyleSheet.create({
 
   // Full Card (Accounts Tab)
   cardFullOuter: {
-    marginBottom: 10,
+    marginBottom: 12,
   },
   cardFull: {
     backgroundColor: Palette.white,
     borderRadius: 16,
-    padding: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
@@ -243,8 +251,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 13,
+    gap: 12,
+    marginBottom: 16,
   },
   fullLeft: {
     flexDirection: 'row',
@@ -311,8 +319,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    paddingTop: 12,
+    gap: 12,
+    paddingTop: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
   },

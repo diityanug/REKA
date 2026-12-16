@@ -19,6 +19,7 @@ export interface DonutChartProps {
   centerTitle?: string;
   centerValue?: string;
   centerSubtitle?: string;
+  privacyMode?: boolean;
 }
 
 export const DonutChart = React.memo<DonutChartProps>(({
@@ -30,6 +31,7 @@ export const DonutChart = React.memo<DonutChartProps>(({
   centerTitle,
   centerValue,
   centerSubtitle,
+  privacyMode = false,
 }) => {
   const focusBump = 4;
   const center = size / 2;
@@ -40,12 +42,12 @@ export const DonutChart = React.memo<DonutChartProps>(({
   const validData = data.filter((d) => d.percentage > 0);
   const totalPct = validData.reduce((sum, d) => sum + d.percentage, 0) || 100;
   const hasSelection = Boolean(
-    selectedLabel && validData.some((d) => d.label === selectedLabel)
+    !privacyMode && selectedLabel && validData.some((d) => d.label === selectedLabel)
   );
 
   // Normalize tiny slices (<0.4%) proportionally so displayed arc lengths sum to `circumference`
   // with zero overlap between adjacent thin slices.
-  const minVisualArc = validData.length > 1 ? Math.min(2.2, circumference / (validData.length * 2)) : 0;
+  const minVisualArc = validData.length > 1 ? Math.min(3.0, circumference / (validData.length * 2)) : 0;
   const rawDisplayArcs = validData.map((s) =>
     Math.max((s.percentage / totalPct) * circumference, minVisualArc)
   );
@@ -94,7 +96,7 @@ export const DonutChart = React.memo<DonutChartProps>(({
       ]
     : slices;
 
-  const centerInnerWidth = size - maxRingWidth * 2 - 6;
+  const centerInnerWidth = Math.max(92, size - maxRingWidth * 2 - 2);
 
   return (
     <View style={[styles.container, { width: size, height: size }]}>
@@ -104,55 +106,57 @@ export const DonutChart = React.memo<DonutChartProps>(({
           cx={center}
           cy={center}
           r={radius}
-          stroke={Palette.surfaceSoft}
+          stroke={privacyMode ? Palette.surfaceCreamStrong : Palette.surfaceSoft}
           strokeWidth={strokeWidth}
           fill="none"
         />
 
-        {/* Data Segments starting at 12 o'clock (-90 deg) */}
-        <G rotation="-90" origin={`${center}, ${center}`}>
-          {orderedSlices.map((slice) => {
-            const isSelected = hasSelection && slice.label === selectedLabel;
-            const isDimmed = hasSelection && !isSelected;
-            return (
-              <Circle
-                key={slice.label}
-                cx={center}
-                cy={center}
-                r={radius}
-                stroke={slice.color}
-                strokeWidth={isSelected ? strokeWidth + focusBump : strokeWidth}
-                strokeDasharray={slice.dashArray}
-                strokeDashoffset={slice.dashOffset}
-                strokeLinecap="butt"
-                strokeOpacity={isDimmed ? 0.14 : 1}
-                fill="none"
-              />
-            );
-          })}
+        {/* Data Segments starting at 12 o'clock (-90 deg); suppressed under privacyMode */}
+        {!privacyMode ? (
+          <G rotation="-90" origin={`${center}, ${center}`}>
+            {orderedSlices.map((slice, idx) => {
+              const isSelected = hasSelection && slice.label === selectedLabel;
+              const isDimmed = hasSelection && !isSelected;
+              return (
+                <Circle
+                  key={`${slice.label}-${idx}`}
+                  cx={center}
+                  cy={center}
+                  r={radius}
+                  stroke={slice.color}
+                  strokeWidth={isSelected ? strokeWidth + focusBump : strokeWidth}
+                  strokeDasharray={slice.dashArray}
+                  strokeDashoffset={slice.dashOffset}
+                  strokeLinecap="butt"
+                  strokeOpacity={isDimmed ? 0.14 : 1}
+                  fill="none"
+                />
+              );
+            })}
 
-          {/* Crisp Radial Separators (scaled smoothly next to tiny slices so <1% arcs stay visible) */}
-          {validData.length > 1
-            ? dividerSpecs.map((spec, idx) => {
-                const cos = Math.cos(spec.angle);
-                const sin = Math.sin(spec.angle);
-                const minAdjArc = Math.min(spec.prevArc, spec.nextArc);
-                const dividerWidth = Math.min(2.5, Math.max(0.9, minAdjArc * 0.35));
-                return (
-                  <Line
-                    key={`div-${idx}`}
-                    x1={center + innerR * cos}
-                    y1={center + innerR * sin}
-                    x2={center + outerR * cos}
-                    y2={center + outerR * sin}
-                    stroke={Palette.white}
-                    strokeWidth={dividerWidth}
-                    strokeLinecap="butt"
-                  />
-                );
-              })
-            : null}
-        </G>
+            {/* Crisp Radial Separators (scaled smoothly next to tiny slices so <1% arcs stay visible) */}
+            {validData.length > 1
+              ? dividerSpecs.map((spec, idx) => {
+                  const cos = Math.cos(spec.angle);
+                  const sin = Math.sin(spec.angle);
+                  const minAdjArc = Math.min(spec.prevArc, spec.nextArc);
+                  const dividerWidth = Math.min(2.5, Math.max(0.9, minAdjArc * 0.35));
+                  return (
+                    <Line
+                      key={`div-${idx}`}
+                      x1={center + innerR * cos}
+                      y1={center + innerR * sin}
+                      x2={center + outerR * cos}
+                      y2={center + outerR * sin}
+                      stroke={Palette.white}
+                      strokeWidth={dividerWidth}
+                      strokeLinecap="butt"
+                    />
+                  );
+                })
+              : null}
+          </G>
+        ) : null}
       </Svg>
 
       {/* Center Information (tap to reset when focused) */}
@@ -160,13 +164,26 @@ export const DonutChart = React.memo<DonutChartProps>(({
         disabled={!onPressCenter}
         onPress={onPressCenter}
         activeOpacity={0.75}
+        accessibilityRole={onPressCenter ? 'button' : undefined}
+        accessibilityLabel={
+          onPressCenter
+            ? centerTitle
+              ? `Reset selection: ${centerTitle}`
+              : 'Reset selected category'
+            : undefined
+        }
         style={[
           styles.centerOverlay,
           { width: centerInnerWidth, height: centerInnerWidth },
         ]}
       >
         {centerTitle ? (
-          <Text style={styles.centerTitleText} numberOfLines={1}>
+          <Text
+            style={styles.centerTitleText}
+            numberOfLines={2}
+            adjustsFontSizeToFit
+            minimumFontScale={0.78}
+          >
             {centerTitle}
           </Text>
         ) : null}
@@ -183,7 +200,12 @@ export const DonutChart = React.memo<DonutChartProps>(({
         ) : null}
 
         {centerSubtitle ? (
-          <Text style={styles.centerSubtitleText} numberOfLines={1}>
+          <Text
+            style={styles.centerSubtitleText}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.78}
+          >
             {centerSubtitle}
           </Text>
         ) : null}
@@ -208,11 +230,13 @@ const styles = StyleSheet.create({
   centerTitleText: {
     ...Typography.caption,
     fontSize: 10,
+    lineHeight: 13,
     fontWeight: '700',
     color: Palette.muted,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 2,
+    textAlign: 'center',
   },
   centerValueText: {
     ...Typography.mono,

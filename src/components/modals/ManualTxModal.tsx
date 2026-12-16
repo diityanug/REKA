@@ -1492,10 +1492,6 @@ const styles = StyleSheet.create({
   gridBlock: {
     gap: 8,
   },
-  gridRow2Col: {
-    flexDirection: 'row',
-    gap: 8,
-  },
   gridRow3Col: {
     flexDirection: 'row',
     gap: 8,

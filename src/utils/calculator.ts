@@ -22,7 +22,7 @@ export function evaluateMathExpression(
     clean = clean.replace(/(\d),\d{1,2}(?=\s|$|[+\-*\/])/g, '$1');
     clean = clean.replace(/,/g, '');
     // Treat thousand-grouped dots like "15.000" or "1.500.000" as integer separators
-    clean = clean.replace(/\b\d{1,3}(?:\.\d{3})+\b/g, (m) => m.replace(/\./g, ''));
+    clean = clean.replace(/\b\d+(?:\.\d{3})+\b/g, (m) => m.replace(/\./g, ''));
   } else {
     clean = clean.replace(/,/g, '');
   }

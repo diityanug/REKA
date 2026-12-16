@@ -3,30 +3,47 @@ import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import {
   ChevronLeft,
   ChevronRight,
-  FolderTree,
   Receipt,
   TrendingUp,
   TrendingDown,
   Calendar,
-  Percent,
-  Activity,
-  Wallet,
   Target,
   Plus,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
-import { Transaction, TransactionType, CurrencyType, CategoryBudgetsMap, BillingCycleConfig } from '../../types';
-import { formatCurrency, formatMonthYear, formatMonthShort, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
+import {
+  Transaction,
+  TransactionType,
+  CurrencyType,
+  CategoryBudgetsMap,
+  BillingCycleConfig,
+} from '../../types';
+import {
+  formatCurrency,
+  formatMonthYear,
+  formatMonthShort,
+  getDateStrFromTimestamp,
+  getPrevMonthKey,
+  getNextMonthKey,
+  roundCurrencyAmount,
+} from '../../utils/formatters';
 import {
   DEFAULT_BILLING_CYCLE,
   getCurrentPeriodKey,
   getPeriodKeyForTimestamp,
   isTimestampInPeriod,
-  getBillingCycleRange,
-  getRemainingDaysInPeriod,
   formatCycleRangeShort,
   shiftPeriodKey,
 } from '../../utils/billingCycle';
+import {
+  isAnalyticsFlowTransaction,
+  getPeriodProgressInfo,
+  computeSafetyRunway,
+  computeMomComparison,
+  computeBudgetPacing,
+  buildGroupedDonutSlices,
+  CategoryBreakdownItem,
+} from '../../utils/analytics';
 import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { AppHaptics } from '../../utils/haptics';
 import { CategoryIcon } from '../CategoryIcon';
@@ -34,24 +51,24 @@ import { DonutChart } from '../DonutChart';
 import { TrendChart, TrendPoint } from '../TrendChart';
 import { AnimatedProgressBar } from '../MotionPrimitives';
 
-// High-contrast, maximally separated category colors (ordered so adjacent donut slices never look similar)
+// High-contrast, WCAG AA separated category colors (ordered so adjacent donut slices never look similar)
 const DISTINCT_CATEGORY_PALETTE = [
-  '#2563EB', // Cobalt Blue
-  '#DC2626', // Vivid Red
-  '#10B981', // Emerald Green
-  '#F59E0B', // Golden Yellow
-  '#7C3AED', // Deep Purple
-  '#06B6D4', // Bright Cyan
-  '#EA580C', // Burnt Orange
-  '#65A30D', // Chartreuse Lime
+  '#1D4ED8', // Cobalt Blue
+  '#B91C1C', // Crimson Red
+  '#047857', // Deep Emerald
+  '#B45309', // Deep Amber
+  '#6D28D9', // Deep Purple
+  '#0E7490', // Deep Cyan
+  '#C2410C', // Burnt Orange
+  '#3F6212', // Moss Green
   '#0F766E', // Deep Teal
-  '#C026D3', // Orchid Violet
-  '#92400E', // Chocolate Brown
-  '#475569', // Slate Gray
+  '#A21CAF', // Deep Orchid
+  '#78350F', // Espresso Brown
+  '#334155', // Charcoal Slate
   '#1E3A8A', // Dark Navy
   '#15803D', // Forest Green
-  '#A16207', // Mustard Ochre
-  '#334155', // Charcoal Slate
+  '#92400E', // Dark Ochre
+  '#1E293B', // Graphite Slate
 ];
 
 const hslToHex = (h: number, s: number, l: number): string => {
@@ -64,14 +81,12 @@ const hslToHex = (h: number, s: number, l: number): string => {
   return `#${[f(0), f(8), f(4)].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
 };
 
-// Guarantees every category slice in the breakdown gets a strictly unique, high-contrast hex color
 const getDistinctCategoryColor = (index: number): string => {
   if (index < DISTINCT_CATEGORY_PALETTE.length) {
     return DISTINCT_CATEGORY_PALETTE[index];
   }
-  // Golden-angle hue stepping for any categories beyond the curated 16-color palette
   const hue = Math.round(((index - DISTINCT_CATEGORY_PALETTE.length + 1) * 137.508 + 25) % 360);
-  const lightness = index % 2 === 0 ? 42 : 56;
+  const lightness = index % 2 === 0 ? 34 : 40;
   return hslToHex(hue, 72, lightness);
 };
 
@@ -120,21 +135,24 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     setShowAllBreakdown(false);
   }, [activeCurrency, selectedMonth]);
 
-  // Same period-key rule the finance hook uses (respects Payday Cycle)
   const { todayStr } = useCurrentDate();
-  const currentPeriodKey = useMemo(() => {
+  const nowDate = useMemo(() => {
     const parts = todayStr.split('-');
-    const nowDate =
-      parts.length === 3
-        ? new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
-        : new Date();
-    return getCurrentPeriodKey(billingCycle, nowDate);
-  }, [todayStr, billingCycle]);
+    return parts.length === 3
+      ? new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
+      : new Date();
+  }, [todayStr]);
+
+  const currentPeriodKey = useMemo(
+    () => getCurrentPeriodKey(billingCycle, nowDate),
+    [billingCycle, nowDate]
+  );
 
   // Filter transactions matching active currency
-  const currencyTransactions = useMemo(() => {
-    return transactions.filter((tx) => tx.currency === activeCurrency);
-  }, [transactions, activeCurrency]);
+  const currencyTransactions = useMemo(
+    () => transactions.filter((tx) => tx.currency === activeCurrency),
+    [transactions, activeCurrency]
+  );
 
   // Filter transactions for the selected period or all time
   const periodTransactions = useMemo(() => {
@@ -144,256 +162,194 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     );
   }, [currencyTransactions, selectedMonth, billingCycle]);
 
-  // Comprehensive Intelligence (Best Practice Benchmarks)
-  const financialHealth = useMemo(() => {
+  // Period progress (for daily average & pacing)
+  const selectedPeriodProgress = useMemo(() => {
+    if (selectedMonth === 'all') return null;
+    return getPeriodProgressInfo(selectedMonth, billingCycle, nowDate);
+  }, [selectedMonth, billingCycle, nowDate]);
+
+  // Level 1: Core Cash Flow, Health, Runway (rolling 3-mo baseline), & Daily Average
+  const summary = useMemo(() => {
     let rawIncome = 0;
     let rawExpense = 0;
     const categoryExpenseMap: Record<string, number> = {};
-    const activeExpensePeriods = new Set<string>();
+    const activeExpenseDays = new Set<string>();
 
     periodTransactions.forEach((tx) => {
-      if (tx.category === 'Transfer' || tx.transferPairId) return;
+      if (!isAnalyticsFlowTransaction(tx)) return;
       if (tx.type === 'income') rawIncome += tx.amount;
       if (tx.type === 'expense') {
         rawExpense += tx.amount;
         categoryExpenseMap[tx.category] = (categoryExpenseMap[tx.category] || 0) + tx.amount;
-        const pKey = getPeriodKeyForTimestamp(tx.timestamp, billingCycle);
-        if (pKey) {
-          activeExpensePeriods.add(pKey);
-        }
+        const dayKey = getDateStrFromTimestamp(tx.timestamp);
+        if (dayKey) activeExpenseDays.add(dayKey);
       }
     });
 
-    // Round totals to currency precision so IEEE-754 drift (e.g. 100.3 - (50.1 + 50.2) = -1.4e-14)
-    // never misclassifies exact USD break-even as a deficit or displays "- $ 0".
     const income = roundCurrencyAmount(rawIncome, activeCurrency);
     const expense = roundCurrencyAmount(rawExpense, activeCurrency);
     const net = roundCurrencyAmount(income - expense, activeCurrency);
     const hasData = income > 0 || expense > 0;
 
-    // Savings Rate (50/30/20 Standard: >= 20%)
-    let savingsRate = 0;
+    // Savings Rate = Net / Income (50/30/20 benchmark >= 20%)
+    const hasUnfundedSpend = income <= 0 && expense > 0;
+    let savingsRate: number | null = null;
     if (income > 0) {
       savingsRate = (net / income) * 100;
     } else if (expense > 0) {
       savingsRate = -100;
     }
 
-    // Burn Rate (Standard: <= 80%)
-    const hasUnfundedBurn = income <= 0 && expense > 0;
-    let burnRate = 0;
-    if (income > 0) {
-      burnRate = (expense / income) * 100;
-    } else if (expense > 0) {
-      burnRate = 100;
+    // Safety Runway using rolling 3-month baseline for current cycle (no day 1-5 distortion)
+    const runway = computeSafetyRunway({
+      currencyTransactions,
+      selectedMonth,
+      currentPeriodKey,
+      periodExpense: expense,
+      totalBalance,
+      billingCycle,
+      currency: activeCurrency,
+    });
+
+    // Daily Average Spend (replaces mathematically redundant Burn Rate)
+    const roundDaily = (v: number) =>
+      activeCurrency === 'USD' ? Math.round(v * 100) / 100 : Math.round(v);
+    let dailyAvgSpend = 0;
+    let dailyAvgSubtitle = 'No spending yet';
+    if (expense > 0) {
+      if (selectedMonth === 'all') {
+        const activeDays = Math.max(1, activeExpenseDays.size);
+        dailyAvgSpend = roundDaily(expense / activeDays);
+        dailyAvgSubtitle = `Across ${activeDays} active ${activeDays === 1 ? 'day' : 'days'}`;
+      } else if (selectedPeriodProgress) {
+        if (selectedPeriodProgress.status === 'current') {
+          const days = Math.max(1, selectedPeriodProgress.elapsedDays);
+          dailyAvgSpend = roundDaily(expense / days);
+          dailyAvgSubtitle = `Day ${days} of ${selectedPeriodProgress.totalDays}`;
+        } else if (selectedPeriodProgress.status === 'past') {
+          dailyAvgSpend = roundDaily(expense / selectedPeriodProgress.totalDays);
+          dailyAvgSubtitle = `${selectedPeriodProgress.totalDays}-day cycle`;
+        } else {
+          dailyAvgSpend = roundDaily(expense / selectedPeriodProgress.totalDays);
+          dailyAvgSubtitle = 'Planned cycle';
+        }
+      }
     }
 
-    // Emergency Buffer Runway = Total Liquid Balance / Monthly Expense (averaged by Payday Cycle periods in All Time)
-    // When expense === 0 (e.g. day 1 of a new cycle), runway is null ("No active burn"), never a false "> 12 Months".
-    const monthlyExpenseForRunway =
-      selectedMonth === 'all' && activeExpensePeriods.size > 1
-        ? expense / activeExpensePeriods.size
-        : expense;
-    let runwayMonths: number | null = null;
-    if (monthlyExpenseForRunway > 0 && totalBalance > 0) {
-      runwayMonths = totalBalance / monthlyExpenseForRunway;
-    }
-
-    // Top Expense Category & Concentration
-    let topExpenseCategory = '';
-    let topExpenseAmount = 0;
-    let topExpenseShare = 0;
+    // Top expense category (for crisp 1-line insight)
+    let topCategory = '';
+    let topAmount = 0;
     Object.entries(categoryExpenseMap).forEach(([cat, amt]) => {
-      if (amt > topExpenseAmount) {
-        topExpenseAmount = amt;
-        topExpenseCategory = cat;
+      if (amt > topAmount) {
+        topAmount = amt;
+        topCategory = cat;
       }
     });
-    if (expense > 0 && topExpenseAmount > 0) {
-      topExpenseShare = (topExpenseAmount / expense) * 100;
-    }
 
-    // Determine Health Tier & Color
-    type HealthTier = 'excellent' | 'healthy' | 'stable' | 'fragile' | 'deficit' | 'nodata';
-    let tier: HealthTier = 'nodata';
-    let statusTitle = 'No Financial Data';
-    let statusBadgeColor = Palette.muted;
-    let statusBgColor = Palette.surfaceSoft;
-    let diagnosisSummary = 'No transactions recorded in this period.';
-    let recommendations: string[] = [];
+    // Concise human-sounding Health Verdict + 1-line Insight
+    let statusLabel = 'No Activity';
+    let statusColor: string = Palette.muted;
+    let statusBg: string = Palette.surfaceSoft;
+    let insight = 'Record income or expenses in this period to see your summary.';
 
-    const maskedSavingsRate = privacyMode ? '••••' : `${savingsRate.toFixed(1)}%`;
-    const maskedBurnRate = privacyMode
-      ? '••••'
-      : hasUnfundedBurn
-        ? '>100%'
-        : `${burnRate.toFixed(0)}%`;
-    const maskedRunway = (months: number) =>
-      privacyMode ? '••••' : months > 12 ? 'over 12' : months.toFixed(1);
-    const maskedTopShare = privacyMode ? 'a major share' : `${topExpenseShare.toFixed(0)}%`;
+    const maskedPct = (val: number) => (privacyMode ? '••%' : `${val.toFixed(1)}%`);
 
     if (!hasData) {
-      tier = 'nodata';
-      statusTitle = 'No Period Activity';
-      statusBadgeColor = Palette.muted;
-      statusBgColor = Palette.surfaceSoft;
-      diagnosisSummary = 'Add income or expense transactions to view your health diagnosis.';
-      recommendations = ['Record your daily transactions to generate financial health insights.'];
-    } else if (net < 0 || savingsRate < 0) {
-      tier = 'deficit';
-      statusTitle = 'Financial Deficit';
-      statusBadgeColor = Palette.error;
-      statusBgColor = '#FDF0ED';
-      diagnosisSummary = `Outflows exceed inflows by ${formatCurrency(Math.abs(net), activeCurrency, privacyMode)} (${maskedBurnRate} burn rate). Current spending is depleting cash reserves.`;
-      recommendations = [
-        `Cash burn exceeds income. Trim discretionary spending in ${topExpenseCategory || 'high-expense categories'}.`,
-        runwayMonths !== null && runwayMonths < 3
-          ? `Emergency buffer stands at ${maskedRunway(runwayMonths)} months, below the recommended 3–6 month safety baseline.`
-          : 'Preserve existing liquid balances until positive monthly cash flow is restored.',
-      ];
-    } else if (savingsRate >= 0 && savingsRate < 10) {
-      tier = 'fragile';
-      statusTitle = 'Fragile / Break-Even';
-      statusBadgeColor = '#F59E0B';
-      statusBgColor = '#FFFBEB';
-      diagnosisSummary = `Net surplus is slim at +${formatCurrency(net, activeCurrency, privacyMode)} (${maskedSavingsRate} savings rate). You are spending ${maskedBurnRate} of earned income.`;
-      recommendations = [
-        'Savings margin is below the 20% golden benchmark. Unexpected expenses could cause cash flow deficit.',
-        `Review ${topExpenseCategory} which accounts for ${maskedTopShare} of total outflow this month.`,
-      ];
-    } else if (savingsRate >= 10 && savingsRate < 20) {
-      tier = 'stable';
-      statusTitle = 'Stable Cash Flow';
-      statusBadgeColor = Palette.accentTeal;
-      statusBgColor = '#EBF7F4';
-      diagnosisSummary = `Solid positive surplus of +${formatCurrency(net, activeCurrency, privacyMode)} (${maskedSavingsRate} savings rate). Spending is contained at ${maskedBurnRate} of income.`;
-      recommendations = [
-        'Good financial control. Aim to increase savings by 5–10% to reach the recommended 20% 50/30/20 target.',
-        runwayMonths !== null && runwayMonths >= 3
-          ? `Adequate emergency runway (${maskedRunway(runwayMonths)} months). Continue building toward 6 months.`
-          : 'Direct current monthly surplus into an emergency pocket.',
-      ];
+      statusLabel = 'No Activity';
+    } else if (privacyMode) {
+      statusLabel = 'Private';
+      statusColor = Palette.muted;
+      statusBg = Palette.surfaceSoft;
+      insight = 'Cash flow details hidden in privacy mode.';
+    } else if (net < 0) {
+      statusLabel = 'Deficit';
+      statusColor = Palette.error;
+      statusBg = '#FDF0ED';
+      insight = hasUnfundedSpend
+        ? `No income recorded yet. Spent ${formatCurrency(expense, activeCurrency, privacyMode)} so far.`
+        : `Spending exceeded income by ${formatCurrency(Math.abs(net), activeCurrency, privacyMode)}.${
+            topCategory ? ` Largest outflow: ${topCategory}.` : ''
+          }`;
+    } else if (savingsRate !== null && savingsRate < 10) {
+      statusLabel = 'Fragile';
+      statusColor = Palette.accentAmber;
+      statusBg = '#FFFBEB';
+      insight = `Slim ${maskedPct(savingsRate)} savings rate.${
+        topCategory ? ` ${topCategory} is your biggest expense.` : ' Aim for 20% to build a cushion.'
+      }`;
+    } else if (savingsRate !== null && savingsRate < 20) {
+      statusLabel = 'Stable';
+      statusColor = Palette.accentTeal;
+      statusBg = '#EBF7F4';
+      insight = `Saving ${maskedPct(savingsRate)} of income. Push toward 20% to strengthen your buffer.`;
     } else {
-      tier = savingsRate >= 35 ? 'excellent' : 'healthy';
-      statusTitle = tier === 'excellent' ? 'Exceptional Health' : 'Financially Healthy';
-      statusBadgeColor = Palette.success;
-      statusBgColor = '#EAF8ED';
-      diagnosisSummary = `Outstanding cash retention with +${formatCurrency(net, activeCurrency, privacyMode)} saved (${maskedSavingsRate} savings rate). Well above the 20% personal finance benchmark.`;
-      recommendations = [
-        `Savings rate exceeds the 20% 50/30/20 standard. High financial resilience and capital accumulation.`,
-        runwayMonths !== null && runwayMonths >= 6
-          ? `Robust safety net: liquid balances can support ${maskedRunway(runwayMonths)} months of current living costs.`
-          : 'Consider allocating surplus funds into designated goal pockets or investments.',
-      ];
+      statusLabel = 'Healthy';
+      statusColor = Palette.success;
+      statusBg = '#EAF8ED';
+      insight =
+        savingsRate !== null
+          ? `Saving ${maskedPct(savingsRate)} of income, above the 20% benchmark.`
+          : 'Positive cash flow in this period.';
     }
 
     return {
       income,
       expense,
       net,
-      savingsRate,
-      burnRate,
-      runwayMonths,
-      topExpenseCategory,
-      topExpenseAmount,
-      topExpenseShare,
-      tier,
-      statusTitle,
-      statusBadgeColor,
-      statusBgColor,
-      diagnosisSummary,
-      recommendations,
       hasData,
-      hasUnfundedBurn,
+      hasUnfundedSpend,
+      savingsRate,
+      runway,
+      dailyAvgSpend,
+      dailyAvgSubtitle,
+      statusLabel,
+      statusColor,
+      statusBg,
+      insight,
     };
-  }, [periodTransactions, totalBalance, activeCurrency, privacyMode, selectedMonth, billingCycle]);
+  }, [
+    periodTransactions,
+    currencyTransactions,
+    selectedMonth,
+    currentPeriodKey,
+    totalBalance,
+    billingCycle,
+    activeCurrency,
+    selectedPeriodProgress,
+    privacyMode,
+  ]);
 
-  // Month-over-Month (MoM) Journey Comparison with previous period
-  const prevMonthKey = useMemo(() => {
-    if (selectedMonth === 'all') return null;
-    return getPrevMonthKey(selectedMonth);
-  }, [selectedMonth]);
+  // Apple-to-apple MoM comparison (MTD vs same point last month for current period)
+  const momStats = useMemo(
+    () =>
+      computeMomComparison({
+        currencyTransactions,
+        selectedMonth,
+        currentPeriodKey,
+        currentIncome: summary.income,
+        currentExpense: summary.expense,
+        billingCycle,
+        currency: activeCurrency,
+        now: nowDate,
+      }),
+    [
+      currencyTransactions,
+      selectedMonth,
+      currentPeriodKey,
+      summary.income,
+      summary.expense,
+      billingCycle,
+      activeCurrency,
+      nowDate,
+    ]
+  );
 
-  const momStats = useMemo(() => {
-    if (!prevMonthKey || selectedMonth === 'all') return null;
-    // If the current period has no transactions at all, MoM comparison is not applicable
-    if (periodTransactions.length === 0) return null;
-
-    let prevExpense = 0;
-    let prevIncome = 0;
-
-    currencyTransactions.forEach((tx) => {
-      if (isTimestampInPeriod(tx.timestamp, prevMonthKey, billingCycle)) {
-        if (tx.category === 'Transfer' || tx.transferPairId) return;
-        if (tx.type === 'expense') prevExpense += tx.amount;
-        if (tx.type === 'income') prevIncome += tx.amount;
-      }
-    });
-
-    const currentExpense = financialHealth.expense;
-    const currentIncome = financialHealth.income;
-
-    // Both periods MUST have positive activity (> 0) to produce a meaningful percentage delta.
-    // If current is 0, displaying "-100%" is mathematically literal but semantically misleading/absurd.
-    let expenseDeltaPct: number | null = null;
-    if (prevExpense > 0 && currentExpense > 0) {
-      expenseDeltaPct = Math.round(((currentExpense - prevExpense) / prevExpense) * 100);
-    }
-
-    let incomeDeltaPct: number | null = null;
-    if (prevIncome > 0 && currentIncome > 0) {
-      incomeDeltaPct = Math.round(((currentIncome - prevIncome) / prevIncome) * 100);
-    }
-
-    if (expenseDeltaPct === null && incomeDeltaPct === null) {
-      return null;
-    }
-
-    return {
-      prevExpense,
-      prevIncome,
-      expenseDeltaPct,
-      incomeDeltaPct,
-    };
-  }, [currencyTransactions, prevMonthKey, selectedMonth, periodTransactions.length, financialHealth.expense, financialHealth.income, billingCycle]);
-
-  // 6-Month Cash Flow Trend Data (ending at active budget period, respecting Payday Cycle)
-  const trendData = useMemo<TrendPoint[]>(() => {
-    const keys: string[] = [];
-    for (let i = 5; i >= 0; i -= 1) {
-      keys.push(shiftPeriodKey(budgetMonthKey, -i));
-    }
-    return keys.map((key) => {
-      let inc = 0;
-      let exp = 0;
-      currencyTransactions.forEach((tx) => {
-        if (tx.category === 'Transfer' || tx.transferPairId) return;
-        if (isTimestampInPeriod(tx.timestamp, key, billingCycle)) {
-          if (tx.type === 'income') inc += tx.amount;
-          if (tx.type === 'expense') exp += tx.amount;
-        }
-      });
-      const roundedInc = roundCurrencyAmount(inc, activeCurrency);
-      const roundedExp = roundCurrencyAmount(exp, activeCurrency);
-      const shortLbl = formatMonthShort(key).split(' ')[0] || key;
-      const rangeSuffix = formatCycleRangeShort(key, billingCycle);
-      return {
-        periodKey: key,
-        label: shortLbl,
-        fullLabel: rangeSuffix ? `${formatMonthYear(key)} (${rangeSuffix})` : formatMonthYear(key),
-        income: roundedInc,
-        expense: roundedExp,
-        net: roundCurrencyAmount(roundedInc - roundedExp, activeCurrency),
-      };
-    });
-  }, [currencyTransactions, budgetMonthKey, billingCycle, activeCurrency]);
-
-  // Monthly Budget Computation (always uses the exact period the budget belongs to)
+  // Level 2: Monthly Budget & Real-Time Pacing Velocity
   const { budgetSpent, budgetSpentByCategory } = useMemo(() => {
     let total = 0;
     const byCat: Record<string, number> = {};
     currencyTransactions.forEach((tx) => {
-      if (tx.type !== 'expense' || tx.category === 'Transfer' || tx.transferPairId) return;
+      if (tx.type !== 'expense' || !isAnalyticsFlowTransaction(tx)) return;
       if (isTimestampInPeriod(tx.timestamp, budgetMonthKey, billingCycle)) {
         total += tx.amount;
         const catKey = (tx.category || 'Others').trim();
@@ -409,6 +365,19 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       budgetSpentByCategory: roundedByCat,
     };
   }, [currencyTransactions, budgetMonthKey, billingCycle, activeCurrency]);
+
+  const budgetPacing = useMemo(
+    () =>
+      computeBudgetPacing({
+        monthlyBudget,
+        budgetSpent,
+        budgetMonthKey,
+        billingCycle,
+        currency: activeCurrency,
+        now: nowDate,
+      }),
+    [monthlyBudget, budgetSpent, budgetMonthKey, billingCycle, activeCurrency, nowDate]
+  );
 
   const categoryBudgetRows = useMemo(() => {
     const entries = Object.entries(categoryBudgets || {}).filter(([, limit]) => Number(limit) > 0);
@@ -441,59 +410,33 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     );
   }, [categoryBudgetRows, budgetSpentByCategory, activeCurrency]);
 
-  const safeMonthlyBudget = roundCurrencyAmount(monthlyBudget, activeCurrency);
-  const budgetPercentage = safeMonthlyBudget > 0 ? (budgetSpent / safeMonthlyBudget) * 100 : 0;
-  const remainingBudget = roundCurrencyAmount(safeMonthlyBudget - budgetSpent, activeCurrency);
-  const isOverBudget = remainingBudget < 0;
-  const budgetColor = isOverBudget
-    ? Palette.error
-    : budgetPercentage >= 75
-    ? Palette.accentAmber
-    : Palette.success;
-  const budgetStatusLabel = isOverBudget
-    ? 'Over Budget'
-    : budgetPercentage >= 75
-    ? 'Approaching Limit'
-    : 'Well within limit';
-  const budgetBadgeBg = isOverBudget
-    ? '#FDF0ED'
-    : budgetPercentage >= 75
-    ? '#FFFBEB'
-    : '#EBF7F4';
+  const budgetStatusLabel = budgetPacing?.statusLabel || 'On track';
+  const budgetColor = privacyMode
+    ? Palette.muted
+    : budgetPacing?.statusKind === 'over'
+      ? Palette.error
+      : budgetPacing?.statusKind === 'fast'
+        ? Palette.accentAmber
+        : budgetPacing?.statusKind === 'upcoming'
+          ? Palette.muted
+          : Palette.success;
+  const budgetBadgeBg = privacyMode
+    ? Palette.surfaceSoft
+    : budgetPacing?.statusKind === 'over'
+      ? '#FDF0ED'
+      : budgetPacing?.statusKind === 'fast'
+        ? '#FFFBEB'
+        : budgetPacing?.statusKind === 'upcoming'
+          ? Palette.surfaceSoft
+          : '#EBF7F4';
 
-  const isPastBudgetMonth = budgetMonthKey < currentPeriodKey;
-
-  // Safe daily spend only makes sense for the current cycle; past cycles show realized average
-  const pacing = useMemo(() => {
-    if (safeMonthlyBudget <= 0) return null;
-    const roundDaily = (v: number) =>
-      activeCurrency === 'USD' ? Math.round(v * 100) / 100 : Math.round(v);
-    const range = getBillingCycleRange(budgetMonthKey, billingCycle);
-    if (isPastBudgetMonth) {
-      return {
-        kind: 'average' as const,
-        value: roundDaily(budgetSpent / Math.max(range.totalDays, 1)),
-      };
-    }
-
-    const parts = todayStr.split('-');
-    const nowDate =
-      parts.length === 3
-        ? new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10))
-        : new Date();
-    const daysRemaining = getRemainingDaysInPeriod(budgetMonthKey, billingCycle, nowDate);
-    const remaining = roundCurrencyAmount(safeMonthlyBudget - budgetSpent, activeCurrency);
-    if (remaining <= 0) return { kind: 'exhausted' as const, value: 0 };
-    return { kind: 'safe' as const, value: roundDaily(remaining / daysRemaining) };
-  }, [safeMonthlyBudget, budgetSpent, budgetMonthKey, isPastBudgetMonth, billingCycle, activeCurrency, todayStr]);
-
-  // Category breakdown for selected period & type
-  const categoryBreakdown = useMemo(() => {
+  // Level 3: Category Breakdown (Donut capped at Top 4 + Others; full expandable list below)
+  const categoryBreakdown = useMemo<CategoryBreakdownItem[]>(() => {
     const map: Record<string, { amount: number; count: number }> = {};
     let total = 0;
 
     periodTransactions
-      .filter((tx) => tx.type === analyticsType && tx.category !== 'Transfer' && !tx.transferPairId)
+      .filter((tx) => tx.type === analyticsType && isAnalyticsFlowTransaction(tx))
       .forEach((tx) => {
         if (!map[tx.category]) {
           map[tx.category] = { amount: 0, count: 0 };
@@ -507,45 +450,77 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
       .sort((a, b) => b[1].amount - a[1].amount)
       .map(([cat, data], index) => ({
         category: cat,
-        amount: data.amount,
+        amount: roundCurrencyAmount(data.amount, activeCurrency),
         count: data.count,
         percentage: total > 0 ? (data.amount / total) * 100 : 0,
-        // Strictly unique, high-contrast color per category slice
         color: getDistinctCategoryColor(index),
       }));
-  }, [periodTransactions, analyticsType]);
+  }, [periodTransactions, analyticsType, activeCurrency]);
 
-  const totalBreakdownAmount = useMemo(() => {
-    let sum = 0;
-    categoryBreakdown.forEach((item) => {
-      sum += item.amount;
+  const totalBreakdownAmount = useMemo(
+    () =>
+      roundCurrencyAmount(
+        categoryBreakdown.reduce((sum, item) => sum + item.amount, 0),
+        activeCurrency
+      ),
+    [categoryBreakdown, activeCurrency]
+  );
+
+  const groupedDonut = useMemo(
+    () => buildGroupedDonutSlices(categoryBreakdown, 4),
+    [categoryBreakdown]
+  );
+
+  // Level 3: 6-Month Cash Flow Trend Data
+  const trendData = useMemo<TrendPoint[]>(() => {
+    const keys: string[] = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      keys.push(shiftPeriodKey(budgetMonthKey, -i));
+    }
+    return keys.map((key) => {
+      let inc = 0;
+      let exp = 0;
+      currencyTransactions.forEach((tx) => {
+        if (!isAnalyticsFlowTransaction(tx)) return;
+        if (isTimestampInPeriod(tx.timestamp, key, billingCycle)) {
+          if (tx.type === 'income') inc += tx.amount;
+          if (tx.type === 'expense') exp += tx.amount;
+        }
+      });
+      const roundedInc = roundCurrencyAmount(inc, activeCurrency);
+      const roundedExp = roundCurrencyAmount(exp, activeCurrency);
+      const shortLbl = formatMonthShort(key).split(' ')[0] || key;
+      const rangeSuffix = formatCycleRangeShort(key, billingCycle);
+      return {
+        periodKey: key,
+        label: shortLbl,
+        fullLabel: rangeSuffix ? `${formatMonthYear(key)} (${rangeSuffix})` : formatMonthYear(key),
+        income: roundedInc,
+        expense: roundedExp,
+        net: roundCurrencyAmount(roundedInc - roundedExp, activeCurrency),
+      };
     });
-    return sum;
-  }, [categoryBreakdown]);
+  }, [currencyTransactions, budgetMonthKey, billingCycle, activeCurrency]);
 
-  const donutData = useMemo(() => {
-    return categoryBreakdown.map((item) => ({
-      label: item.category,
-      value: item.amount,
-      percentage: item.percentage,
-      color: item.color,
-    }));
-  }, [categoryBreakdown]);
-
-  // Stepper navigation logic (respects Payday Cycle & reaches any future-dated transactions)
-  const maxPeriodKey = useMemo(() => {
+  // Period stepper navigation
+  const { minPeriodKey, maxPeriodKey } = useMemo(() => {
+    let minKey = shiftPeriodKey(currentPeriodKey, -11);
     let maxKey = currentPeriodKey;
     transactions.forEach((tx) => {
       const k = getPeriodKeyForTimestamp(tx.timestamp, billingCycle);
+      if (k && k < minKey) minKey = k;
       if (k && k > maxKey) maxKey = k;
     });
-    return maxKey;
+    return { minPeriodKey: minKey, maxPeriodKey: maxKey };
   }, [transactions, billingCycle, currentPeriodKey]);
 
+  const isPrevDisabled = selectedMonth !== 'all' && selectedMonth <= minPeriodKey;
   const isNextDisabled = selectedMonth === 'all' || selectedMonth >= maxPeriodKey;
   const cycleRangeSubtitle = formatCycleRangeShort(selectedMonth, billingCycle);
+  const periodTitle = selectedMonth === 'all' ? 'All Time' : formatMonthYear(selectedMonth);
 
   const handlePrevMonth = () => {
+    if (isPrevDisabled) return;
     AppHaptics.selection();
     if (selectedMonth === 'all') {
       onSelectMonth(shiftPeriodKey(currentPeriodKey, -1));
@@ -560,42 +535,62 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
     onSelectMonth(getNextMonthKey(selectedMonth));
   };
 
-  // Formatted period title
-  const periodTitle =
-    selectedMonth === 'all'
-      ? 'All Time'
-      : formatMonthYear(selectedMonth);
+  const runwayDisplay = privacyMode
+    ? '••••'
+    : summary.runway.runwayMonths === null
+      ? summary.runway.baselineMonthlyBurn > 0 && totalBalance <= 0
+        ? 'No cash buffer'
+        : 'No active burn'
+      : summary.runway.runwayMonths > 12
+        ? '> 12 months'
+        : `${summary.runway.runwayMonths.toFixed(1)} months`;
+
+  const runwayColor =
+    privacyMode || summary.runway.runwayMonths === null
+      ? Palette.ink
+      : summary.runway.runwayMonths >= 3
+        ? Palette.success
+        : Palette.accentAmber;
+
+  const savingsDisplay = privacyMode
+    ? '••••'
+    : summary.savingsRate === null
+      ? '—'
+      : summary.hasUnfundedSpend
+        ? 'No income'
+        : `${summary.savingsRate >= 0 ? '+' : ''}${summary.savingsRate.toFixed(1)}%`;
+
+  const savingsColor =
+    privacyMode || summary.savingsRate === null
+      ? Palette.ink
+      : summary.savingsRate >= 20
+        ? Palette.success
+        : summary.savingsRate >= 0
+          ? Palette.accentAmber
+          : Palette.error;
 
   return (
     <View style={styles.container}>
-      {/* Title Header */}
+      {/* Page Title & Currency Toggle */}
       <View style={styles.headerRow}>
-        <View>
-          <Text style={styles.headerTitle}>Analytics</Text>
-        </View>
+        <Text style={styles.headerTitle}>Analytics</Text>
         {onCurrencyChange ? (
-          <View style={styles.analyticsCurrencyToggle}>
+          <View style={styles.currencyToggle}>
             {(['IDR', 'USD'] as const).map((curr) => {
               const active = activeCurrency === curr;
               return (
                 <TouchableOpacity
                   key={curr}
-                  style={[
-                    styles.analyticsCurrencyBtn,
-                    active && styles.analyticsCurrencyBtnActive,
-                  ]}
+                  style={[styles.currencyBtn, active && styles.currencyBtnActive]}
                   onPress={() => {
                     AppHaptics.selection();
                     onCurrencyChange(curr);
                   }}
                   activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
                 >
-                  <Text
-                    style={[
-                      styles.analyticsCurrencyBtnText,
-                      active && styles.analyticsCurrencyBtnTextActive,
-                    ]}
-                  >
+                  <Text style={[styles.currencyBtnText, active && styles.currencyBtnTextActive]}>
                     {curr}
                   </Text>
                 </TouchableOpacity>
@@ -609,20 +604,19 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         )}
       </View>
 
-      {/* Monthly Period Navigator */}
+      {/* Period Navigator */}
       <View style={styles.periodBar}>
         <TouchableOpacity
-          style={styles.stepperBtn}
+          style={[styles.stepperBtn, isPrevDisabled && styles.stepperBtnDisabled]}
           onPress={handlePrevMonth}
           activeOpacity={0.7}
+          disabled={isPrevDisabled}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           accessibilityRole="button"
           accessibilityLabel="Previous month"
+          accessibilityState={{ disabled: isPrevDisabled }}
         >
-          <ChevronLeft
-            size={18}
-            color={Palette.ink}
-          />
+          <ChevronLeft size={18} color={Palette.ink} />
         </TouchableOpacity>
 
         <TouchableOpacity
@@ -632,22 +626,21 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
             onOpenMonthPicker();
           }}
           activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel={`Selected period ${periodTitle}. Tap to change`}
         >
           <View style={styles.periodCenterRow}>
             <Calendar size={15} color={Palette.primary} />
-            <Text style={styles.periodTitleText}>{periodTitle}</Text>
+            <Text style={styles.periodTitleText} numberOfLines={1}>
+              {periodTitle}
+            </Text>
           </View>
-          <Text
-            style={styles.periodSubtitleText}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.85}
-          >
+          <Text style={styles.periodSubtitleText} numberOfLines={1}>
             {selectedMonth === 'all'
-              ? 'Showing all-time flow  •  Tap to change'
+              ? 'All-time flow · Tap to change'
               : cycleRangeSubtitle
-                ? `${cycleRangeSubtitle}  •  Payday cycle`
-                : 'Tap to pick month'}
+                ? `${cycleRangeSubtitle} · Payday cycle`
+                : 'Tap to change period'}
           </Text>
         </TouchableOpacity>
 
@@ -661,148 +654,129 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           accessibilityLabel="Next month"
           accessibilityState={{ disabled: isNextDisabled }}
         >
-          <ChevronRight
-            size={18}
-            color={Palette.ink}
-          />
+          <ChevronRight size={18} color={Palette.ink} />
         </TouchableOpacity>
       </View>
 
-      {/* 1. Total Balance Hero Card (Clean, Symmetrical, Uncluttered) */}
-      <View style={styles.journeyHeroCard}>
-        <Text style={styles.journeyHeroLabel}>Total Balance</Text>
-
-        <Text
-          style={styles.journeyHeroAmount}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.55}
-        >
-          {formatCurrency(totalBalance, activeCurrency, privacyMode)}
-        </Text>
-
-        <View style={styles.journeyCardDivider} />
-
-        {/* Symmetrical Two-Column Status Footer */}
-        <View style={styles.journeyHeroFooterRow}>
-          <View style={styles.journeyFooterCol}>
-            <Text style={styles.journeyFooterSubLabel}>Financial Health</Text>
-            <Text
-              style={[
-                styles.journeyFooterVal,
-                { color: financialHealth.statusBadgeColor },
-              ]}
-              numberOfLines={1}
-            >
-              {financialHealth.statusTitle}
-            </Text>
-          </View>
-
-          <View style={[styles.journeyFooterCol, { alignItems: 'flex-end' }]}>
-            <Text style={styles.journeyFooterSubLabel}>Safety Runway</Text>
-            <Text
-              style={[
-                styles.journeyFooterVal,
-                { color: Palette.accentTeal },
-              ]}
-              numberOfLines={1}
-            >
-              {privacyMode
-                ? '••••'
-                : financialHealth.runwayMonths === null
-                ? financialHealth.expense > 0 && totalBalance <= 0
-                  ? 'No liquidity buffer'
-                  : 'No active burn'
-                : financialHealth.runwayMonths > 12
-                ? '> 12 Months'
-                : `${financialHealth.runwayMonths.toFixed(1)} Months`}
+      {/* ================================================================= */}
+      {/* LEVEL 1: MACRO CASH FLOW & HEALTH (Unified, Zero Duplication)     */}
+      {/* ================================================================= */}
+      <View style={styles.card}>
+        <View style={styles.heroTopRow}>
+          <Text style={styles.heroOverline}>Net Cash Flow</Text>
+          <View style={[styles.statusPill, { backgroundColor: summary.statusBg }]}>
+            <View style={[styles.statusDot, { backgroundColor: summary.statusColor }]} />
+            <Text style={[styles.statusPillText, { color: summary.statusColor }]}>
+              {summary.statusLabel}
             </Text>
           </View>
         </View>
-      </View>
 
-      {/* 2. Krom Bank Pillar 2 & 3: Cash Flow Momentum & Month-over-Month Delta */}
-      <View style={styles.cashFlowCard}>
-        <View style={styles.cashFlowHeader}>
-          <Text style={styles.cashFlowTitle}>Cash Flow</Text>
+        <Text
+          style={[
+            styles.heroNetAmount,
+            {
+              color:
+                privacyMode || !summary.hasData
+                  ? Palette.ink
+                  : summary.net >= 0
+                    ? Palette.success
+                    : Palette.error,
+            },
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.62}
+        >
+          {!privacyMode && summary.hasData ? (summary.net >= 0 ? '+ ' : '- ') : ''}
+          {formatCurrency(Math.abs(summary.net), activeCurrency, privacyMode)}
+        </Text>
+
+        <View style={styles.balanceSubRow}>
+          <Text style={styles.balanceSubLabel}>Total balance</Text>
           <Text
-            style={[
-              styles.cashFlowNetVal,
-              { color: financialHealth.net >= 0 ? Palette.success : Palette.error },
-            ]}
+            style={styles.balanceSubValue}
             numberOfLines={1}
             adjustsFontSizeToFit
-            minimumFontScale={0.62}
+            minimumFontScale={0.7}
           >
-            {financialHealth.net >= 0 ? '+ ' : '- '}
-            {formatCurrency(Math.abs(financialHealth.net), activeCurrency, privacyMode)}
+            {formatCurrency(totalBalance, activeCurrency, privacyMode)}
           </Text>
         </View>
 
-        <View style={styles.cfBarRow}>
-          <View style={styles.cfBarCol}>
-            <Text style={styles.cfBarLabel}>Inflow</Text>
+        {/* Inflow / Outflow Comparison */}
+        <View style={styles.flowDivider} />
+
+        <View style={styles.flowPairRow}>
+          <View style={styles.flowCol}>
+            <Text style={styles.flowLabel}>Inflow</Text>
             <Text
-              style={[styles.cfBarAmount, { color: Palette.success }]}
+              style={[styles.flowAmount, { color: Palette.success }]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.62}
+              minimumFontScale={0.65}
             >
-              {formatCurrency(financialHealth.income, activeCurrency, privacyMode)}
+              {formatCurrency(summary.income, activeCurrency, privacyMode)}
             </Text>
           </View>
-          <View style={[styles.cfBarCol, { alignItems: 'flex-end' }]}>
-            <Text style={styles.cfBarLabel}>Outflow</Text>
+          <View style={[styles.flowCol, { alignItems: 'flex-end' }]}>
+            <Text style={styles.flowLabel}>Outflow</Text>
             <Text
-              style={[styles.cfBarAmount, { color: Palette.error }]}
+              style={[styles.flowAmount, { color: Palette.error }]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.62}
+              minimumFontScale={0.65}
             >
-              {formatCurrency(financialHealth.expense, activeCurrency, privacyMode)}
+              {formatCurrency(summary.expense, activeCurrency, privacyMode)}
             </Text>
           </View>
         </View>
 
-        <View style={styles.cfTrack}>
-          {financialHealth.income === 0 && financialHealth.expense === 0 ? (
+        <View style={styles.flowTrack}>
+          {privacyMode || (summary.income === 0 && summary.expense === 0) ? (
             <View style={{ flex: 1, backgroundColor: Palette.hairline }} />
           ) : (
             <>
-              {financialHealth.income > 0 && (
+              {summary.income > 0 ? (
                 <View
                   style={[
-                    styles.cfSegment,
-                    {
-                      flex: financialHealth.income,
-                      backgroundColor: Palette.success,
-                    },
+                    styles.flowSegment,
+                    { flex: summary.income, backgroundColor: Palette.success },
                   ]}
                 />
-              )}
-              {financialHealth.expense > 0 && (
+              ) : null}
+              {summary.expense > 0 ? (
                 <View
                   style={[
-                    styles.cfSegment,
-                    {
-                      flex: financialHealth.expense,
-                      backgroundColor: Palette.error,
-                    },
+                    styles.flowSegment,
+                    { flex: summary.expense, backgroundColor: Palette.error },
                   ]}
                 />
-              )}
+              ) : null}
             </>
           )}
         </View>
 
-        {/* Month-over-Month comparison: two equal columns */}
-        {momStats && (momStats.expenseDeltaPct !== null || momStats.incomeDeltaPct !== null) && (
-          <View style={styles.momContainer}>
-            <Text style={styles.momTitle}>VS PREVIOUS MONTH</Text>
-            <View style={styles.momGrid}>
+        {/* Apple-to-apple MoM comparison */}
+        {momStats ? (
+          <View style={styles.momSection}>
+            <Text style={styles.momTitle}>{momStats.comparisonTitle}</Text>
+            <View style={styles.momList}>
               {[
-                { key: 'income', label: 'Income', pct: momStats.incomeDeltaPct, prev: momStats.prevIncome, goodWhenUp: true },
-                { key: 'expense', label: 'Spending', pct: momStats.expenseDeltaPct, prev: momStats.prevExpense, goodWhenUp: false },
+                {
+                  key: 'income',
+                  label: 'Income',
+                  pct: momStats.incomeDeltaPct,
+                  prev: momStats.prevIncome,
+                  goodWhenUp: true,
+                },
+                {
+                  key: 'expense',
+                  label: 'Spending',
+                  pct: momStats.expenseDeltaPct,
+                  prev: momStats.prevExpense,
+                  goodWhenUp: false,
+                },
               ].map((item, idx) => {
                 const pct = item.pct;
                 const isGood = pct !== null && pct !== 0 && (pct > 0) === item.goodWhenUp;
@@ -810,427 +784,271 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                 const tone = isFlat ? Palette.muted : isGood ? Palette.success : Palette.error;
                 const Icon = pct !== null && pct < 0 ? TrendingDown : TrendingUp;
                 return (
-                  <React.Fragment key={item.key}>
-                    {idx > 0 && <View style={styles.momDivider} />}
-                    <View style={styles.momCell}>
-                      <Text style={styles.momCellLabel}>{item.label}</Text>
-                      <View style={styles.momValueRow}>
-                        {!isFlat && !privacyMode && <Icon size={14} color={tone} style={{ marginRight: 4 }} />}
-                        <Text style={[styles.momValue, { color: privacyMode ? Palette.muted : tone }]}>
-                          {privacyMode ? '••••' : pct === null ? '—' : `${pct > 0 ? '+' : ''}${pct}%`}
-                        </Text>
-                      </View>
-                      <Text style={styles.momPrev} numberOfLines={1}>
+                  <View
+                    key={item.key}
+                    style={[styles.momRow, idx > 0 && styles.momRowBorder]}
+                  >
+                    <View style={styles.momRowLeft}>
+                      <Text style={styles.momRowLabel}>{item.label}</Text>
+                      <Text style={styles.momRowPrev}>
                         Prev {formatCurrency(item.prev, activeCurrency, privacyMode)}
                       </Text>
                     </View>
-                  </React.Fragment>
+                    <View style={styles.momDeltaWrap}>
+                      {!isFlat && !privacyMode ? (
+                        <Icon size={14} color={tone} style={{ marginRight: 4 }} />
+                      ) : null}
+                      <Text style={[styles.momDeltaText, { color: privacyMode ? Palette.muted : tone }]}>
+                        {privacyMode
+                          ? '••••'
+                          : pct === null
+                            ? '—'
+                            : `${pct > 0 ? '+' : ''}${pct}%`}
+                      </Text>
+                    </View>
+                  </View>
                 );
               })}
             </View>
           </View>
-        )}
-      </View>
+        ) : null}
 
-      {/* 2.5 Multi-Month Trend Chart */}
-      <TrendChart
-        data={trendData}
-        currency={activeCurrency}
-        privacyMode={privacyMode}
-      />
-
-      {/* Health Assessment Status & Fixed Meter Card */}
-      <View style={styles.healthStatusCard}>
-        <View style={styles.healthHeaderTitleBox}>
-          <Activity size={18} color={financialHealth.statusBadgeColor} />
-          <Text style={styles.healthHeaderTitle}>Health Assessment</Text>
-        </View>
-
-        {/* Stable Fixed Health Meter (No jumping / no height shift) */}
-        <View style={styles.meterContainer}>
-          <View
-            style={[
-              styles.meterSegment,
-              {
-                backgroundColor:
-                  financialHealth.tier === 'deficit' ? Palette.error : '#FCE8E8',
-                opacity: financialHealth.tier === 'deficit' ? 1 : 0.45,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.meterSegment,
-              {
-                backgroundColor:
-                  financialHealth.tier === 'fragile' ? '#F59E0B' : '#FEF3C7',
-                opacity: financialHealth.tier === 'fragile' ? 1 : 0.45,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.meterSegment,
-              {
-                backgroundColor:
-                  financialHealth.tier === 'stable' ? Palette.accentTeal : '#D8F1EB',
-                opacity: financialHealth.tier === 'stable' ? 1 : 0.45,
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.meterSegment,
-              {
-                backgroundColor:
-                  financialHealth.tier === 'healthy' || financialHealth.tier === 'excellent'
-                    ? Palette.success
-                    : '#D1F4D9',
-                opacity:
-                  financialHealth.tier === 'healthy' || financialHealth.tier === 'excellent'
-                    ? 1
-                    : 0.45,
-              },
-            ]}
-          />
-        </View>
-
-        <View style={styles.meterLabelsRow}>
-          <Text
-            style={[
-              styles.meterLabelText,
-              financialHealth.tier === 'deficit' && styles.meterLabelActiveDeficit,
-            ]}
-          >
-            Deficit
-          </Text>
-          <Text
-            style={[
-              styles.meterLabelText,
-              financialHealth.tier === 'fragile' && styles.meterLabelActiveFragile,
-            ]}
-          >
-            Fragile
-          </Text>
-          <Text
-            style={[
-              styles.meterLabelText,
-              financialHealth.tier === 'stable' && styles.meterLabelActiveStable,
-            ]}
-          >
-            Stable
-          </Text>
-          <Text
-            style={[
-              styles.meterLabelText,
-              (financialHealth.tier === 'healthy' || financialHealth.tier === 'excellent') &&
-                styles.meterLabelActiveHealthy,
-            ]}
-          >
-            Healthy
-          </Text>
-        </View>
-
-        {/* Diagnostic Takeaway */}
-        <View style={styles.diagnosisBox}>
-          <Text
-            style={[
-              styles.diagnosisStatusHeadline,
-              { color: financialHealth.statusBadgeColor },
-            ]}
-          >
-            Verdict: {financialHealth.statusTitle}
-          </Text>
-          <Text style={styles.diagnosisText}>
-            {financialHealth.diagnosisSummary}
-          </Text>
+        {/* Concise 1-line Insight (no generic AI wall of text) */}
+        <View style={styles.insightBox}>
+          <Text style={styles.insightText}>{summary.insight}</Text>
         </View>
       </View>
 
-      {/* 2. Key Financial Benchmarks (4 Distinct Cards) */}
-      <View style={styles.sectionHeaderBox}>
-        <Text style={styles.sectionHeaderTitle}>Key Financial Ratios</Text>
-      </View>
-
-      <View style={styles.pillarsGrid}>
-        {/* Pillar 1: Savings Rate */}
-        <View style={styles.pillarTile}>
-          <View style={styles.pillarHeaderRow}>
-            <Percent size={14} color={Palette.muted} />
-            <Text style={styles.pillarLabel}>Savings Rate</Text>
+      {/* Key Metrics — Spacious Full-Width Rows (Zero Truncation, Zero Duplication) */}
+      <View style={[styles.listCard, { marginTop: 12 }]}>
+        <View style={[styles.metricRow, styles.rowBorder]}>
+          <View style={styles.metricTextCol}>
+            <Text style={styles.metricTitle}>Savings Rate</Text>
+            <Text style={styles.metricSubtitle}>
+              {privacyMode
+                ? 'Target 20% or higher'
+                : summary.hasUnfundedSpend
+                  ? 'No income recorded in period'
+                  : 'Target 20% or higher'}
+            </Text>
           </View>
           <Text
-            style={[
-              styles.pillarValue,
-              {
-                color:
-                  financialHealth.savingsRate >= 20
-                    ? Palette.success
-                    : financialHealth.savingsRate >= 0
-                    ? '#F59E0B'
-                    : Palette.error,
-              },
-            ]}
+            style={[styles.metricValue, { color: savingsColor }]}
             numberOfLines={1}
             adjustsFontSizeToFit
+            minimumFontScale={0.72}
+          >
+            {savingsDisplay}
+          </Text>
+        </View>
+
+        <View style={[styles.metricRow, styles.rowBorder]}>
+          <View style={styles.metricTextCol}>
+            <Text style={styles.metricTitle}>Safety Runway</Text>
+            <Text style={styles.metricSubtitle}>
+              {summary.runway.basisLabel} · Target 3–6 months
+            </Text>
+          </View>
+          <Text
+            style={[styles.metricValue, { color: runwayColor }]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}
+          >
+            {runwayDisplay}
+          </Text>
+        </View>
+
+        <View style={styles.metricRow}>
+          <View style={styles.metricTextCol}>
+            <Text style={styles.metricTitle}>Daily Average Spend</Text>
+            <Text style={styles.metricSubtitle}>{summary.dailyAvgSubtitle}</Text>
+          </View>
+          <Text
+            style={styles.metricValue}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}
           >
             {privacyMode
               ? '••••'
-              : `${financialHealth.savingsRate >= 0 ? '+' : ''}${financialHealth.savingsRate.toFixed(1)}%`}
-          </Text>
-          <Text style={styles.pillarBenchmark}>
-            {financialHealth.savingsRate >= 20 ? 'Target: ≥ 20% (Passed)' : 'Target: ≥ 20% standard'}
-          </Text>
-        </View>
-
-        {/* Pillar 2: Burn Rate */}
-        <View style={styles.pillarTile}>
-          <View style={styles.pillarHeaderRow}>
-            <TrendingDown size={14} color={Palette.muted} />
-            <Text style={styles.pillarLabel}>Burn Rate</Text>
-          </View>
-          <Text
-            style={[
-              styles.pillarValue,
-              {
-                color: financialHealth.hasUnfundedBurn
-                  ? Palette.error
-                  : financialHealth.burnRate <= 80
-                  ? Palette.success
-                  : financialHealth.burnRate <= 100
-                  ? '#F59E0B'
-                  : Palette.error,
-              },
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-          >
-            {privacyMode
-              ? '••••'
-              : financialHealth.hasUnfundedBurn
-              ? '>100%'
-              : `${financialHealth.burnRate.toFixed(0)}%`}
-          </Text>
-          <Text style={styles.pillarBenchmark}>
-            {financialHealth.hasUnfundedBurn
-              ? 'No income recorded'
-              : financialHealth.burnRate <= 80
-              ? 'Target: ≤ 80% (Within)'
-              : 'Target: ≤ 80% budget'}
-          </Text>
-        </View>
-
-        {/* Pillar 3: Safety Runway */}
-        <View style={styles.pillarTile}>
-          <View style={styles.pillarHeaderRow}>
-            <Wallet size={14} color={Palette.muted} />
-            <Text style={styles.pillarLabel}>Safety Runway</Text>
-          </View>
-          <Text
-            style={[
-              styles.pillarValue,
-              {
-                color:
-                  financialHealth.runwayMonths !== null && financialHealth.runwayMonths >= 3
-                    ? Palette.success
-                    : Palette.ink,
-              },
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-          >
-            {privacyMode
-              ? '••••'
-              : financialHealth.runwayMonths === null
-              ? 'N/A'
-              : financialHealth.runwayMonths > 12
-              ? '> 12 Mo'
-              : `${financialHealth.runwayMonths.toFixed(1)} Mo`}
-          </Text>
-          <Text style={styles.pillarBenchmark}>
-            {financialHealth.runwayMonths !== null && financialHealth.runwayMonths >= 3
-              ? 'Standard: 3–6 Mo (Safe)'
-              : 'Standard: 3–6 Mo buffer'}
-          </Text>
-        </View>
-
-        {/* Pillar 4: Top Outflow Category */}
-        <View style={styles.pillarTile}>
-          <View style={styles.pillarHeaderRow}>
-            <TrendingUp size={14} color={Palette.muted} />
-            <Text style={styles.pillarLabel}>Top Expense</Text>
-          </View>
-          <Text style={styles.pillarValue} numberOfLines={1}>
-            {financialHealth.topExpenseCategory || 'None'}
-          </Text>
-          <Text style={styles.pillarBenchmark}>
-            {financialHealth.topExpenseShare > 0
-              ? privacyMode
-                ? 'Top outflow category'
-                : `${financialHealth.topExpenseShare.toFixed(0)}% of month outflow`
-              : 'No recorded outflows'}
+              : summary.expense > 0
+                ? formatCurrency(summary.dailyAvgSpend, activeCurrency, privacyMode)
+                : '—'}
           </Text>
         </View>
       </View>
 
-      {/* 3. Actionable Financial Guidance Card */}
-      {financialHealth.recommendations.length > 0 && (
-        <View style={styles.guidanceCard}>
-          <Text style={styles.guidanceTitle}>Financial Guidance</Text>
-          {financialHealth.recommendations.map((rec, idx) => (
-            <View key={idx} style={styles.guidanceRow}>
-              <View
-                style={[
-                  styles.guidanceDot,
-                  { backgroundColor: financialHealth.statusBadgeColor },
-                ]}
-              />
-              <Text style={styles.guidanceText}>{rec}</Text>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {/* 4. Monthly Budget Section */}
-      <View style={styles.sectionHeaderBox}>
+      {/* ================================================================= */}
+      {/* LEVEL 2: MONTHLY BUDGET & REAL-TIME PACING                        */}
+      {/* ================================================================= */}
+      <View style={styles.sectionHeaderRow}>
         <Text style={styles.sectionHeaderTitle}>Monthly Budget</Text>
+        <TouchableOpacity
+          onPress={() => {
+            AppHaptics.light();
+            onOpenSetBudget();
+          }}
+          activeOpacity={0.7}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel={monthlyBudget > 0 ? 'Manage monthly budget' : 'Set monthly budget'}
+        >
+          <Text style={styles.sectionActionLink}>
+            {monthlyBudget > 0 ? 'Edit' : '+ Set'}
+          </Text>
+        </TouchableOpacity>
       </View>
 
-      <View style={styles.budgetCard}>
-        {monthlyBudget > 0 ? (
+      {selectedMonth !== budgetMonthKey ? (
+        <Text style={styles.sectionHelperNote}>
+          Budget tracks one month at a time · Showing {formatMonthYear(budgetMonthKey)}
+        </Text>
+      ) : null}
+
+      <View style={styles.card}>
+        {budgetPacing ? (
           <>
-            {/* Symmetrical Card Header */}
             <View style={styles.budgetHeaderRow}>
-              <View style={styles.budgetHeaderLeft}>
-                <Target size={15} color={Palette.primary} style={{ marginRight: 6 }} />
-                <Text style={styles.budgetHeaderTitle}>Budget Status</Text>
-              </View>
-              <View style={[styles.budgetStatusPill, { backgroundColor: budgetBadgeBg }]}>
-                <View style={[styles.budgetStatusDot, { backgroundColor: budgetColor }]} />
-                <Text style={[styles.budgetStatusPillText, { color: budgetColor }]}>
-                  {privacyMode ? budgetStatusLabel : `${budgetPercentage.toFixed(0)}% • ${budgetStatusLabel}`}
+              <Text style={styles.budgetMonthTitle}>
+                {formatMonthYear(budgetMonthKey)}
+              </Text>
+              <View style={[styles.statusPill, { backgroundColor: budgetBadgeBg }]}>
+                <View style={[styles.statusDot, { backgroundColor: budgetColor }]} />
+                <Text style={[styles.statusPillText, { color: budgetColor }]}>
+                  {privacyMode ? 'Hidden' : `${budgetPacing.budgetPct.toFixed(0)}% · ${budgetStatusLabel}`}
                 </Text>
               </View>
             </View>
 
-            {/* Symmetrical Spent & Limit Row */}
-            <View style={styles.budgetMainRow}>
-              <View style={[styles.budgetMainCol, { flex: 1.15, paddingRight: 6 }]}>
+            {/* Spent vs Limit */}
+            <View style={styles.flowPairRow}>
+              <View style={styles.flowCol}>
+                <Text style={styles.flowLabel}>Spent</Text>
                 <Text
-                  style={styles.budgetMainLabel}
+                  style={styles.budgetBigAmount}
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.82}
-                >
-                  Spent in {formatMonthYear(budgetMonthKey).split(' ')[0]}
-                </Text>
-                <Text
-                  style={styles.budgetMainAmount}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit={true}
-                  minimumFontScale={0.75}
+                  minimumFontScale={0.68}
                 >
                   {formatCurrency(budgetSpent, activeCurrency, privacyMode)}
                 </Text>
               </View>
-              <View style={[styles.budgetMainCol, { flex: 1, paddingLeft: 6, alignItems: 'flex-end' }]}>
-                <Text style={styles.budgetMainLabel} numberOfLines={1}>Budget Limit</Text>
+              <View style={[styles.flowCol, { alignItems: 'flex-end' }]}>
+                <Text style={styles.flowLabel}>Limit</Text>
                 <Text
-                  style={styles.budgetMainAmount}
+                  style={styles.budgetBigAmount}
                   numberOfLines={1}
-                  adjustsFontSizeToFit={true}
-                  minimumFontScale={0.75}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.68}
                 >
                   {formatCurrency(monthlyBudget, activeCurrency, privacyMode)}
                 </Text>
               </View>
             </View>
 
-            {/* Animated Budget Progress Bar */}
-            <AnimatedProgressBar
-              percentage={budgetPercentage}
-              fillColor={budgetColor}
-              trackColor={Palette.surfaceSoft}
-              height={8}
-              borderRadius={4}
-              style={{ marginBottom: 14 }}
-            />
+            {/* Bullet-Graph Budget Progress Bar with Today Marker */}
+            <View style={styles.bulletBarWrap}>
+              <AnimatedProgressBar
+                percentage={privacyMode ? 0 : budgetPacing.budgetPct}
+                fillColor={budgetColor}
+                trackColor={Palette.surfaceSoft}
+                height={10}
+                borderRadius={5}
+              />
+              {budgetPacing.todayMarkerPct !== null && !privacyMode ? (
+                <View
+                  pointerEvents="none"
+                  style={[
+                    styles.todayMarker,
+                    { left: `${budgetPacing.todayMarkerPct}%` },
+                  ]}
+                />
+              ) : null}
+            </View>
 
-            {/* Symmetrical 50/50 Bento Metrics Grid */}
-            <View style={styles.budgetBentoGrid}>
-              {/* Tile 1: Remaining Budget */}
-              <View style={styles.budgetBentoTile}>
-                <Text style={styles.budgetBentoLabel} numberOfLines={1}>Remaining Budget</Text>
+            {budgetPacing.todayMarkerPct !== null ? (
+              <Text style={styles.pacingCaption}>
+                Day {budgetPacing.elapsedDays} of {budgetPacing.totalDays}
+                {budgetPacing.daysRemaining > 0
+                  ? ` · ${budgetPacing.daysRemaining} ${
+                      budgetPacing.daysRemaining === 1 ? 'day' : 'days'
+                    } left`
+                  : ''}
+              </Text>
+            ) : null}
+
+            {/* Clean Full-Width Budget Summary Rows (Zero Cramped Bento Boxes) */}
+            <View style={styles.budgetSummaryList}>
+              <View style={[styles.budgetSummaryRow, styles.rowBorder]}>
+                <Text style={styles.budgetSummaryLabel}>
+                  {privacyMode
+                    ? 'Budget balance'
+                    : budgetPacing.remaining >= 0
+                      ? 'Remaining'
+                      : 'Over limit by'}
+                </Text>
                 <Text
                   style={[
-                    styles.budgetBentoValue,
-                    { color: remainingBudget >= 0 ? Palette.success : Palette.error },
+                    styles.budgetSummaryValue,
+                    {
+                      color: privacyMode
+                        ? Palette.ink
+                        : budgetPacing.remaining >= 0
+                          ? Palette.success
+                          : Palette.error,
+                    },
                   ]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit={true}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
                 >
-                  {formatCurrency(remainingBudget, activeCurrency, privacyMode)}
+                  {formatCurrency(Math.abs(budgetPacing.remaining), activeCurrency, privacyMode)}
                 </Text>
               </View>
-
-              {/* Tile 2: Daily Allowance / Pacing */}
-              <View style={styles.budgetBentoTile}>
-                <Text style={styles.budgetBentoLabel} numberOfLines={1}>
-                  {pacing?.kind === 'safe'
-                    ? 'Daily Safe Spend'
-                    : pacing?.kind === 'average'
-                    ? 'Avg Daily Spend'
-                    : 'Pacing Status'}
-                </Text>
+              <View style={styles.budgetSummaryRow}>
+                <Text style={styles.budgetSummaryLabel}>{budgetPacing.dailyMetricLabel}</Text>
                 <Text
-                  style={[styles.budgetBentoValue, { color: Palette.ink }]}
+                  style={styles.budgetSummaryValue}
                   numberOfLines={1}
-                  adjustsFontSizeToFit={true}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
                 >
-                  {pacing !== null && pacing.kind !== 'exhausted'
-                    ? `${formatCurrency(pacing.value, activeCurrency, privacyMode)}`
-                    : budgetStatusLabel}
+                  {formatCurrency(budgetPacing.dailyMetricValue, activeCurrency, privacyMode)}
                 </Text>
               </View>
             </View>
 
-            {/* Category Budget Detail Breakdown */}
+            {/* Category Budgets — Clean Grouped Rows (Not Nested Boxes) */}
             {categoryBudgetRows.length > 0 ? (
-              <View style={{ marginTop: 16, marginBottom: 14, paddingTop: 14, borderTopWidth: 1, borderTopColor: Palette.hairline }}>
-                <Text style={{ ...Typography.caption, fontSize: 11, fontWeight: '700', color: Palette.muted, textTransform: 'uppercase', letterSpacing: 0.6, marginBottom: 12 }}>
-                  Budget by Category ({categoryBudgetRows.length})
+              <View style={styles.catBudgetSection}>
+                <Text style={styles.subSectionLabel}>
+                  By Category ({categoryBudgetRows.length})
                 </Text>
-                <View style={{ gap: 10 }}>
-                  {categoryBudgetRows.map((row) => {
-                    const rowColor =
-                      row.remaining < 0
+
+                <View style={styles.catBudgetList}>
+                  {categoryBudgetRows.map((row, idx) => {
+                    const isLast = idx === categoryBudgetRows.length - 1 && unbudgetedSpent <= 0;
+                    const rowColor = privacyMode
+                      ? Palette.muted
+                      : row.remaining < 0
                         ? Palette.error
-                        : row.pct >= 75
-                        ? Palette.accentAmber
-                        : Palette.success;
+                        : row.pct >= 80
+                          ? Palette.accentAmber
+                          : Palette.success;
+
                     return (
                       <View
                         key={row.category}
-                        style={{
-                          backgroundColor: Palette.surfaceSoft,
-                          borderRadius: 14,
-                          padding: 12,
-                          overflow: 'hidden',
-                        }}
+                        style={[styles.catBudgetRow, !isLast && styles.rowBorder]}
                       >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, minWidth: 0 }}>
+                        <View style={styles.catBudgetTopLine}>
+                          <View style={styles.catBudgetIdentity}>
                             <View
-                              style={{
-                                width: 28,
-                                height: 28,
-                                borderRadius: 9,
-                                backgroundColor: `${rowColor}18`,
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                marginRight: 8,
-                                flexShrink: 0,
-                              }}
+                              style={[
+                                styles.catMiniIcon,
+                                { backgroundColor: `${rowColor}18` },
+                              ]}
                             >
                               <CategoryIcon
                                 name={getCategoryIconName(row.category, 'expense')}
@@ -1238,107 +1056,83 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                                 color={rowColor}
                               />
                             </View>
-                            <Text style={{ ...Typography.body, fontSize: 13, fontWeight: '600', color: Palette.ink, flex: 1 }} numberOfLines={1}>
-                              {row.category}
-                            </Text>
+                            <Text style={styles.catBudgetName}>{row.category}</Text>
                           </View>
-                          <View style={{ backgroundColor: `${rowColor}18`, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, flexShrink: 0 }}>
-                            <Text style={{ ...Typography.code, fontSize: 10.5, fontWeight: '700', color: rowColor }}>
+                          <View
+                            style={[styles.pctChip, { backgroundColor: `${rowColor}16` }]}
+                          >
+                            <Text style={[styles.pctChipText, { color: rowColor }]}>
                               {privacyMode ? '••%' : `${row.pct.toFixed(0)}%`}
                             </Text>
                           </View>
                         </View>
+
                         <AnimatedProgressBar
-                          percentage={row.pct}
+                          percentage={privacyMode ? 0 : row.pct}
                           fillColor={rowColor}
-                          trackColor={Palette.white}
+                          trackColor={Palette.surfaceSoft}
                           height={6}
-                          borderRadius={4}
-                          style={{ marginBottom: 8 }}
+                          borderRadius={3}
+                          style={{ marginVertical: 10 }}
                         />
-                        <View style={{ gap: 3 }}>
-                          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={{ ...Typography.caption, fontSize: 10.5, color: Palette.muted, flexShrink: 0 }}>
-                              Spent / Limit
+
+                        <View style={styles.catBudgetAmountsRow}>
+                          <Text
+                            style={styles.catBudgetSpentLimit}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.72}
+                          >
+                            {formatCurrency(row.spent, activeCurrency, privacyMode)}
+                            <Text style={styles.catBudgetLimitMuted}>
+                              {' / '}
+                              {formatCurrency(row.limit, activeCurrency, privacyMode)}
                             </Text>
-                            <Text
-                              style={{ ...Typography.mono, fontSize: 11, color: Palette.ink, flex: 1, textAlign: 'right' }}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.76}
-                            >
-                              {formatCurrency(row.spent, activeCurrency, privacyMode)}{' '}
-                              <Text style={{ color: Palette.muted, fontWeight: '400' }}>
-                                / {formatCurrency(row.limit, activeCurrency, privacyMode)}
-                              </Text>
-                            </Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
-                            <Text style={{ ...Typography.caption, fontSize: 10.5, color: Palette.muted, flexShrink: 0 }}>
-                              {row.remaining >= 0 ? 'Remaining' : 'Over Budget'}
-                            </Text>
-                            <Text
-                              style={{
-                                ...Typography.mono,
-                                fontSize: 11,
-                                fontWeight: '600',
-                                color: row.remaining >= 0 ? Palette.success : Palette.error,
-                                flex: 1,
-                                textAlign: 'right',
-                              }}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.76}
-                            >
-                              {row.remaining >= 0
-                                ? formatCurrency(row.remaining, activeCurrency, privacyMode)
-                                : `-${formatCurrency(Math.abs(row.remaining), activeCurrency, privacyMode)}`}
-                            </Text>
-                          </View>
+                          </Text>
+                          <Text
+                            style={[
+                              styles.catBudgetRemText,
+                              {
+                                color: privacyMode
+                                  ? Palette.muted
+                                  : row.remaining >= 0
+                                    ? Palette.success
+                                    : Palette.error,
+                              },
+                            ]}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.72}
+                          >
+                            {privacyMode
+                              ? '••••'
+                              : row.remaining >= 0
+                                ? `${formatCurrency(row.remaining, activeCurrency, privacyMode)} left`
+                                : `${formatCurrency(Math.abs(row.remaining), activeCurrency, privacyMode)} over`}
+                          </Text>
                         </View>
                       </View>
                     );
                   })}
+
                   {unbudgetedSpent > 0 ? (
-                    <View
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        backgroundColor: Palette.white,
-                        borderRadius: 14,
-                        paddingHorizontal: 12,
-                        paddingVertical: 11,
-                        borderWidth: 1,
-                        borderStyle: 'dashed',
-                        borderColor: Palette.hairline,
-                      }}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 10 }}>
+                    <View style={styles.unbudgetedRow}>
+                      <View style={styles.catBudgetIdentity}>
                         <View
-                          style={{
-                            width: 28,
-                            height: 28,
-                            borderRadius: 9,
-                            backgroundColor: Palette.surfaceSoft,
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            marginRight: 8,
-                          }}
+                          style={[
+                            styles.catMiniIcon,
+                            { backgroundColor: Palette.surfaceSoft },
+                          ]}
                         >
                           <CategoryIcon name="CircleEllipsis" size={14} color={Palette.muted} />
                         </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ ...Typography.body, fontSize: 13, fontWeight: '600', color: Palette.ink }}>
-                            Unbudgeted
-                          </Text>
-                          <Text style={{ ...Typography.caption, fontSize: 11, color: Palette.muted }}>
-                            Categories without a limit
-                          </Text>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={styles.catBudgetName}>Unbudgeted</Text>
+                          <Text style={styles.unbudgetedSub}>Spending without a category limit</Text>
                         </View>
                       </View>
                       <Text
-                        style={{ ...Typography.body, fontSize: 13, fontWeight: '700', color: Palette.muted, maxWidth: '46%', textAlign: 'right' }}
+                        style={styles.unbudgetedAmount}
                         numberOfLines={1}
                         adjustsFontSizeToFit
                         minimumFontScale={0.72}
@@ -1350,18 +1144,6 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                 </View>
               </View>
             ) : null}
-
-            <TouchableOpacity
-              style={styles.editBudgetBtn}
-              onPress={() => {
-                AppHaptics.light();
-                onOpenSetBudget();
-              }}
-              activeOpacity={0.8}
-            >
-              <Target size={14} color={Palette.ink} style={{ marginRight: 6 }} />
-              <Text style={styles.editBudgetBtnText}>Manage Category Budgets</Text>
-            </TouchableOpacity>
           </>
         ) : (
           <View style={styles.emptyBudgetBox}>
@@ -1369,10 +1151,10 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
               <Target size={20} color={Palette.primary} />
             </View>
             <Text style={styles.emptyBudgetTitle}>
-              No Budget Set for {formatMonthYear(budgetMonthKey)}
+              No budget for {formatMonthYear(budgetMonthKey)}
             </Text>
             <Text style={styles.emptyBudgetDesc}>
-              Set a monthly spending limit to monitor whether your expenses stay on target.
+              Set a monthly limit to track spending pace and daily safe spend.
             </Text>
             <TouchableOpacity
               style={styles.setBudgetBtn}
@@ -1389,25 +1171,29 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         )}
       </View>
 
-      {/* Budget is monthly; explain the mismatch when the viewed period is not that month */}
-      {selectedMonth !== budgetMonthKey ? (
-        <Text style={styles.budgetMonthNote}>
-          Budget is set per month — showing {formatMonthYear(budgetMonthKey)}
-        </Text>
-      ) : null}
-
-      {/* 5. Category Breakdown Header */}
-      <View style={styles.sectionHeaderBox}>
+      {/* ================================================================= */}
+      {/* LEVEL 3: CATEGORY BREAKDOWN (Top 4 + Others Donut & Full List)    */}
+      {/* ================================================================= */}
+      <View style={styles.sectionHeaderRow}>
         <Text style={styles.sectionHeaderTitle}>Category Breakdown</Text>
+        <TouchableOpacity
+          onPress={() => {
+            AppHaptics.light();
+            onOpenCategoryManager(analyticsType);
+          }}
+          activeOpacity={0.7}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel="Manage categories"
+        >
+          <Text style={styles.sectionActionLink}>Manage</Text>
+        </TouchableOpacity>
       </View>
 
-      {/* Switcher (Expenses | Income) */}
+      {/* Expenses | Income Switcher */}
       <View style={styles.switcher}>
         <TouchableOpacity
-          style={[
-            styles.switchBtn,
-            analyticsType === 'expense' && styles.switchBtnActiveExpense,
-          ]}
+          style={[styles.switchBtn, analyticsType === 'expense' && styles.switchBtnActiveExpense]}
           onPress={() => {
             AppHaptics.selection();
             setAnalyticsType('expense');
@@ -1426,10 +1212,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[
-            styles.switchBtn,
-            analyticsType === 'income' && styles.switchBtnActiveIncome,
-          ]}
+          style={[styles.switchBtn, analyticsType === 'income' && styles.switchBtnActiveIncome]}
           onPress={() => {
             AppHaptics.selection();
             setAnalyticsType('income');
@@ -1449,25 +1232,30 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
         </TouchableOpacity>
       </View>
 
-      {/* Category Breakdown Section (Airy Card Layout + Tap-to-Focus Donut) */}
-      <View style={styles.breakdownContainer}>
+      <View style={styles.card}>
         {categoryBreakdown.length > 0 ? (
           (() => {
             const visibleItems = showAllBreakdown
               ? categoryBreakdown
               : categoryBreakdown.slice(0, 5);
             const focusedItem = selectedBreakdownCategory
-              ? visibleItems.find((it) => it.category === selectedBreakdownCategory) || null
+              ? categoryBreakdown.find((it) => it.category === selectedBreakdownCategory) || null
               : null;
+            const donutSelectedLabel = focusedItem
+              ? groupedDonut.othersCategories.has(focusedItem.category)
+                ? groupedDonut.othersLabel
+                : focusedItem.category
+              : null;
+
             return (
               <>
-                {/* Donut Chart Presentation */}
-                <View style={styles.donutCard}>
+                <View style={styles.donutWrap}>
                   <DonutChart
-                    data={donutData}
+                    data={groupedDonut.slices}
                     size={200}
                     strokeWidth={22}
-                    selectedLabel={focusedItem?.category ?? null}
+                    privacyMode={privacyMode}
+                    selectedLabel={donutSelectedLabel}
                     onPressCenter={
                       focusedItem
                         ? () => {
@@ -1479,7 +1267,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                     centerTitle={
                       focusedItem
                         ? focusedItem.category
-                        : `Total ${analyticsType === 'expense' ? 'Expense' : 'Income'}`
+                        : `Total ${analyticsType === 'expense' ? 'Expenses' : 'Income'}`
                     }
                     centerValue={formatCurrency(
                       focusedItem ? focusedItem.amount : totalBreakdownAmount,
@@ -1488,29 +1276,35 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                     )}
                     centerSubtitle={
                       focusedItem
-                        ? `${focusedItem.percentage.toFixed(1)}% of total`
-                        : `${categoryBreakdown.length} ${categoryBreakdown.length === 1 ? 'Category' : 'Categories'}`
+                        ? privacyMode
+                          ? '••% of total'
+                          : `${focusedItem.percentage.toFixed(1)}% of total`
+                        : `${categoryBreakdown.length} ${
+                            categoryBreakdown.length === 1 ? 'category' : 'categories'
+                          }`
                     }
                   />
-                  <Text style={styles.donutHintText}>
-                    {focusedItem ? 'Tap card again to view total' : 'Tap any category to focus'}
+                  <Text style={styles.donutHint}>
+                    {focusedItem
+                      ? 'Tap center or row again to reset'
+                      : groupedDonut.othersCategories.size > 0
+                        ? 'Top 4 shown on ring · Tap a row to focus'
+                        : 'Tap a category to focus'}
                   </Text>
                 </View>
 
-                {/* Spacious Individual Category Cards */}
-                <View style={styles.breakdownCardsList}>
-                  {visibleItems.map((item) => {
+                <View style={styles.breakdownList}>
+                  {visibleItems.map((item, idx) => {
                     const isFocused = focusedItem?.category === item.category;
+                    const isLast = idx === visibleItems.length - 1;
                     return (
                       <TouchableOpacity
                         key={item.category}
                         style={[
-                          styles.categoryCardItem,
-                          isFocused && {
-                            borderColor: item.color,
-                            backgroundColor: `${item.color}0D`,
-                          },
-                          focusedItem && !isFocused && { opacity: 0.62 },
+                          styles.breakdownRow,
+                          !isLast && styles.rowBorder,
+                          isFocused && { backgroundColor: `${item.color}10` },
+                          focusedItem && !isFocused && { opacity: 0.58 },
                         ]}
                         onPress={() => {
                           AppHaptics.selection();
@@ -1518,58 +1312,64 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                             prev === item.category ? null : item.category
                           );
                         }}
-                        activeOpacity={0.8}
+                        activeOpacity={0.78}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${item.category}, ${item.count} transactions`}
+                        accessibilityState={{ selected: isFocused }}
                       >
-                        <View style={styles.categoryCardTop}>
-                          <View
-                            style={[
-                              styles.categoryIconBox,
-                              { backgroundColor: `${item.color}18` },
-                            ]}
-                          >
-                            <CategoryIcon
-                              name={getCategoryIconName(item.category, analyticsType)}
-                              size={18}
-                              color={item.color}
-                            />
-                          </View>
-                          <View style={styles.categoryNameCol}>
-                            <View style={styles.categoryTitleAmountRow}>
-                              <Text style={styles.categoryNameText} numberOfLines={1}>
-                                {item.category}
-                              </Text>
-                              <Text style={styles.categoryAmountText} numberOfLines={1}>
-                                {formatCurrency(item.amount, activeCurrency, privacyMode)}
-                              </Text>
-                            </View>
+                        <View
+                          style={[
+                            styles.categoryIconBox,
+                            { backgroundColor: `${item.color}18` },
+                          ]}
+                        >
+                          <CategoryIcon
+                            name={getCategoryIconName(item.category, analyticsType)}
+                            size={17}
+                            color={item.color}
+                          />
+                        </View>
 
-                            <View style={styles.categoryProgressTrack}>
+                        <View style={styles.categoryBody}>
+                          <View style={styles.categoryTopLine}>
+                            <Text style={styles.categoryName}>{item.category}</Text>
+                            <Text
+                              style={styles.categoryAmount}
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.72}
+                            >
+                              {formatCurrency(item.amount, activeCurrency, privacyMode)}
+                            </Text>
+                          </View>
+
+                          <View style={styles.categoryTrack}>
+                            {!privacyMode ? (
                               <View
                                 style={[
-                                  styles.categoryProgressFill,
+                                  styles.categoryFill,
                                   {
                                     width: `${Math.max(Math.min(item.percentage, 100), 3)}%`,
                                     backgroundColor: item.color,
                                   },
                                 ]}
                               />
-                            </View>
+                            ) : null}
+                          </View>
 
-                            <View style={styles.categoryBottomMetaRow}>
-                              <Text style={styles.categoryMetaText}>
-                                {item.count} transaction{item.count > 1 ? 's' : ''}
-                              </Text>
+                          <View style={styles.categoryMetaRow}>
+                            <Text style={styles.categoryTxCount}>
+                              {item.count} {item.count === 1 ? 'transaction' : 'transactions'}
+                            </Text>
+                            <View
+                              style={[styles.sharePill, { backgroundColor: `${item.color}16` }]}
+                            >
                               <View
-                                style={[
-                                  styles.sharePill,
-                                  { backgroundColor: `${item.color}18` },
-                                ]}
-                              >
-                                <View style={[styles.shareDot, { backgroundColor: item.color }]} />
-                                <Text style={[styles.categoryShareText, { color: item.color }]}>
-                                  {item.percentage.toFixed(1)}%
-                                </Text>
-                              </View>
+                                style={[styles.shareDot, { backgroundColor: item.color }]}
+                              />
+                              <Text style={[styles.sharePillText, { color: item.color }]}>
+                                {privacyMode ? '••%' : `${item.percentage.toFixed(1)}%`}
+                              </Text>
                             </View>
                           </View>
                         </View>
@@ -1580,7 +1380,7 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
 
                 {categoryBreakdown.length > 5 ? (
                   <TouchableOpacity
-                    style={styles.expandBreakdownBtn}
+                    style={styles.expandBtn}
                     onPress={() => {
                       AppHaptics.selection();
                       setShowAllBreakdown((prev) => {
@@ -1597,11 +1397,17 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
                       });
                     }}
                     activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      showAllBreakdown
+                        ? 'Show top 5 categories'
+                        : `Show all ${categoryBreakdown.length} categories`
+                    }
                   >
-                    <Text style={styles.expandBreakdownBtnText}>
+                    <Text style={styles.expandBtnText}>
                       {showAllBreakdown
-                        ? 'Show Top 5 Categories'
-                        : `Show All ${categoryBreakdown.length} Categories`}
+                        ? 'Show top 5 categories'
+                        : `Show all ${categoryBreakdown.length} categories`}
                     </Text>
                   </TouchableOpacity>
                 ) : null}
@@ -1612,24 +1418,30 @@ export const AnalyticsTab = React.memo<AnalyticsTabProps>(({
           <View style={styles.emptyCard}>
             <Receipt size={26} color={Palette.muted} />
             <Text style={styles.emptyTitle}>
-              No {analyticsType} in {periodTitle}
+              No {analyticsType === 'expense' ? 'expenses' : 'income'} in {periodTitle}
             </Text>
             <Text style={styles.emptyDesc}>
-              Recorded transactions in {activeCurrency} will appear here.
+              Transactions recorded in {activeCurrency} will appear here.
             </Text>
           </View>
         )}
       </View>
 
-      {/* Manage Categories Button */}
-      <TouchableOpacity
-        style={styles.manageBtn}
-        onPress={() => onOpenCategoryManager(analyticsType)}
-        activeOpacity={0.8}
-      >
-        <FolderTree size={16} color={Palette.ink} />
-        <Text style={styles.manageBtnText}>Manage Categories</Text>
-      </TouchableOpacity>
+      {/* ================================================================= */}
+      {/* LEVEL 3: 6-MONTH HISTORICAL TREND                                 */}
+      {/* ================================================================= */}
+      <View style={styles.trendSectionWrap}>
+        <TrendChart
+          data={trendData}
+          currency={activeCurrency}
+          privacyMode={privacyMode}
+          subtitle={
+            budgetMonthKey === currentPeriodKey
+              ? 'Last 6 months'
+              : `6 months ending ${formatMonthShort(budgetMonthKey)}`
+          }
+        />
+      </View>
     </View>
   );
 });
@@ -1644,14 +1456,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    marginBottom: 16,
   },
   headerTitle: {
     ...Typography.editorialTitle,
     fontSize: 22,
     color: Palette.ink,
   },
-  analyticsCurrencyToggle: {
+  currencyToggle: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: Palette.surfaceSoft,
@@ -1660,187 +1472,34 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
-  analyticsCurrencyBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    minHeight: 26,
+  currencyBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    minHeight: 28,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  analyticsCurrencyBtnActive: {
+  currencyBtnActive: {
     backgroundColor: Palette.white,
   },
-  analyticsCurrencyBtnText: {
+  currencyBtnText: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     lineHeight: 14,
     fontWeight: '600',
     color: Palette.muted,
     includeFontPadding: false,
   },
-  analyticsCurrencyBtnTextActive: {
+  currencyBtnTextActive: {
     color: Palette.ink,
     fontWeight: '700',
-  },
-  journeyHeroCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  journeyHeroLabel: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
-    fontWeight: '600',
-    marginBottom: 4,
-  },
-  journeyHeroAmount: {
-    ...Typography.display,
-    fontSize: 24,
-    fontWeight: '700',
-    color: Palette.ink,
-    marginVertical: 2,
-  },
-  journeyCardDivider: {
-    height: 1,
-    backgroundColor: Palette.hairline,
-    marginVertical: 12,
-  },
-  journeyHeroFooterRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  journeyFooterCol: {
-    flex: 1,
-  },
-  journeyFooterSubLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginBottom: 2,
-  },
-  journeyFooterVal: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  cashFlowCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  cashFlowHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  cashFlowTitle: {
-    ...Typography.subheading,
-    fontSize: 14,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  cashFlowNetVal: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  cfBarRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-  },
-  cfBarCol: {
-    flex: 1,
-  },
-  cfBarLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginBottom: 2,
-  },
-  cfBarAmount: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  cfTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: Palette.surfaceSoft,
-    flexDirection: 'row',
-    overflow: 'hidden',
-    marginBottom: 4,
-  },
-  cfSegment: {
-    height: '100%',
-  },
-  momContainer: {
-    marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
-  },
-  momTitle: {
-    ...Typography.caption,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    color: Palette.muted,
-    marginBottom: 8,
-  },
-  momGrid: {
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    paddingVertical: 10,
-  },
-  momDivider: {
-    width: StyleSheet.hairlineWidth,
-    backgroundColor: Palette.hairline,
-  },
-  momCell: {
-    flex: 1,
-    minWidth: 0,
-    paddingHorizontal: 10,
-  },
-  momCellLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  momValueRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 2,
-  },
-  momValue: {
-    ...Typography.body,
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  momPrev: {
-    ...Typography.caption,
-    fontSize: 10,
-    color: Palette.muted,
-    marginTop: 2,
   },
   currencyBadge: {
     paddingHorizontal: 10,
-    paddingVertical: 3,
+    paddingVertical: 4,
     backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
@@ -1850,22 +1509,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Palette.ink,
   },
+
+  // Period Navigator
   periodBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     backgroundColor: Palette.white,
-    borderRadius: 14,
-    paddingVertical: 9,
-    paddingHorizontal: 10,
-    minHeight: 56,
-    marginBottom: 12,
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    minHeight: 60,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
   stepperBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
@@ -1889,319 +1550,454 @@ const styles = StyleSheet.create({
   },
   periodTitleText: {
     ...Typography.heading,
-    fontSize: 14.5,
-    lineHeight: 18,
+    fontSize: 15,
+    lineHeight: 20,
     fontWeight: '700',
     color: Palette.ink,
-    includeFontPadding: false,
   },
   periodSubtitleText: {
     ...Typography.caption,
-    fontSize: 10.5,
-    lineHeight: 14,
+    fontSize: 11.5,
+    lineHeight: 16,
     color: Palette.muted,
-    marginTop: 4,
+    marginTop: 2,
     textAlign: 'center',
   },
-  healthStatusCard: {
+
+  // Shared Cards & Section Headers (8dp grid, 24px macro whitespace)
+  card: {
     backgroundColor: Palette.white,
     borderRadius: 18,
-    padding: 18,
-    marginBottom: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 18,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
-  healthHeaderTitleBox: {
+  listCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    overflow: 'hidden',
+  },
+  rowBorder: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
+  },
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 16,
-  },
-  healthHeaderTitle: {
-    ...Typography.heading,
-    fontSize: 16,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  meterContainer: {
-    flexDirection: 'row',
-    gap: 6,
-    alignItems: 'center',
-    height: 8,
-    marginBottom: 8,
-  },
-  meterSegment: {
-    flex: 1,
-    height: 8,
-    borderRadius: 4,
-  },
-  meterLabelsRow: {
-    flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: 16,
-    paddingHorizontal: 2,
-  },
-  meterLabelText: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    fontWeight: '600',
-  },
-  meterLabelActiveDeficit: {
-    color: Palette.error,
-    fontWeight: '700',
-  },
-  meterLabelActiveFragile: {
-    color: '#D97706',
-    fontWeight: '700',
-  },
-  meterLabelActiveStable: {
-    color: Palette.accentTeal,
-    fontWeight: '700',
-  },
-  meterLabelActiveHealthy: {
-    color: Palette.success,
-    fontWeight: '700',
-  },
-  diagnosisBox: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  diagnosisStatusHeadline: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 4,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  diagnosisText: {
-    ...Typography.body,
-    fontSize: 13,
-    color: Palette.ink,
-    lineHeight: 19,
-  },
-  sectionHeaderBox: {
-    marginBottom: 10,
+    marginTop: 26,
+    marginBottom: 12,
     paddingHorizontal: 2,
   },
   sectionHeaderTitle: {
+    ...Typography.subheading,
+    fontSize: 15.5,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  sectionActionLink: {
+    ...Typography.caption,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Palette.primary,
+  },
+  sectionHelperNote: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '700',
+    lineHeight: 17,
+    color: Palette.muted,
+    marginTop: -6,
+    marginBottom: 10,
+    paddingHorizontal: 2,
+  },
+
+  // Level 1: Hero Cash Flow & Health
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 8,
+  },
+  heroOverline: {
+    ...Typography.label,
+    fontSize: 11,
     color: Palette.muted,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
-  pillarsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-    marginBottom: 20,
-  },
-  pillarTile: {
-    flexBasis: '47.5%',
-    flexGrow: 1,
-    minWidth: 0,
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  pillarHeaderRow: {
+  statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    flexShrink: 0,
   },
-  pillarLabel: {
-    ...Typography.caption,
-    fontSize: 10.5,
-    color: Palette.muted,
-    fontWeight: '600',
-    textTransform: 'uppercase',
-    letterSpacing: 0.35,
-    flex: 1,
-  },
-  pillarValue: {
-    ...Typography.heading,
-    fontSize: 20,
-    fontWeight: '700',
-    color: Palette.ink,
-    marginVertical: 4,
-  },
-  pillarBenchmark: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  guidanceCard: {
-    backgroundColor: '#F0F7FF',
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#D0E4FF',
-    marginBottom: 20,
-  },
-  guidanceTitle: {
-    ...Typography.heading,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.primary,
-    marginBottom: 10,
-  },
-  guidanceRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 8,
-    marginBottom: 8,
-  },
-  guidanceDot: {
+  statusDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
-    marginTop: 6,
+    marginRight: 6,
   },
-  guidanceText: {
-    ...Typography.body,
-    fontSize: 12,
+  statusPillText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  heroNetAmount: {
+    ...Typography.mono,
+    fontSize: 26,
+    lineHeight: 32,
+    fontWeight: '700',
+    marginBottom: 10,
+  },
+  balanceSubRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  balanceSubLabel: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    color: Palette.muted,
+  },
+  balanceSubValue: {
+    ...Typography.mono,
+    fontSize: 13.5,
+    fontWeight: '600',
     color: Palette.ink,
     flex: 1,
-    lineHeight: 18,
+    textAlign: 'right',
   },
-  budgetCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+  flowDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginVertical: 16,
   },
-  budgetMonthNote: {
+  flowPairRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: 14,
+    marginBottom: 10,
+  },
+  flowCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  flowLabel: {
     ...Typography.caption,
     fontSize: 12,
     color: Palette.muted,
-    marginTop: -12,
-    marginBottom: 16,
-    paddingHorizontal: 2,
+    marginBottom: 4,
   },
+  flowAmount: {
+    ...Typography.mono,
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  flowTrack: {
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: Palette.surfaceSoft,
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  flowSegment: {
+    height: '100%',
+  },
+
+  // MoM Section (full-width rows, zero clipping)
+  momSection: {
+    marginTop: 16,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  momTitle: {
+    ...Typography.label,
+    fontSize: 10.5,
+    color: Palette.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+    marginBottom: 10,
+  },
+  momList: {
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 12,
+    overflow: 'hidden',
+  },
+  momRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    gap: 12,
+  },
+  momRowBorder: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  momRowLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  momRowLabel: {
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  momRowPrev: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+  },
+  momDeltaWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 0,
+  },
+  momDeltaText: {
+    ...Typography.mono,
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+
+  // Insight Bar
+  insightBox: {
+    marginTop: 16,
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  insightText: {
+    ...Typography.body,
+    fontSize: 13,
+    lineHeight: 19,
+    color: Palette.ink,
+  },
+
+  // Key Metrics List Card
+  metricRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
+  },
+  metricTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  metricTitle: {
+    ...Typography.body,
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  metricSubtitle: {
+    ...Typography.caption,
+    fontSize: 12,
+    lineHeight: 17,
+    color: Palette.muted,
+    marginTop: 2,
+  },
+  metricValue: {
+    ...Typography.mono,
+    fontSize: 15,
+    fontWeight: '700',
+    color: Palette.ink,
+    maxWidth: '50%',
+    textAlign: 'right',
+    flexShrink: 0,
+  },
+
+  // Level 2: Budget & Bullet-Graph Pacing
   budgetHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 16,
+  },
+  budgetMonthTitle: {
+    ...Typography.subheading,
+    fontSize: 15,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  budgetBigAmount: {
+    ...Typography.mono,
+    fontSize: 17,
+    fontWeight: '700',
+    color: Palette.ink,
+  },
+  bulletBarWrap: {
+    position: 'relative',
+    justifyContent: 'center',
+    marginTop: 4,
+    marginBottom: 8,
+  },
+  todayMarker: {
+    position: 'absolute',
+    width: 2.5,
+    height: 16,
+    borderRadius: 1.5,
+    backgroundColor: Palette.ink,
+    marginLeft: -1.25,
+  },
+  pacingCaption: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
     marginBottom: 14,
   },
-  budgetHeaderLeft: {
+  budgetSummaryList: {
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 12,
+    overflow: 'hidden',
+    marginTop: 4,
+  },
+  budgetSummaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  budgetHeaderTitle: {
+  budgetSummaryLabel: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  budgetSummaryValue: {
+    ...Typography.mono,
+    fontSize: 14,
     fontWeight: '700',
+    color: Palette.ink,
+    flex: 1,
+    textAlign: 'right',
+  },
+  catBudgetSection: {
+    marginTop: 18,
+    paddingTop: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  subSectionLabel: {
+    ...Typography.label,
+    fontSize: 11,
     color: Palette.muted,
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
+    marginBottom: 8,
   },
-  budgetStatusPill: {
+  catBudgetList: {
+    marginTop: 2,
+  },
+  catBudgetRow: {
+    paddingVertical: 14,
+  },
+  catBudgetTopLine: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  catBudgetIdentity: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flex: 1,
+    minWidth: 0,
+  },
+  catMiniIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 10,
+    flexShrink: 0,
+  },
+  catBudgetName: {
+    ...Typography.body,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '600',
+    color: Palette.ink,
+    flex: 1,
+  },
+  pctChip: {
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
+    flexShrink: 0,
   },
-  budgetStatusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    marginRight: 5,
-  },
-  budgetStatusPillText: {
-    ...Typography.caption,
+  pctChipText: {
+    ...Typography.code,
     fontSize: 11,
     fontWeight: '700',
   },
-  budgetMainRow: {
+  catBudgetAmountsRow: {
     flexDirection: 'row',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 12,
+    flexWrap: 'wrap',
+    rowGap: 4,
+    columnGap: 10,
   },
-  budgetMainCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  budgetMainLabel: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.muted,
-    marginBottom: 4,
-  },
-  budgetMainAmount: {
-    ...Typography.heading,
-    fontSize: 16,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  budgetTrack: {
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: Palette.surfaceSoft,
-    overflow: 'hidden',
-    marginBottom: 12,
-  },
-  budgetProgress: {
-    height: '100%',
-    borderRadius: 4,
-  },
-  budgetBentoGrid: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 12,
-  },
-  budgetBentoTile: {
-    flex: 1,
-    minWidth: 0,
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    paddingVertical: 10,
-    paddingHorizontal: 11,
-  },
-  budgetBentoLabel: {
-    ...Typography.caption,
-    fontSize: 10,
-    fontWeight: '600',
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginBottom: 3,
-  },
-  budgetBentoValue: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  editBudgetBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    paddingVertical: 11,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  editBudgetBtnText: {
-    ...Typography.caption,
+  catBudgetSpentLimit: {
+    ...Typography.mono,
     fontSize: 12,
     fontWeight: '600',
     color: Palette.ink,
+    flexShrink: 1,
+  },
+  catBudgetLimitMuted: {
+    color: Palette.muted,
+    fontWeight: '400',
+  },
+  catBudgetRemText: {
+    ...Typography.mono,
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'right',
+    flexShrink: 0,
+  },
+  unbudgetedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingTop: 14,
+  },
+  unbudgetedSub: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+  },
+  unbudgetedAmount: {
+    ...Typography.mono,
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: Palette.muted,
+    maxWidth: '42%',
+    textAlign: 'right',
+    flexShrink: 0,
   },
   emptyBudgetBox: {
     alignItems: 'center',
@@ -2214,24 +2010,24 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDF0ED',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 10,
+    marginBottom: 12,
   },
   emptyBudgetTitle: {
     ...Typography.body,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: Palette.ink,
-    marginBottom: 4,
+    marginBottom: 6,
     textAlign: 'center',
   },
   emptyBudgetDesc: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     color: Palette.muted,
     textAlign: 'center',
-    lineHeight: 17,
-    marginBottom: 14,
-    paddingHorizontal: 12,
+    lineHeight: 18,
+    marginBottom: 16,
+    paddingHorizontal: 10,
   },
   setBudgetBtn: {
     flexDirection: 'row',
@@ -2239,15 +2035,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Palette.primary,
     borderRadius: 12,
-    paddingVertical: 10,
+    minHeight: 44,
+    paddingVertical: 11,
     paddingHorizontal: 18,
   },
   setBudgetBtnText: {
     ...Typography.caption,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '700',
     color: Palette.white,
   },
+
+  // Level 3: Category Breakdown
   switcher: {
     flexDirection: 'row',
     backgroundColor: Palette.surfaceSoft,
@@ -2259,7 +2058,7 @@ const styles = StyleSheet.create({
   },
   switchBtn: {
     flex: 1,
-    paddingVertical: 9,
+    paddingVertical: 10,
     alignItems: 'center',
     borderRadius: 9,
   },
@@ -2271,49 +2070,38 @@ const styles = StyleSheet.create({
   },
   switchBtnText: {
     ...Typography.body,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.muted,
   },
   switchBtnTextActive: {
     color: Palette.white,
   },
-  breakdownContainer: {
-    backgroundColor: Palette.white,
-    borderRadius: 20,
-    padding: 18,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  donutCard: {
+  donutWrap: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingTop: 12,
+    paddingTop: 8,
     paddingBottom: 18,
-    marginBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: Palette.surfaceSoft,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
   },
-  donutHintText: {
+  donutHint: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 12,
+    lineHeight: 17,
     color: Palette.muted,
     marginTop: 12,
+    textAlign: 'center',
   },
-  breakdownCardsList: {
-    gap: 10,
+  breakdownList: {
+    marginTop: 4,
   },
-  categoryCardItem: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
-  categoryCardTop: {
+  breakdownRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    paddingVertical: 14,
+    paddingHorizontal: 6,
+    borderRadius: 12,
   },
   categoryIconBox: {
     width: 40,
@@ -2322,49 +2110,56 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
+    flexShrink: 0,
   },
-  categoryNameCol: {
+  categoryBody: {
     flex: 1,
+    minWidth: 0,
   },
-  categoryTitleAmountRow: {
+  categoryTopLine: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 7,
+    gap: 10,
+    marginBottom: 8,
   },
-  categoryNameText: {
+  categoryName: {
     ...Typography.body,
-    fontSize: 14,
+    fontSize: 14.5,
+    lineHeight: 19,
     fontWeight: '600',
     color: Palette.ink,
     flex: 1,
   },
-  categoryAmountText: {
-    ...Typography.body,
+  categoryAmount: {
+    ...Typography.mono,
     fontSize: 14,
     fontWeight: '700',
     color: Palette.ink,
+    maxWidth: '46%',
+    textAlign: 'right',
+    flexShrink: 0,
   },
-  categoryProgressTrack: {
+  categoryTrack: {
     height: 5,
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.surfaceSoft,
     borderRadius: 3,
     overflow: 'hidden',
-    marginBottom: 7,
+    marginBottom: 8,
   },
-  categoryProgressFill: {
+  categoryFill: {
     height: '100%',
     borderRadius: 3,
   },
-  categoryBottomMetaRow: {
+  categoryMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
-  categoryMetaText: {
+  categoryTxCount: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 12,
     color: Palette.muted,
   },
   sharePill: {
@@ -2374,66 +2169,56 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 8,
+    flexShrink: 0,
   },
   shareDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
-  categoryShareText: {
-    ...Typography.caption,
+  sharePillText: {
+    ...Typography.code,
     fontSize: 11,
     fontWeight: '700',
   },
-  expandBreakdownBtn: {
-    marginTop: 14,
+  expandBtn: {
+    marginTop: 12,
+    minHeight: 44,
     paddingVertical: 11,
     borderRadius: 12,
     backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
-  expandBreakdownBtnText: {
+  expandBtnText: {
     ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
-    color: Palette.primary,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Palette.ink,
   },
   emptyCard: {
     alignItems: 'center',
     paddingVertical: 24,
+    paddingHorizontal: 16,
   },
   emptyTitle: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '600',
+    ...Typography.subheading,
+    fontSize: 15,
     color: Palette.ink,
-    marginTop: 8,
-    marginBottom: 2,
+    marginTop: 10,
+    textAlign: 'center',
   },
   emptyDesc: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
+    lineHeight: 18,
     color: Palette.muted,
+    marginTop: 4,
     textAlign: 'center',
   },
-  manageBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    backgroundColor: Palette.white,
-    borderRadius: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginBottom: 20,
-  },
-  manageBtnText: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.ink,
+  trendSectionWrap: {
+    marginTop: 24,
   },
 });

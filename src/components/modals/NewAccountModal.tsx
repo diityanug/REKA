@@ -22,11 +22,13 @@ import { Palette, Typography } from '../../theme/tokens';
 import { CurrencyType, AccountType } from '../../types';
 import { ACCOUNT_PRESETS } from '../../constants/presets';
 import { AppHaptics } from '../../utils/haptics';
-import { convertAmountInputForCurrency } from '../../utils/formatters';
+import { convertAmountInputForCurrency, parseAmount } from '../../utils/formatters';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { AmountInputModal } from './AmountInputModal';
+import { WalletCardVisual } from '../WalletCardVisual';
+import { CardSkinPickerStrip } from '../CardSkinPickerStrip';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 
 interface NewAccountModalProps {
@@ -36,12 +38,15 @@ interface NewAccountModalProps {
   currency: CurrencyType;
   balance: string;
   accountNumber: string;
+  cardSkin?: string;
+  privacyMode?: boolean;
   lockCurrency?: boolean;
   onChangeName: (text: string) => void;
   onChangeType: (type: AccountType) => void;
   onChangeCurrency: (currency: CurrencyType) => void;
   onChangeBalance: (text: string) => void;
   onChangeAccountNumber: (text: string) => void;
+  onChangeCardSkin?: (skinId: string) => void;
   onCreate: () => void | Promise<void>;
   onClose: () => void;
 }
@@ -64,12 +69,15 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
   currency,
   balance,
   accountNumber,
+  cardSkin = '',
+  privacyMode = false,
   lockCurrency = false,
   onChangeName,
   onChangeType,
   onChangeCurrency,
   onChangeBalance,
   onChangeAccountNumber,
+  onChangeCardSkin,
   onCreate,
   onClose,
 }) => {
@@ -79,6 +87,8 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
   const [saving, setSaving] = useState<boolean>(false);
 
   const canSubmit = !saving && !!name.trim() && !!String(type).trim() && !!currency;
+  const parsedPreviewBal = balance ? parseAmount(balance, currency) : 0;
+  const previewBalanceNum = Number.isFinite(parsedPreviewBal) && parsedPreviewBal > 0 ? parsedPreviewBal : 0;
 
   const handleCurrencySelect = (nextCurr: CurrencyType) => {
     if (lockCurrency || nextCurr === currency) return;
@@ -116,6 +126,25 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
         contentContainerStyle={styles.scrollContent}
         extraBottomSpace={28}
       >
+        {/* Live Card Skin Preview (always mounted so keyboard toggle causes zero jump) */}
+        <View style={styles.previewWrap}>
+          <WalletCardVisual
+            wallet={{
+              id: 'new_preview',
+              name: name.trim() || `${type} Account`,
+              type,
+              balance: previewBalanceNum,
+              currency,
+              color: Palette.primary,
+              accountNumber,
+              cardSkin,
+            }}
+            width={260}
+            privacyMode={privacyMode}
+            compactPreview
+          />
+        </View>
+
         {/* Section 1: Account Name & Quick Presets */}
         <View style={styles.formSection}>
           <Text style={styles.sectionTitle}>
@@ -153,6 +182,10 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
                   }
                 }}
                 activeOpacity={0.75}
+                hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                accessibilityRole="button"
+                accessibilityLabel={`Preset ${preset}`}
+                accessibilityState={{ selected: name === preset }}
               >
                 <Text
                   style={[
@@ -234,6 +267,19 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
             })}
           </View>
         </View>
+
+        {/* Card Design Picker */}
+        {onChangeCardSkin ? (
+          <View style={styles.formSection}>
+            <Text style={styles.sectionTitle}>Card Design</Text>
+            <CardSkinPickerStrip
+              selectedSkin={cardSkin}
+              accountName={name.trim() || `${type} Account`}
+              accountType={String(type)}
+              onSelectSkin={onChangeCardSkin}
+            />
+          </View>
+        ) : null}
 
         {/* Section 3: Currency */}
         <View style={styles.formSection}>
@@ -317,7 +363,11 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
             }}
             activeOpacity={0.8}
             accessibilityRole="button"
-            accessibilityLabel={`Starting balance, ${balance || '0'} ${currency}`}
+            accessibilityLabel={
+              privacyMode
+                ? 'Starting balance, hidden in privacy mode'
+                : `Starting balance, ${balance || '0'} ${currency}`
+            }
           >
             <View style={styles.amountPrefixTag}>
               <Text style={styles.amountPrefixTagText}>
@@ -331,7 +381,13 @@ export const NewAccountModal: React.FC<NewAccountModalProps> = ({
               ]}
               numberOfLines={1}
             >
-              {balance || (currency === 'IDR' ? '0' : '0.00')}
+              {!balance
+                ? currency === 'IDR'
+                  ? '0'
+                  : '0.00'
+                : privacyMode
+                  ? '••••'
+                  : balance}
             </Text>
           </TouchableOpacity>
         </View>
@@ -412,6 +468,10 @@ const styles = StyleSheet.create({
     paddingTop: 16,
     paddingBottom: 24,
   },
+  previewWrap: {
+    alignItems: 'center',
+    marginBottom: 18,
+  },
   formSection: {
     marginBottom: 20,
   },
@@ -450,8 +510,10 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   presetChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    minHeight: 40,
+    justifyContent: 'center',
     borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
     borderWidth: 1,
@@ -520,7 +582,7 @@ const styles = StyleSheet.create({
   },
   segmentBtn: {
     flex: 1,
-    height: 38,
+    minHeight: 44,
     paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',

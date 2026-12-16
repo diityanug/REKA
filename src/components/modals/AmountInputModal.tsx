@@ -236,7 +236,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
     // If the user pasted a math expression (e.g. "50.000 + 25.000"), evaluate it cleanly
     // instead of stripping operators and concatenating all digits together
     let parsedRaw = '';
-    if (/\d\s*[+\-×÷*/]\s*\d/.test(sourceText)) {
+    if (/(?:\d|\.\d)\s*[+\-×÷*/]\s*[+\-]?\s*(?:\d|\.\d)/.test(sourceText)) {
       const evaluated = evaluateMathExpression(sourceText, currency, maxDigits);
       if (Number.isFinite(evaluated) && evaluated > 0) {
         parsedRaw = String(evaluated);

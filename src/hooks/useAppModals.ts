@@ -71,7 +71,6 @@ export function useAppModals() {
 
   // Modal Return State (prevents stacking multiple Modals)
   const [returnModal, setReturnModal] = useState<ReturnModalType>('none');
-  const [returnWalletDetail, setReturnWalletDetail] = useState<Wallet | null>(null);
 
   // Settings & Reorder
   const [settingsModalVisible, setSettingsModalVisible] = useState<boolean>(false);
@@ -121,40 +120,93 @@ export function useAppModals() {
     setSetBudgetModalVisible(false);
   }, []);
 
-  // Allocation Plans
+  // Allocation Plans (Cover Detail Sheet + Edit & Apply with parent-context return stack)
+  const [allocationPlanDetailVisible, setAllocationPlanDetailVisible] = useState<boolean>(false);
+  const [viewingAllocationPlan, setViewingAllocationPlan] = useState<AllocationPlan | null>(null);
   const [allocationPlanModalVisible, setAllocationPlanModalVisible] = useState<boolean>(false);
   const [selectedAllocationPlan, setSelectedAllocationPlan] = useState<AllocationPlan | null>(null);
+  const returnToPlanDetailRef = useRef<boolean>(false);
+
+  const openAllocationPlanDetail = useCallback((plan: AllocationPlan) => {
+    AppHaptics.light();
+    returnToPlanDetailRef.current = false;
+    setViewingAllocationPlan(plan);
+    setAllocationPlanDetailVisible(true);
+  }, []);
+
+  const closeAllocationPlanDetail = useCallback(() => {
+    Keyboard.dismiss();
+    returnToPlanDetailRef.current = false;
+    setAllocationPlanDetailVisible(false);
+  }, []);
 
   const openCreateAllocationPlan = useCallback(() => {
     AppHaptics.light();
+    returnToPlanDetailRef.current = false;
     setSelectedAllocationPlan(null);
     setAllocationPlanModalVisible(true);
   }, []);
 
-  const openEditAllocationPlan = useCallback((plan: AllocationPlan) => {
-    AppHaptics.light();
-    setSelectedAllocationPlan(plan);
-    setAllocationPlanModalVisible(true);
-  }, []);
+  const openEditAllocationPlan = useCallback(
+    (plan: AllocationPlan, returnToDetail: boolean = false) => {
+      AppHaptics.light();
+      returnToPlanDetailRef.current = returnToDetail;
+      if (returnToDetail) {
+        setViewingAllocationPlan(plan);
+        setAllocationPlanDetailVisible(false);
+      }
+      setSelectedAllocationPlan(plan);
+      setAllocationPlanModalVisible(true);
+    },
+    []
+  );
 
-  const closeAllocationPlan = useCallback(() => {
+  const closeAllocationPlan = useCallback((options?: { skipReturn?: boolean }) => {
     Keyboard.dismiss();
     setAllocationPlanModalVisible(false);
+    if (options?.skipReturn) {
+      returnToPlanDetailRef.current = false;
+      setAllocationPlanDetailVisible(false);
+      setViewingAllocationPlan(null);
+      return;
+    }
+    if (returnToPlanDetailRef.current) {
+      returnToPlanDetailRef.current = false;
+      setAllocationPlanDetailVisible(true);
+    }
   }, []);
 
   // Apply Allocation Plan to Pockets
   const [applyPlanModalVisible, setApplyPlanModalVisible] = useState<boolean>(false);
   const [selectedApplyPlan, setSelectedApplyPlan] = useState<AllocationPlan | null>(null);
 
-  const openApplyPlan = useCallback((plan: AllocationPlan) => {
-    AppHaptics.light();
-    setSelectedApplyPlan(plan);
-    setApplyPlanModalVisible(true);
-  }, []);
+  const openApplyPlan = useCallback(
+    (plan: AllocationPlan, returnToDetail: boolean = false) => {
+      AppHaptics.light();
+      returnToPlanDetailRef.current = returnToDetail;
+      if (returnToDetail) {
+        setViewingAllocationPlan(plan);
+        setAllocationPlanDetailVisible(false);
+      }
+      setSelectedApplyPlan(plan);
+      setApplyPlanModalVisible(true);
+    },
+    []
+  );
 
-  const closeApplyPlan = useCallback(() => {
+  const closeApplyPlan = useCallback((options?: { skipReturn?: boolean }) => {
     Keyboard.dismiss();
     setApplyPlanModalVisible(false);
+    if (options?.skipReturn) {
+      returnToPlanDetailRef.current = false;
+      setAllocationPlanDetailVisible(false);
+      setViewingAllocationPlan(null);
+      return;
+    }
+    if (returnToPlanDetailRef.current) {
+      returnToPlanDetailRef.current = false;
+      setAllocationPlanDetailVisible(true);
+    }
   }, []);
 
   // Daily Routines (Create / Edit & 1-Tap Run with parent-context return stack)
@@ -229,6 +281,7 @@ export function useAppModals() {
   const [newAccCurrency, setNewAccCurrency] = useState<CurrencyType>('IDR');
   const [newAccBalance, setNewAccBalance] = useState<string>('');
   const [newAccNumber, setNewAccNumber] = useState<string>('');
+  const [newAccCardSkin, setNewAccCardSkin] = useState<string>('');
 
   const openAddAccountModal = useCallback(
     (
@@ -243,6 +296,7 @@ export function useAppModals() {
       setNewAccNumber('');
       setNewAccType(defaultType);
       setNewAccCurrency(activeCurrency);
+      setNewAccCardSkin('');
       setNewAccountModalVisible(true);
     },
     []
@@ -282,7 +336,6 @@ export function useAppModals() {
     setNewPocketBalance('');
     setNewPocketTarget('');
     setNewPocketIcon('Briefcase');
-    setReturnWalletDetail(w);
     setNewPocketModalVisible(true);
   }, []);
 
@@ -296,9 +349,8 @@ export function useAppModals() {
   const [adjustPocketMode, setAdjustPocketMode] = useState<'allocate' | 'release'>('allocate');
   const [adjustPocketAmount, setAdjustPocketAmount] = useState<string>('');
 
-  const openAdjustPocketFromDetail = useCallback((pocket: Pocket, w: Wallet) => {
+  const openAdjustPocketFromDetail = useCallback((pocket: Pocket, _w: Wallet) => {
     AppHaptics.selection();
-    setReturnWalletDetail(w);
     setAdjustPocketMode('allocate');
     setAdjustPocketAmount('');
     setAdjustPocketTarget(pocket);
@@ -306,20 +358,6 @@ export function useAppModals() {
   const closeAdjustPocketModal = useCallback(() => {
     Keyboard.dismiss();
     setAdjustPocketTarget(null);
-  }, []);
-
-  // Direct Pocket Balance Adjustment (Market Value / Yield Sync)
-  const [directAdjustPocketTarget, setDirectAdjustPocketTarget] = useState<Pocket | null>(null);
-
-  const openDirectAdjustPocket = useCallback((pocket: Pocket, w: Wallet) => {
-    AppHaptics.selection();
-    setReturnWalletDetail(w);
-    setDirectAdjustPocketTarget(pocket);
-  }, []);
-
-  const closeDirectAdjustPocket = useCallback(() => {
-    Keyboard.dismiss();
-    setDirectAdjustPocketTarget(null);
   }, []);
 
   // Category Manager Modal
@@ -511,8 +549,6 @@ export function useAppModals() {
     hideAlert,
     returnModal,
     setReturnModal,
-    returnWalletDetail,
-    setReturnWalletDetail,
     settingsModalVisible,
     setSettingsModalVisible,
     manageOrderModalVisible,
@@ -532,6 +568,10 @@ export function useAppModals() {
     setBudgetInputAmount,
     openSetBudget,
     closeSetBudget,
+    allocationPlanDetailVisible,
+    viewingAllocationPlan,
+    openAllocationPlanDetail,
+    closeAllocationPlanDetail,
     allocationPlanModalVisible,
     selectedAllocationPlan,
     openCreateAllocationPlan,
@@ -565,6 +605,8 @@ export function useAppModals() {
     setNewAccBalance,
     newAccNumber,
     setNewAccNumber,
+    newAccCardSkin,
+    setNewAccCardSkin,
     openAddAccountModal,
     closeAddAccountModal,
     selectedWalletId,
@@ -590,9 +632,6 @@ export function useAppModals() {
     setAdjustPocketAmount,
     openAdjustPocketFromDetail,
     closeAdjustPocketModal,
-    directAdjustPocketTarget,
-    openDirectAdjustPocket,
-    closeDirectAdjustPocket,
     categoryModalVisible,
     showAddCategoryForm,
     setShowAddCategoryForm,
@@ -662,7 +701,6 @@ export function useAppModals() {
     showAlert,
     hideAlert,
     returnModal,
-    returnWalletDetail,
     settingsModalVisible,
     manageOrderModalVisible,
     transferModalVisible,
@@ -677,6 +715,10 @@ export function useAppModals() {
     budgetInputAmount,
     openSetBudget,
     closeSetBudget,
+    allocationPlanDetailVisible,
+    viewingAllocationPlan,
+    openAllocationPlanDetail,
+    closeAllocationPlanDetail,
     allocationPlanModalVisible,
     selectedAllocationPlan,
     openCreateAllocationPlan,
@@ -704,6 +746,7 @@ export function useAppModals() {
     newAccCurrency,
     newAccBalance,
     newAccNumber,
+    newAccCardSkin,
     openAddAccountModal,
     closeAddAccountModal,
     selectedWalletId,
@@ -721,9 +764,6 @@ export function useAppModals() {
     adjustPocketAmount,
     openAdjustPocketFromDetail,
     closeAdjustPocketModal,
-    directAdjustPocketTarget,
-    openDirectAdjustPocket,
-    closeDirectAdjustPocket,
     categoryModalVisible,
     showAddCategoryForm,
     newCatName,

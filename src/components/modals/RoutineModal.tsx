@@ -48,7 +48,7 @@ import { AppHaptics } from '../../utils/haptics';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useLocalAlert } from '../../hooks/useLocalAlert';
-import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { useKeyboardHeight, useUncompensatedKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { StableTextInput } from '../StableTextInput';
@@ -112,6 +112,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardHeight() > 0;
+  const uncompensatedKeyboardHeight = useUncompensatedKeyboardHeight();
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
   const defaultWallet = useMemo(() => {
@@ -1046,7 +1047,15 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       </BottomSheetModal>
 
       {/* Unified Bottom Sheet Picker for Account, Pocket, Category & Payment Method */}
-      <BottomSheetModal visible={Boolean(activePickerField)} onClose={closePicker}>
+      <BottomSheetModal
+        visible={Boolean(activePickerField)}
+        onClose={closePicker}
+        sheetStyle={
+          uncompensatedKeyboardHeight > 0
+            ? { paddingBottom: uncompensatedKeyboardHeight }
+            : undefined
+        }
+      >
         {(() => {
           const field = activePickerField || displayPickerField;
           const pickerItem = activeDraftForSheets;

@@ -451,6 +451,8 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     }));
   }, [monthGroups]);
 
+  const hasIdrHistoryFlow =
+    historyFlowStats.income > 0 || historyFlowStats.expense > 0;
   const hasUsdHistoryFlow =
     (historyFlowStats.usdIncome || 0) > 0 || (historyFlowStats.usdExpense || 0) > 0;
   const hasAnyHistoryFlow =
@@ -459,6 +461,24 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
       (historyFlowStats.usdIncome || 0) +
       (historyFlowStats.usdExpense || 0) >
     0;
+  const isUsdPrimaryFlow = activeCurrency === 'USD';
+  const primaryFlowCurrency: CurrencyType = isUsdPrimaryFlow ? 'USD' : 'IDR';
+  const secondaryFlowCurrency: CurrencyType = isUsdPrimaryFlow ? 'IDR' : 'USD';
+  const primaryFlowIn = isUsdPrimaryFlow
+    ? historyFlowStats.usdIncome || 0
+    : historyFlowStats.income;
+  const primaryFlowOut = isUsdPrimaryFlow
+    ? historyFlowStats.usdExpense || 0
+    : historyFlowStats.expense;
+  const secondaryFlowIn = isUsdPrimaryFlow
+    ? historyFlowStats.income
+    : historyFlowStats.usdIncome || 0;
+  const secondaryFlowOut = isUsdPrimaryFlow
+    ? historyFlowStats.expense
+    : historyFlowStats.usdExpense || 0;
+  const showSecondaryHistoryFlow = isUsdPrimaryFlow
+    ? hasIdrHistoryFlow
+    : hasUsdHistoryFlow;
 
   // Memoize as a React element (not a function component) so SectionList reconciles
   // the header in place instead of unmounting/remounting TextInput on each keystroke.
@@ -481,7 +501,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             adjustsFontSizeToFit
             minimumFontScale={0.78}
           >
-            In: {formatCurrency(historyFlowStats.income, 'IDR', privacyMode)}
+            In: {formatCurrency(primaryFlowIn, primaryFlowCurrency, privacyMode)}
           </Text>
           <Text
             style={[styles.flowMetaText, styles.flowMetaRight, { color: Palette.error }]}
@@ -489,10 +509,10 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             adjustsFontSizeToFit
             minimumFontScale={0.78}
           >
-            Out: {formatCurrency(historyFlowStats.expense, 'IDR', privacyMode)}
+            Out: {formatCurrency(primaryFlowOut, primaryFlowCurrency, privacyMode)}
           </Text>
         </View>
-        {hasUsdHistoryFlow ? (
+        {showSecondaryHistoryFlow ? (
           <View style={[styles.flowMetaRow, { marginTop: 5 }]}>
             <Text
               style={[styles.flowMetaText, styles.flowMetaLeft, { color: Palette.success, fontSize: 11 }]}
@@ -500,7 +520,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
               adjustsFontSizeToFit
               minimumFontScale={0.78}
             >
-              USD In: {formatCurrency(historyFlowStats.usdIncome || 0, 'USD', privacyMode)}
+              {secondaryFlowCurrency} In: {formatCurrency(secondaryFlowIn, secondaryFlowCurrency, privacyMode)}
             </Text>
             <Text
               style={[styles.flowMetaText, styles.flowMetaRight, { color: Palette.error, fontSize: 11 }]}
@@ -508,12 +528,12 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
               adjustsFontSizeToFit
               minimumFontScale={0.78}
             >
-              USD Out: {formatCurrency(historyFlowStats.usdExpense || 0, 'USD', privacyMode)}
+              {secondaryFlowCurrency} Out: {formatCurrency(secondaryFlowOut, secondaryFlowCurrency, privacyMode)}
             </Text>
           </View>
         ) : null}
         <View style={styles.dualFlowTrack}>
-          {hasAnyHistoryFlow ? (
+          {!privacyMode && hasAnyHistoryFlow ? (
             <>
               <View
                 style={[
@@ -573,7 +593,12 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
               {outstandingLentCount} unsettled ({activeCurrency}) • Tap to filter
             </Text>
           </View>
-          <Text style={styles.lentBannerAmount} numberOfLines={1}>
+          <Text
+            style={styles.lentBannerAmount}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.75}
+          >
             {formatCurrency(outstandingLentTotal, activeCurrency, privacyMode)}
           </Text>
         </TouchableOpacity>
@@ -676,6 +701,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             style={styles.selectionControlBtn}
             onPress={handleExitSelectionMode}
             activeOpacity={0.7}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel="Cancel multi-select"
           >
             <Text style={styles.selectionControlBtnText}>Cancel</Text>
           </TouchableOpacity>
@@ -686,6 +714,13 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             style={styles.selectionControlBtn}
             onPress={handleSelectAll}
             activeOpacity={0.7}
+            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              selectableCount > 0 && selectedIds.size === selectableCount
+                ? 'Deselect all transactions'
+                : 'Select all transactions'
+            }
           >
             <Text style={styles.selectionControlBtnText}>
               {selectableCount > 0 && selectedIds.size === selectableCount ? 'Deselect All' : 'Select All'}
@@ -705,8 +740,11 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangeFilter('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove transaction type filter"
             >
-              <Text style={styles.activeTagText}>
+              <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyFilter === 'expense' ? 'Expenses' : 'Income'}
               </Text>
               <X size={11} color={Palette.primary} />
@@ -721,8 +759,11 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangeMonth('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove month filter"
             >
-              <Text style={styles.activeTagText}>
+              <Text style={styles.activeTagText} numberOfLines={1}>
                 {formatMonthShort(historyMonth)}
               </Text>
               <X size={11} color={Palette.primary} />
@@ -737,6 +778,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangeCategory('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove category filter ${historyCategory}`}
             >
               <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyCategory}
@@ -753,8 +797,11 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangeLentFilter?.('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove lent status filter"
             >
-              <Text style={styles.activeTagText}>
+              <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyLentFilter === 'outstanding' ? 'Outstanding Lent' : 'Settled Lent'}
               </Text>
               <X size={11} color={Palette.primary} />
@@ -770,6 +817,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangePocketId?.('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove account filter"
             >
               <Text style={styles.activeTagText} numberOfLines={1}>
                 {wallets.find((w) => w.id === historyWalletId)?.name || 'Account'}
@@ -786,6 +836,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangePocketId?.('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove pocket filter"
             >
               <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyPocketId === '__main__'
@@ -804,6 +857,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangePaymentMethod?.('all');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove payment method filter ${historyPaymentMethod}`}
             >
               <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyPaymentMethod}
@@ -821,6 +877,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
                 onChangeDateTo?.('');
               }}
               activeOpacity={0.7}
+              hitSlop={{ top: 5, bottom: 5, left: 3, right: 3 }}
+              accessibilityRole="button"
+              accessibilityLabel="Remove date range filter"
             >
               <Text style={styles.activeTagText} numberOfLines={1}>
                 {historyDateFrom ? formatDate(historyDateFrom) : '…'} –{' '}
@@ -837,6 +896,9 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
               handleResetAll();
             }}
             activeOpacity={0.7}
+            hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
+            accessibilityRole="button"
+            accessibilityLabel="Clear all filters"
           >
             <RotateCcw size={11} color={Palette.muted} />
             <Text style={styles.clearAllBtnText}>Clear</Text>
@@ -849,7 +911,13 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     selectableCount,
     searchQuery,
     historyFlowStats,
-    hasUsdHistoryFlow,
+    primaryFlowCurrency,
+    secondaryFlowCurrency,
+    primaryFlowIn,
+    primaryFlowOut,
+    secondaryFlowIn,
+    secondaryFlowOut,
+    showSecondaryHistoryFlow,
     hasAnyHistoryFlow,
     privacyMode,
     outstandingLentTotal,
@@ -1128,7 +1196,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   listContent: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingTop: 12,
   },
   bannerHeader: {
@@ -1194,6 +1262,8 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: Palette.accentAmber,
+    maxWidth: '42%',
+    textAlign: 'right',
     flexShrink: 0,
   },
   flowMetaRow: {
@@ -1253,8 +1323,8 @@ const styles = StyleSheet.create({
     padding: 0,
   },
   filterToggleBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     backgroundColor: Palette.white,
     borderWidth: 1,
@@ -1288,8 +1358,8 @@ const styles = StyleSheet.create({
     color: Palette.white,
   },
   selectModeToggleBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 12,
     backgroundColor: Palette.white,
     borderWidth: 1,
@@ -1310,12 +1380,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 10,
     marginTop: 10,
+    marginBottom: 10,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
   selectionControlBtn: {
+    minHeight: 34,
+    justifyContent: 'center',
     paddingVertical: 4,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
   },
   selectionControlBtnText: {
     ...Typography.caption,
@@ -1335,11 +1408,13 @@ const styles = StyleSheet.create({
     right: 20,
     backgroundColor: Palette.surfaceDarkElevated,
     borderRadius: 16,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 8,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.25,
@@ -1353,20 +1428,22 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.onDark,
     flexShrink: 1,
-    marginRight: 10,
+    marginRight: 6,
   },
   floatingBatchActions: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 8,
   },
   batchRenameBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 40,
     backgroundColor: Palette.primary,
     paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderRadius: 10,
   },
   batchActionBtnText: {
@@ -1379,14 +1456,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 40,
     backgroundColor: Palette.error,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
     borderRadius: 10,
   },
   batchDeleteBtnText: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     color: Palette.white,
   },
@@ -1401,25 +1479,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#EDF5FF',
+    maxWidth: '100%',
+    minHeight: 34,
+    backgroundColor: Palette.tintExpense,
     borderRadius: 8,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderWidth: 1,
-    borderColor: '#D0E4FF',
+    borderColor: Palette.tintExpenseBorder,
   },
   activeTagText: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '600',
     color: Palette.primary,
+    flexShrink: 1,
   },
   clearAllBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 34,
     gap: 3,
-    paddingHorizontal: 6,
-    paddingVertical: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
   },
   clearAllBtnText: {
     ...Typography.caption,

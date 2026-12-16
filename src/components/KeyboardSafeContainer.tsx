@@ -10,6 +10,7 @@ import { useUncompensatedKeyboardHeight } from '../hooks/useKeyboardHeight';
 
 interface KeyboardSafeContainerProps {
   children: React.ReactNode;
+  scrollRef?: React.RefObject<React.ComponentRef<typeof ScrollView> | null>;
   style?: StyleProp<ViewStyle>;
   contentContainerStyle?: StyleProp<ViewStyle>;
   extraBottomSpace?: number;
@@ -21,6 +22,7 @@ interface KeyboardSafeContainerProps {
 // Scrollable container protecting fields from keyboard obstruction across iOS and Android
 export const KeyboardSafeContainer: React.FC<KeyboardSafeContainerProps> = ({
   children,
+  scrollRef,
   style,
   contentContainerStyle,
   extraBottomSpace = 40,
@@ -46,6 +48,7 @@ export const KeyboardSafeContainer: React.FC<KeyboardSafeContainerProps> = ({
   return (
     <View style={adaptive ? styles.outerContainerAdaptive : styles.outerContainer}>
       <ScrollView
+        ref={scrollRef}
         style={[adaptive ? styles.wrapperAdaptive : styles.wrapper, style]}
         contentContainerStyle={[
           styles.defaultContent,

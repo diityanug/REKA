@@ -302,7 +302,36 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   }, [todayStr, billingCycle]);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => currentPeriodKey);
+  const selectedMonthRef = useRef<string>(selectedMonth);
   const prevPeriodKeyRef = useRef<string>(currentPeriodKey);
+
+  const allocationPlansMapRef = useRef<Record<CurrencyType, AllocationPlan[]>>(allocationPlansMap);
+  const allocationQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueueAllocationOp = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = allocationQueueRef.current.then(task, task);
+    allocationQueueRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  const dailyRoutinesRef = useRef<RoutineBundle[]>(dailyRoutines);
+  const routineQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const enqueueRoutineOp = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const next = routineQueueRef.current.then(task, task);
+    routineQueueRef.current = next.catch(() => {});
+    return next;
+  }, []);
+
+  useEffect(() => {
+    selectedMonthRef.current = selectedMonth;
+  }, [selectedMonth]);
+
+  useEffect(() => {
+    allocationPlansMapRef.current = allocationPlansMap;
+  }, [allocationPlansMap]);
+
+  useEffect(() => {
+    dailyRoutinesRef.current = dailyRoutines;
+  }, [dailyRoutines]);
 
   useEffect(() => {
     if (prevPeriodKeyRef.current !== currentPeriodKey) {
@@ -389,8 +418,9 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     try {
       const cycleCfg = await getBillingCycleConfig();
       setBillingCycle(cycleCfg);
+      const currentSelectedMonth = selectedMonthRef.current;
       const activeBudgetPeriod =
-        selectedMonth === 'all' ? getCurrentPeriodKey(cycleCfg) : selectedMonth;
+        currentSelectedMonth === 'all' ? getCurrentPeriodKey(cycleCfg) : currentSelectedMonth;
 
       const [
         wList,
@@ -423,12 +453,14 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       setCategories(catList);
       setMonthlyBudgetsMap({ IDR: idrBudget, USD: usdBudget });
       setCategoryBudgetsMap({ IDR: idrCatBudgets, USD: usdCatBudgets });
-      setAllocationPlansMap({ IDR: idrPlans, USD: usdPlans });
-      setDailyRoutines(
-        fetchedRoutines
-          .map((r, idx) => sanitizeRoutineBundle(r, idx))
-          .filter((r): r is RoutineBundle => r !== null)
-      );
+      const nextPlansMap = { IDR: idrPlans, USD: usdPlans };
+      const cleanRoutines = fetchedRoutines
+        .map((r, idx) => sanitizeRoutineBundle(r, idx))
+        .filter((r): r is RoutineBundle => r !== null);
+      allocationPlansMapRef.current = nextPlansMap;
+      dailyRoutinesRef.current = cleanRoutines;
+      setAllocationPlansMap(nextPlansMap);
+      setDailyRoutines(cleanRoutines);
 
       // Load cached exchange rate first for instant render, then refresh in background
       const rateResult = await getLiveExchangeRate(false);
@@ -442,7 +474,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       setLoading(false);
       setInitialAppReady(true);
     }
-  }, [selectedMonth, showAlert]);
+  }, [showAlert]);
 
   const isInitialMount = useRef(true);
   useEffect(() => {
@@ -673,6 +705,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       balance: string;
       currency: CurrencyType;
       accountNumber: string;
+      cardSkin?: string;
     }): Promise<string> => {
       const trimmedName = params.name.trim();
       if (!trimmedName) {
@@ -704,7 +737,8 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
           balance: initialBal,
           currency: params.currency,
           color: assignedColor,
-          accountNumber: params.accountNumber.trim() || 'Main',
+          accountNumber: params.accountNumber.trim(),
+          cardSkin: (params.cardSkin || '').trim(),
         });
         setActiveCurrency(params.currency);
         await loadData();
@@ -723,30 +757,50 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       walletId: string,
       newName: string,
       newType?: AccountType | string,
-      newAccountNumber?: string
-    ) => {
+      newAccountNumber?: string,
+      newCardSkin?: string
+    ): Promise<boolean> => {
       try {
-        await updateWalletName(walletId, newName, newType, newAccountNumber);
+        await updateWalletName(walletId, newName, newType, newAccountNumber, newCardSkin);
         AppHaptics.success();
         await loadData();
+        return true;
       } catch (err: any) {
         showAlert('Error', err?.message || 'Could not update account.', undefined, 'error');
+        return false;
       }
     },
     [showAlert, loadData]
   );
 
   const handleAdjustWalletBalance = useCallback(
-    async (walletId: string, newBalance: number) => {
+    async (walletId: string, newBalance: number): Promise<boolean> => {
       try {
         await adjustWalletBalance(walletId, newBalance);
         AppHaptics.success();
         await loadData();
+        return true;
       } catch (err: any) {
-        showAlert('Error', err?.message || 'Could not adjust account balance.', undefined, 'error');
+        if (err instanceof InsufficientFundsError) {
+          const targetWallet = wallets.find((w) => w.id === walletId);
+          const availLabel = formatCurrency(
+            err.available,
+            targetWallet?.currency || activeCurrency,
+            privacyMode
+          );
+          showAlert(
+            'Balance Too Low',
+            `${err.message} Allocated: ${availLabel}`,
+            undefined,
+            'warning'
+          );
+        } else {
+          showAlert('Error', err?.message || 'Could not adjust account balance.', undefined, 'error');
+        }
+        return false;
       }
     },
-    [showAlert, loadData]
+    [wallets, activeCurrency, privacyMode, showAlert, loadData]
   );
 
   const handleDeleteAccount = useCallback(
@@ -932,13 +986,15 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       newName: string,
       newIcon?: string,
       newTargetAmount?: number
-    ) => {
+    ): Promise<boolean> => {
       try {
         await updatePocketName(pocketId, newName, newIcon, newTargetAmount);
         AppHaptics.success();
         await loadData();
+        return true;
       } catch (err: any) {
         showAlert('Error', err?.message || 'Could not update pocket.', undefined, 'error');
+        return false;
       }
     },
     [showAlert, loadData]
@@ -1457,150 +1513,177 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   }, [loadData]);
 
   const handleSaveAllocationPlan = useCallback(
-    async (plan: AllocationPlan) => {
-      try {
-        AppHaptics.heavy();
-        const targetCurrency: CurrencyType = plan.currency || 'IDR';
-        const otherCurrency: CurrencyType = targetCurrency === 'IDR' ? 'USD' : 'IDR';
+    async (plan: AllocationPlan): Promise<boolean> => {
+      return enqueueAllocationOp(async () => {
+        try {
+          AppHaptics.heavy();
+          const currentMap = allocationPlansMapRef.current;
+          const targetCurrency: CurrencyType = plan.currency || 'IDR';
+          const otherCurrency: CurrencyType = targetCurrency === 'IDR' ? 'USD' : 'IDR';
 
-        const currPlans = allocationPlansMap[targetCurrency] || [];
-        const existsInTarget = currPlans.some((p) => p.id === plan.id);
-        const updatedTarget = existsInTarget
-          ? currPlans.map((p) => (p.id === plan.id ? plan : p))
-          : [...currPlans, plan];
+          const currPlans = currentMap[targetCurrency] || [];
+          const existsInTarget = currPlans.some((p) => p.id === plan.id);
+          const updatedTarget = existsInTarget
+            ? currPlans.map((p) => (p.id === plan.id ? plan : p))
+            : [...currPlans, plan];
 
-        const otherPlans = allocationPlansMap[otherCurrency] || [];
-        const existsInOther = otherPlans.some((p) => p.id === plan.id);
-        const updatedOther = existsInOther
-          ? otherPlans.filter((p) => p.id !== plan.id)
-          : otherPlans;
+          const otherPlans = currentMap[otherCurrency] || [];
+          const existsInOther = otherPlans.some((p) => p.id === plan.id);
+          const updatedOther = existsInOther
+            ? otherPlans.filter((p) => p.id !== plan.id)
+            : otherPlans;
 
-        await saveAllocationPlans(updatedTarget, targetCurrency);
-        if (existsInOther) {
-          await saveAllocationPlans(updatedOther, otherCurrency);
+          await saveAllocationPlans(updatedTarget, targetCurrency);
+          if (existsInOther) {
+            await saveAllocationPlans(updatedOther, otherCurrency);
+          }
+
+          const nextMap = {
+            [targetCurrency]: updatedTarget,
+            [otherCurrency]: updatedOther,
+          } as Record<CurrencyType, AllocationPlan[]>;
+          allocationPlansMapRef.current = nextMap;
+          setAllocationPlansMap(nextMap);
+          AppHaptics.success();
+          return true;
+        } catch (err: any) {
+          showAlert('Error', err?.message || 'Failed to save allocation plan.', undefined, 'error');
+          return false;
         }
-
-        setAllocationPlansMap({
-          [targetCurrency]: updatedTarget,
-          [otherCurrency]: updatedOther,
-        } as Record<CurrencyType, AllocationPlan[]>);
-        AppHaptics.success();
-      } catch (err: any) {
-        showAlert('Error', err.message || 'Failed to save allocation plan.', undefined, 'error');
-      }
+      });
     },
-    [allocationPlansMap, showAlert]
+    [enqueueAllocationOp, showAlert]
   );
 
   const handleDeleteAllocationPlan = useCallback(
-    async (planId: string) => {
-      try {
-        AppHaptics.light();
-        const idrPlans = allocationPlansMap.IDR || [];
-        const usdPlans = allocationPlansMap.USD || [];
-        const inIdr = idrPlans.some((p) => p.id === planId);
-        const inUsd = usdPlans.some((p) => p.id === planId);
+    async (planId: string): Promise<boolean> => {
+      return enqueueAllocationOp(async () => {
+        try {
+          AppHaptics.light();
+          const currentMap = allocationPlansMapRef.current;
+          const idrPlans = currentMap.IDR || [];
+          const usdPlans = currentMap.USD || [];
+          const inIdr = idrPlans.some((p) => p.id === planId);
+          const inUsd = usdPlans.some((p) => p.id === planId);
 
-        const nextIdr = inIdr ? idrPlans.filter((p) => p.id !== planId) : idrPlans;
-        const nextUsd = inUsd ? usdPlans.filter((p) => p.id !== planId) : usdPlans;
+          const nextIdr = inIdr ? idrPlans.filter((p) => p.id !== planId) : idrPlans;
+          const nextUsd = inUsd ? usdPlans.filter((p) => p.id !== planId) : usdPlans;
 
-        if (inIdr) await saveAllocationPlans(nextIdr, 'IDR');
-        if (inUsd) await saveAllocationPlans(nextUsd, 'USD');
+          if (inIdr) await saveAllocationPlans(nextIdr, 'IDR');
+          if (inUsd) await saveAllocationPlans(nextUsd, 'USD');
 
-        setAllocationPlansMap({ IDR: nextIdr, USD: nextUsd });
-      } catch (err: any) {
-        showAlert('Error', err.message || 'Failed to delete allocation plan.', undefined, 'error');
-      }
+          const nextMap = { IDR: nextIdr, USD: nextUsd };
+          allocationPlansMapRef.current = nextMap;
+          setAllocationPlansMap(nextMap);
+          return true;
+        } catch (err: any) {
+          showAlert('Error', err?.message || 'Failed to delete allocation plan.', undefined, 'error');
+          return false;
+        }
+      });
     },
-    [allocationPlansMap, showAlert]
+    [enqueueAllocationOp, showAlert]
   );
 
   const handleDuplicateAllocationPlan = useCallback(
-    async (plan: AllocationPlan) => {
-      try {
-        AppHaptics.heavy();
-        const targetCurrency: CurrencyType = plan.currency || 'IDR';
-        const currPlans = allocationPlansMap[targetCurrency] || [];
-        const newPlanId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    async (plan: AllocationPlan): Promise<AllocationPlan | null> => {
+      return enqueueAllocationOp(async () => {
+        try {
+          AppHaptics.heavy();
+          const currentMap = allocationPlansMapRef.current;
+          const targetCurrency: CurrencyType = plan.currency || 'IDR';
+          const currPlans = currentMap[targetCurrency] || [];
+          const newPlanId = `plan_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-        let newTitle = `${plan.title} (Copy)`;
-        let copyIndex = 1;
-        while (currPlans.some((p) => p.title.toLowerCase() === newTitle.toLowerCase())) {
-          copyIndex += 1;
-          newTitle = `${plan.title} (Copy ${copyIndex})`;
+          let newTitle = `${plan.title} (Copy)`;
+          let copyIndex = 1;
+          while (currPlans.some((p) => p.title.toLowerCase() === newTitle.toLowerCase())) {
+            copyIndex += 1;
+            newTitle = `${plan.title} (Copy ${copyIndex})`;
+          }
+
+          const duplicatedPlan: AllocationPlan = {
+            id: newPlanId,
+            title: newTitle,
+            currency: targetCurrency,
+            items: (plan.items || []).map((it) => ({
+              id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              label: it.label,
+              amount: it.amount,
+            })),
+          };
+
+          const updatedPlans = [...currPlans, duplicatedPlan];
+          await saveAllocationPlans(updatedPlans, targetCurrency);
+          const nextMap = {
+            ...currentMap,
+            [targetCurrency]: updatedPlans,
+          };
+          allocationPlansMapRef.current = nextMap;
+          setAllocationPlansMap(nextMap);
+          AppHaptics.success();
+          showAlert(
+            'Plan Duplicated',
+            `Created "${newTitle}" with ${duplicatedPlan.items.length} items.`,
+            undefined,
+            'success'
+          );
+          return duplicatedPlan;
+        } catch (err: any) {
+          showAlert('Error', err?.message || 'Failed to duplicate allocation plan.', undefined, 'error');
+          return null;
         }
-
-        const duplicatedPlan: AllocationPlan = {
-          id: newPlanId,
-          title: newTitle,
-          currency: targetCurrency,
-          items: (plan.items || []).map((it) => ({
-            id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            label: it.label,
-            amount: it.amount,
-          })),
-        };
-
-        const updatedPlans = [...currPlans, duplicatedPlan];
-        await saveAllocationPlans(updatedPlans, targetCurrency);
-        setAllocationPlansMap((prev) => ({
-          ...prev,
-          [targetCurrency]: updatedPlans,
-        }));
-        AppHaptics.success();
-        showAlert(
-          'Plan Duplicated',
-          `Created "${newTitle}" with ${duplicatedPlan.items.length} items.`,
-          undefined,
-          'success'
-        );
-        return duplicatedPlan;
-      } catch (err: any) {
-        showAlert('Error', err.message || 'Failed to duplicate allocation plan.', undefined, 'error');
-        return null;
-      }
+      });
     },
-    [allocationPlansMap, showAlert]
+    [enqueueAllocationOp, showAlert]
   );
 
   const handleSaveRoutine = useCallback(
     async (routine: RoutineBundle): Promise<boolean> => {
-      try {
-        const clean = sanitizeRoutineBundle(routine, dailyRoutines.length);
-        if (!clean) {
-          showAlert('Invalid Routine', 'Please add a name and at least one valid item.', undefined, 'warning');
+      return enqueueRoutineOp(async () => {
+        try {
+          const currentRoutines = dailyRoutinesRef.current;
+          const clean = sanitizeRoutineBundle(routine, currentRoutines.length);
+          if (!clean) {
+            showAlert('Invalid Routine', 'Please add a name and at least one valid item.', undefined, 'warning');
+            return false;
+          }
+          const exists = currentRoutines.some((r) => r.id === clean.id);
+          const nextList = exists
+            ? currentRoutines.map((r) => (r.id === clean.id ? clean : r))
+            : [clean, ...currentRoutines];
+          await saveDailyRoutines(nextList);
+          dailyRoutinesRef.current = nextList;
+          setDailyRoutines(nextList);
+          AppHaptics.success();
+          return true;
+        } catch (err: any) {
+          showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
           return false;
         }
-        const exists = dailyRoutines.some((r) => r.id === clean.id);
-        const nextList = exists
-          ? dailyRoutines.map((r) => (r.id === clean.id ? clean : r))
-          : [clean, ...dailyRoutines];
-        await saveDailyRoutines(nextList);
-        setDailyRoutines(nextList);
-        AppHaptics.success();
-        return true;
-      } catch (err: any) {
-        showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
-        return false;
-      }
+      });
     },
-    [dailyRoutines, showAlert]
+    [enqueueRoutineOp, showAlert]
   );
 
   const handleDeleteRoutine = useCallback(
     async (routineId: string): Promise<boolean> => {
-      try {
-        const nextList = dailyRoutines.filter((r) => r.id !== routineId);
-        await saveDailyRoutines(nextList);
-        setDailyRoutines(nextList);
-        AppHaptics.light();
-        return true;
-      } catch (err: any) {
-        showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
-        return false;
-      }
+      return enqueueRoutineOp(async () => {
+        try {
+          const currentRoutines = dailyRoutinesRef.current;
+          const nextList = currentRoutines.filter((r) => r.id !== routineId);
+          await saveDailyRoutines(nextList);
+          dailyRoutinesRef.current = nextList;
+          setDailyRoutines(nextList);
+          AppHaptics.light();
+          return true;
+        } catch (err: any) {
+          showAlert('Error', toUserFriendlyErrorMessage(err), undefined, 'error');
+          return false;
+        }
+      });
     },
-    [dailyRoutines, showAlert]
+    [enqueueRoutineOp, showAlert]
   );
 
   const handleRunRoutine = useCallback(
@@ -1609,17 +1692,19 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       targetDateStr: string,
       selectedItems: RunRoutineItemInput[]
     ): Promise<boolean> => {
-      try {
-        await runRoutineBundle(routineId, targetDateStr, selectedItems);
-        await loadData();
-        AppHaptics.success();
-        return true;
-      } catch (err: any) {
-        showAlert('Could Not Record Routine', toUserFriendlyErrorMessage(err), undefined, 'error');
-        return false;
-      }
+      return enqueueRoutineOp(async () => {
+        try {
+          await runRoutineBundle(routineId, targetDateStr, selectedItems);
+          await loadData();
+          AppHaptics.success();
+          return true;
+        } catch (err: any) {
+          showAlert('Could Not Record Routine', toUserFriendlyErrorMessage(err), undefined, 'error');
+          return false;
+        }
+      });
     },
-    [loadData, showAlert]
+    [enqueueRoutineOp, loadData, showAlert]
   );
 
   const handleExportBackup = useCallback(async () => {

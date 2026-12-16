@@ -35,6 +35,7 @@ export interface Wallet {
   color: string;
   accountNumber?: string;
   sortOrder?: number;
+  cardSkin?: string;
 }
 
 export interface Pocket {
@@ -138,10 +139,14 @@ async function withSerializedTransaction<T>(
 
 // Typed domain error so the UI can render a friendly, formatted message
 export class InsufficientFundsError extends Error {
-  scope: 'account' | 'pocket' | 'allocate' | 'release';
+  scope: 'account' | 'pocket' | 'allocate' | 'release' | 'transfer';
   available: number;
 
-  constructor(scope: 'account' | 'pocket' | 'allocate' | 'release', available: number, message: string) {
+  constructor(
+    scope: 'account' | 'pocket' | 'allocate' | 'release' | 'transfer',
+    available: number,
+    message: string
+  ) {
     super(message);
     this.name = 'InsufficientFundsError';
     this.scope = scope;
@@ -753,6 +758,7 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
       await ensureColumn(db, 'wallets', 'account_number', "TEXT DEFAULT ''");
       await ensureColumn(db, 'wallets', 'sort_order', 'INTEGER DEFAULT 0');
       await ensureColumn(db, 'wallets', 'is_deleted', 'INTEGER DEFAULT 0');
+      await ensureColumn(db, 'wallets', 'card_skin', "TEXT DEFAULT ''");
 
       await ensureColumn(db, 'categories', 'type', "TEXT NOT NULL DEFAULT 'expense'");
       await ensureColumn(db, 'categories', 'icon', "TEXT NOT NULL DEFAULT 'HelpCircle'");
@@ -1037,6 +1043,7 @@ export async function getWallets(): Promise<Wallet[]> {
       color: r.color,
       accountNumber: r.account_number || '',
       sortOrder: r.sort_order ?? 0,
+      cardSkin: typeof r.card_skin === 'string' ? r.card_skin : '',
     };
   });
 }
@@ -1057,8 +1064,8 @@ export async function createWallet(wallet: Omit<Wallet, 'id'>): Promise<string> 
     const nextOrder = (maxOrderRow?.max_order ?? -1) + 1;
 
     await db.runAsync(
-      `INSERT INTO wallets (id, name, type, balance, currency, color, account_number, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO wallets (id, name, type, balance, currency, color, account_number, sort_order, card_skin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       wallet.name.trim(),
       wallet.type || 'bank',
@@ -1066,7 +1073,8 @@ export async function createWallet(wallet: Omit<Wallet, 'id'>): Promise<string> 
       currency,
       wallet.color || '#CC785C',
       wallet.accountNumber || '',
-      wallet.sortOrder ?? nextOrder
+      wallet.sortOrder ?? nextOrder,
+      (wallet.cardSkin || '').trim()
     );
     return id;
   });
@@ -1089,37 +1097,29 @@ export async function updateWalletName(
   id: string,
   newName: string,
   newType?: string,
-  newAccountNumber?: string
+  newAccountNumber?: string,
+  newCardSkin?: string
 ): Promise<void> {
   const db = await getDatabase();
   const trimmed = newName.trim();
   if (!trimmed) throw new Error('Account name cannot be empty.');
   await runSerializedWrite(async () => {
-    if (newType !== undefined && newAccountNumber !== undefined) {
-      await db.runAsync(
-        'UPDATE wallets SET name = ?, type = ?, account_number = ? WHERE id = ?',
-        trimmed,
-        newType.trim() || 'Bank',
-        newAccountNumber.trim(),
-        id
-      );
-    } else if (newType !== undefined) {
-      await db.runAsync(
-        'UPDATE wallets SET name = ?, type = ? WHERE id = ?',
-        trimmed,
-        newType.trim() || 'Bank',
-        id
-      );
-    } else if (newAccountNumber !== undefined) {
-      await db.runAsync(
-        'UPDATE wallets SET name = ?, account_number = ? WHERE id = ?',
-        trimmed,
-        newAccountNumber.trim(),
-        id
-      );
-    } else {
-      await db.runAsync('UPDATE wallets SET name = ? WHERE id = ?', trimmed, id);
+    const setClauses = ['name = ?'];
+    const params: any[] = [trimmed];
+    if (newType !== undefined) {
+      setClauses.push('type = ?');
+      params.push(newType.trim() || 'Bank');
     }
+    if (newAccountNumber !== undefined) {
+      setClauses.push('account_number = ?');
+      params.push(newAccountNumber.trim());
+    }
+    if (newCardSkin !== undefined) {
+      setClauses.push('card_skin = ?');
+      params.push(newCardSkin.trim());
+    }
+    params.push(id);
+    await db.runAsync(`UPDATE wallets SET ${setClauses.join(', ')} WHERE id = ?`, ...params);
   });
 }
 
@@ -1143,8 +1143,10 @@ export async function adjustWalletBalance(id: string, newBalance: number): Promi
     const roundedBalance = roundForCurrency(newBalance, wallet.currency);
 
     if (allocated > 0.005 && roundedBalance < allocated - 0.005) {
-      throw new Error(
-        `Balance cannot be lower than allocated pocket funds (${allocated}). Release pocket funds first.`
+      throw new InsufficientFundsError(
+        'allocate',
+        allocated,
+        'Balance cannot be lower than allocated pocket funds. Release pocket funds first.'
       );
     }
     await db.runAsync('UPDATE wallets SET balance = ? WHERE id = ?', roundedBalance, id);
@@ -2675,8 +2677,10 @@ export async function transferFunds(
       );
       if (!sourcePocket) throw new Error('Selected source pocket not found.');
       if (sourcePocket.balance + 0.005 < safeAmount) {
-        throw new Error(
-          `Insufficient balance in pocket "${sourcePocket.name}". Available: ${sourcePocket.balance}`
+        throw new InsufficientFundsError(
+          'pocket',
+          Math.max(Number(sourcePocket.balance) || 0, 0),
+          `Insufficient balance in pocket "${sourcePocket.name}".`
         );
       }
     } else {
@@ -2687,15 +2691,19 @@ export async function transferFunds(
       const allocated = allocatedRow ? Number(allocatedRow.total) || 0 : 0;
       const unallocated = Math.max(fromWallet.balance - allocated, 0);
       if (allocated > 0 && unallocated + 0.005 < safeAmount) {
-        throw new Error(
-          `Insufficient unallocated balance in ${fromWallet.name}. Available unallocated: ${unallocated}`
+        throw new InsufficientFundsError(
+          'allocate',
+          unallocated,
+          `Insufficient unallocated balance in ${fromWallet.name}. Release pocket funds first.`
         );
       }
     }
 
     if (fromWallet.balance + 0.005 < safeAmount) {
-      throw new Error(
-        `Insufficient balance in ${fromWallet.name}. Available: ${fromWallet.balance}`
+      throw new InsufficientFundsError(
+        'account',
+        Math.max(Number(fromWallet.balance) || 0, 0),
+        `Insufficient balance in ${fromWallet.name}.`
       );
     }
 
@@ -3618,6 +3626,7 @@ const ALLOWED_BACKUP_EXACT_SETTINGS = new Set([
   'budget_cycle_day',
   'budget_cycle_weekend_adjust',
   'daily_routines_v1',
+  'accounts_view_mode',
 ]);
 
 function isAllowedBackupSetting(key: string): boolean {
@@ -3759,8 +3768,23 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
     ) {
       throw new Error('The backup contains a transaction linked to a missing account.');
     }
-    const txCurr = sanitizeImportCurrency(tx.currency);
-    sanitizeImportNonNegative(tx.amount ?? 0, txCurr);
+    const walletCurr = walletIds.has(cleanTxWalletId)
+      ? validatedWalletCurrency.get(cleanTxWalletId)
+      : undefined;
+    const txCurr = walletCurr || sanitizeImportCurrency(tx.currency);
+    if (
+      walletCurr &&
+      tx.currency !== undefined &&
+      tx.currency !== null &&
+      tx.currency !== '' &&
+      sanitizeImportCurrency(tx.currency) !== walletCurr
+    ) {
+      throw new Error('The backup contains a transaction whose currency does not match its account.');
+    }
+    const safeTxAmount = sanitizeImportNonNegative(tx.amount ?? 0, txCurr);
+    if (safeTxAmount <= 0) {
+      throw new Error('The backup contains a transaction with a zero or invalid amount.');
+    }
     sanitizeImportNonNegative(tx.taxAmount ?? 0, txCurr);
     sanitizeImportNonNegative(tx.discountAmount ?? 0, txCurr);
     sanitizeImportNonNegative(tx.lentRepaidAmount ?? tx.lent_repaid_amount ?? 0, txCurr);
@@ -3833,6 +3857,9 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           if (k === 'privacy_mode' && strVal !== '0' && strVal !== '1') {
             continue;
           }
+          if (k === 'accounts_view_mode' && strVal !== 'stack' && strVal !== 'list') {
+            continue;
+          }
           if (strVal.length > 200000) continue;
           await db.runAsync(
             'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
@@ -3849,8 +3876,8 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
         const curr = sanitizeImportCurrency(w.currency);
         walletCurrencyMap.set(cleanWalletId, curr);
         await db.runAsync(
-          `INSERT INTO wallets (id, name, type, balance, currency, color, account_number, sort_order, is_deleted)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+          `INSERT INTO wallets (id, name, type, balance, currency, color, account_number, sort_order, card_skin, is_deleted)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
           cleanWalletId,
           clampImportStr(w.name.trim(), 80, 'Account'),
           clampImportStr(w.type || 'bank', 40, 'bank'),
@@ -3858,7 +3885,8 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           curr,
           clampImportStr(w.color || '#CC785C', 32, '#CC785C'),
           clampImportStr(w.accountNumber || '', 60),
-          Number.isFinite(Number(w.sortOrder)) ? Math.round(Number(w.sortOrder)) : 0
+          Number.isFinite(Number(w.sortOrder)) ? Math.round(Number(w.sortOrder)) : 0,
+          clampImportStr(w.cardSkin || '', 48)
         );
       }
 
@@ -3921,10 +3949,13 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
         const rawParentLentId = tx.lentParentTxId || tx.lent_parent_tx_id || null;
         const cleanParentLentId =
           typeof rawParentLentId === 'string' && rawParentLentId ? clampImportStr(rawParentLentId, 120) : null;
-        const txCurr = sanitizeImportCurrency(tx.currency);
+        const cleanTxWalletId = clampImportStr(tx.walletId, 120);
+        const rawTxPocketId = clampImportStr(tx.pocketId || '', 120);
+        const safeTxPocketId = rawTxPocketId && pocketIds.has(rawTxPocketId) ? rawTxPocketId : '';
+        const txCurr = validatedWalletCurrency.get(cleanTxWalletId) || sanitizeImportCurrency(tx.currency);
         const rawRate = Number(tx.exchangeRate || tx.exchange_rate);
         const safeRate =
-          Number.isFinite(rawRate) && rawRate > 0 && rawRate < 1e7 ? rawRate : 0;
+          Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 1e9 ? rawRate : 0;
         const rawLentStatus = String(
           tx.lentStatus || tx.lent_status || (tx.isLent || tx.is_lent ? 'unsettled' : 'settled')
         );
@@ -3937,8 +3968,8 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
            (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, is_lent, lent_to, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           clampImportStr(tx.id, 120),
-          clampImportStr(tx.walletId, 120),
-          clampImportStr(tx.pocketId || '', 120),
+          cleanTxWalletId,
+          safeTxPocketId,
           clampImportStr(tx.merchantName || 'Transaction', 120, 'Transaction'),
           clampImportStr(tx.category || 'Others', 60, 'Others'),
           tx.type === 'income' ? 'income' : 'expense',

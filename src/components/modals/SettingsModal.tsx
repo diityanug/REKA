@@ -646,7 +646,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         leadingIcon="back"
       />
 
-      <KeyboardSafeContainer extraBottomSpace={36}>
+      <KeyboardSafeContainer extraBottomSpace={Math.max(insets.bottom, 24) + 28}>
         {/* 1. PREFERENCES */}
         <StaggeredReveal visible={visible} index={0}>
           <Text style={styles.groupLabel}>Preferences</Text>

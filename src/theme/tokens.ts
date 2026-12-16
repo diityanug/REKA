@@ -2,21 +2,21 @@
 // Warm-canvas editorial interface with bronze/terracotta and sage accents
 
 export const Palette = {
-  // Brand & Accents
-  primary: '#CC785C',          // Warm Terracotta / Bronze (Aes copper roots)
-  primaryActive: '#A9583E',
+  // Brand & Accents (WCAG AA >= 4.5:1 on white, canvas, and soft surfaces)
+  primary: '#B0492C',          // Warm Terracotta / Bronze (Aes copper roots)
+  primaryActive: '#913A21',
   primaryDisabled: '#E6DFD8',
-  accentTeal: '#5DB8A6',       // Muted Sage / Balance / Income
-  accentAmber: '#E8A55A',      // Warm Ochre / Warning / Pending
-  success: '#5DB872',          // Positive cashflow
-  error: '#C64545',            // Expense alert
+  accentTeal: '#0F766E',       // Deep Sage / Balance / Income
+  accentAmber: '#9A4409',      // Deep Ochre / Warning / Pending
+  success: '#167A37',          // Positive cashflow
+  error: '#B91C1C',            // Expense alert
   
   // Ink & Text
   ink: '#141413',              // Primary text (warm near-black)
   bodyStrong: '#252523',
   body: '#3D3D3A',             // Standard body text
-  muted: '#6C6A64',            // Secondary labels
-  mutedSoft: '#8E8B82',        // Tertiary notes
+  muted: '#5C5A54',            // Secondary labels
+  mutedSoft: '#6C6A64',        // Tertiary notes (>= 4.77:1 on soft)
   
   // Surfaces & Backgrounds
   canvas: '#FAF9F5',           // Editorial tinted cream (not blinding white)

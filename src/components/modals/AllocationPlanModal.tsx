@@ -97,6 +97,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   // Sync only when modal opens (never while saving or closing)
   useSyncOnChange([visible], () => {
     if (visible) {
+      setActiveAmountRowId(null);
       if (plan) {
         const initCurr: CurrencyType = plan.currency || activeCurrency;
         const initMaxDigits = initCurr === 'IDR' ? 13 : 9;
@@ -540,7 +541,9 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
 
             {/* Total Allocated Card */}
             <View style={styles.totalCard}>
-              <Text style={styles.totalLabel}>Total Allocated ({filledRows.length} items):</Text>
+              <Text style={styles.totalLabel}>
+                Total Allocated ({validRows.length} {validRows.length === 1 ? 'item' : 'items'}):
+              </Text>
               <Text style={styles.totalValue}>
                 {formatCurrency(totalAllocated, planCurrency, privacyMode)}
               </Text>
@@ -809,12 +812,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  deleteRowBtn: {
-    width: 32,
-    height: 38,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   addRowBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -886,11 +883,12 @@ const styles = StyleSheet.create({
   },
   secondaryActionBtn: {
     flex: 1,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     borderRadius: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
     borderWidth: 1,
   },
   duplicatePlanBtn: {

@@ -385,7 +385,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   txAmountBox: {
-    maxWidth: '58%',
+    maxWidth: '50%',
     alignItems: 'flex-end',
     justifyContent: 'center',
     flexShrink: 0,

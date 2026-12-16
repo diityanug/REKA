@@ -12,6 +12,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { Palette } from '../theme/tokens';
 
 // Enable LayoutAnimation on Android Old Architecture (no-op on New Architecture)
 if (
@@ -50,6 +51,7 @@ interface ScalePressableProps extends Omit<PressableProps, 'style'> {
   contentStyle?: StyleProp<ViewStyle>;
   scaleTo?: number;
   activeOpacity?: number;
+  pressDelay?: number;
   children: React.ReactNode;
 }
 
@@ -58,6 +60,7 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
   contentStyle,
   scaleTo = 0.975,
   activeOpacity = 0.92,
+  pressDelay = 50,
   disabled,
   onPressIn,
   onPressOut,
@@ -79,27 +82,34 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
     };
   }, [scaleAnim, opacityAnim]);
 
+  const triggerShrink = () => {
+    didShrinkRef.current = true;
+    Animated.parallel([
+      Animated.spring(scaleAnim, {
+        toValue: scaleTo,
+        speed: 44,
+        bounciness: 0,
+        useNativeDriver: true,
+      }),
+      Animated.timing(opacityAnim, {
+        toValue: activeOpacity,
+        duration: 70,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  };
+
   const handlePressIn: PressableProps['onPressIn'] = (e) => {
     if (pressDelayTimerRef.current) {
       clearTimeout(pressDelayTimerRef.current);
+      pressDelayTimerRef.current = null;
     }
-    // Small press-intent delay prevents scroll gestures from accidentally shrinking cards
-    pressDelayTimerRef.current = setTimeout(() => {
-      didShrinkRef.current = true;
-      Animated.parallel([
-        Animated.spring(scaleAnim, {
-          toValue: scaleTo,
-          speed: 38,
-          bounciness: 0,
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacityAnim, {
-          toValue: activeOpacity,
-          duration: 80,
-          useNativeDriver: true,
-        }),
-      ]).start();
-    }, 50);
+    if (pressDelay <= 0) {
+      triggerShrink();
+    } else {
+      // Small press-intent delay prevents scroll gestures from accidentally shrinking cards
+      pressDelayTimerRef.current = setTimeout(triggerShrink, pressDelay);
+    }
     onPressIn?.(e);
   };
 
@@ -169,13 +179,19 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
   // On lazy first visit (direction !== 0), start slightly offset + transparent so first tab switch also animates smoothly
   const [progress] = useState(() => new Animated.Value(active && direction === 0 ? 1 : 0));
   const [slideOffset] = useState(
-    () => new Animated.Value(active && direction !== 0 ? (direction > 0 ? 16 : -16) : 0)
+    () => new Animated.Value(active && direction !== 0 ? (direction > 0 ? 14 : -14) : 0)
   );
   const [renderVisible, setRenderVisible] = useState<boolean>(active);
+  const [prevActive, setPrevActive] = useState<boolean>(active);
+  const [isTransitioning, setIsTransitioning] = useState<boolean>(active && direction !== 0);
   const wasActiveRef = useRef<boolean>(active && direction === 0);
 
-  if (active && !renderVisible) {
-    setRenderVisible(true);
+  if (active !== prevActive) {
+    setPrevActive(active);
+    setIsTransitioning(true);
+    if (active && !renderVisible) {
+      setRenderVisible(true);
+    }
   }
 
   useEffect(() => {
@@ -186,35 +202,49 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
     slideOffset.stopAnimation();
 
     if (active) {
-      slideOffset.setValue(direction === 0 ? 0 : direction > 0 ? 16 : -16);
+      slideOffset.setValue(direction === 0 ? 0 : direction > 0 ? 14 : -14);
       progress.setValue(0);
       const enterAnim = Animated.parallel([
         Animated.timing(progress, {
           toValue: 1,
-          duration: 210,
+          duration: 195,
           easing: Easing.bezier(0.2, 0.85, 0.25, 1),
           useNativeDriver: true,
         }),
         Animated.timing(slideOffset, {
           toValue: 0,
-          duration: 220,
+          duration: 215,
           easing: Easing.bezier(0.2, 0.85, 0.25, 1),
           useNativeDriver: true,
         }),
       ]);
-      enterAnim.start();
+      enterAnim.start(({ finished }) => {
+        if (finished && wasActiveRef.current) {
+          setIsTransitioning(false);
+        }
+      });
       return () => {
         enterAnim.stop();
       };
     } else {
-      const exitAnim = Animated.timing(progress, {
-        toValue: 0,
-        duration: 130,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      });
+      const exitTargetX = direction === 0 ? 0 : direction > 0 ? -10 : 10;
+      const exitAnim = Animated.parallel([
+        Animated.timing(progress, {
+          toValue: 0,
+          duration: 150,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(slideOffset, {
+          toValue: exitTargetX,
+          duration: 155,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]);
       exitAnim.start(({ finished }) => {
         if (finished && !wasActiveRef.current) {
+          setIsTransitioning(false);
           setRenderVisible(false);
         }
       });
@@ -227,10 +257,14 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
   return (
     <Animated.View
       pointerEvents={active ? 'auto' : 'none'}
+      needsOffscreenAlphaCompositing={isTransitioning}
+      renderToHardwareTextureAndroid={isTransitioning}
+      shouldRasterizeIOS={isTransitioning}
       style={[
         styles.tabPaneBase,
         !renderVisible && styles.tabPaneHidden,
         {
+          zIndex: active ? 2 : 1,
           opacity: progress,
           transform: [{ translateX: slideOffset }],
         },
@@ -493,6 +527,7 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
+    backgroundColor: Palette.canvas,
   },
   tabPaneHidden: {
     display: 'none',

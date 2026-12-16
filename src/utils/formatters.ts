@@ -156,7 +156,10 @@ export const getNextMonthKey = (currentKey?: string): string => {
 };
 
 export const formatDateTime = (timestamp: string): string => {
-  const date = new Date(timestamp);
+  const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(timestamp.trim());
+  const date = dateOnlyMatch
+    ? new Date(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3]), 0, 0, 0)
+    : new Date(timestamp);
   if (isNaN(date.getTime())) return timestamp;
   const day = date.getDate();
   const months = [
@@ -216,8 +219,8 @@ export const parsePastedAmountInput = (
   const trimmed = String(raw).trim();
   if (!trimmed) return '';
 
-  // Strip surrounding currency labels/symbols (e.g. "Rp", "IDR", "U.S. $", trailing "-") first
-  const numericCore = trimmed.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
+  // Strip surrounding currency labels/symbols (e.g. "Rp", "IDR", "U.S. $", trailing "-") while preserving leading ".5" decimals
+  const numericCore = trimmed.replace(/^(?:[^0-9.]|\.(?!\d))+/, '').replace(/[^0-9]+$/, '');
   if (!numericCore) return '';
 
   if (currency === 'IDR') {
@@ -344,7 +347,7 @@ export const parseAmount = (value: string, currency: CurrencyType = 'IDR'): numb
     const res = evaluateMathExpression(strippedCurrency, currency);
     return Number.isFinite(res) ? res : 0;
   }
-  const numericCore = str.replace(/^[^0-9]+/, '').replace(/[^0-9]+$/, '');
+  const numericCore = str.replace(/^(?:[^0-9.]|\.(?!\d))+/, '').replace(/[^0-9]+$/, '');
   if (!numericCore) return 0;
   if (currency === 'IDR') {
     const intOnly = /,\d{1,2}$/.test(numericCore)

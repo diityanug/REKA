@@ -112,6 +112,7 @@ import { SettingsModal } from './src/components/modals/SettingsModal';
 import { MonthPickerModal } from './src/components/modals/MonthPickerModal';
 import { SetBudgetModal } from './src/components/modals/SetBudgetModal';
 import { AllocationPlanModal } from './src/components/modals/AllocationPlanModal';
+import { AllocationPlanDetailModal } from './src/components/modals/AllocationPlanDetailModal';
 import { ApplyAllocationPlanModal } from './src/components/modals/ApplyAllocationPlanModal';
 import { RoutineModal } from './src/components/modals/RoutineModal';
 import { RunRoutineModal } from './src/components/modals/RunRoutineModal';
@@ -256,8 +257,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     openManualModal,
     openReviewStatement,
     openCreateAllocationPlan,
+    openAllocationPlanDetail,
     openEditAllocationPlan,
-    openApplyPlan,
     openAccountDetail,
     openAddAccountModal,
     openCategoryManager,
@@ -295,7 +296,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     getCategoryIconName,
     checkPreRestoreSnapshot,
     handleToggleAppLock,
-    handleDuplicateAllocationPlan,
     handleDeleteTransactionsBatch,
   } = finance;
 
@@ -913,7 +913,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     let usdIncome = 0;
     let usdExpense = 0;
     filteredTransactions.forEach((tx) => {
-      if (tx.category === 'Transfer' || tx.transferPairId) return;
+      if (isReservedTransferCategory(tx.category) || tx.transferPairId) return;
       if (tx.currency === 'USD') {
         if (tx.type === 'income') usdIncome += tx.amount;
         if (tx.type === 'expense') usdExpense += tx.amount;
@@ -924,16 +924,20 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     });
     const total = income + expense;
     const usdTotal = usdIncome + usdExpense;
-    const useUsdBar = total <= 0 && usdTotal > 0;
+    const useUsdBar = finance.activeCurrency === 'USD' ? usdTotal > 0 : total <= 0 && usdTotal > 0;
     return {
       income,
       expense,
       usdIncome,
       usdExpense,
-      incomePct: total > 0 ? (income / total) * 100 : useUsdBar ? (usdIncome / usdTotal) * 100 : 0,
-      expensePct: total > 0 ? (expense / total) * 100 : useUsdBar ? (usdExpense / usdTotal) * 100 : 0,
+      incomePct: useUsdBar
+        ? (usdTotal > 0 ? (usdIncome / usdTotal) * 100 : 0)
+        : (total > 0 ? (income / total) * 100 : 0),
+      expensePct: useUsdBar
+        ? (usdTotal > 0 ? (usdExpense / usdTotal) * 100 : 0)
+        : (total > 0 ? (expense / total) * 100 : 0),
     };
-  }, [filteredTransactions]);
+  }, [filteredTransactions, finance.activeCurrency]);
 
   // Open manual transaction modal with auto-selected account matching active currency
   const handleOpenManualTransaction = useCallback(
@@ -1985,9 +1989,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
                   onImportStatement={handlePickStatementForTab}
                   onOpenManageOrder={handleOpenManageOrder}
                   onCreateAllocationPlan={openCreateAllocationPlan}
+                  onSelectAllocationPlan={openAllocationPlanDetail}
                   onEditAllocationPlan={openEditAllocationPlan}
-                  onDuplicateAllocationPlan={handleDuplicateAllocationPlan}
-                  onApplyAllocationPlan={openApplyPlan}
                 />
               </ScrollView>
             </AnimatedTabPane>
@@ -2197,21 +2200,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       />
 
       {/* Modal 5: Transaction Detail */}
-      <TxDetailModal
-        transaction={modals.selectedTx}
-        categoryIcon={modals.selectedTx ? finance.getCategoryIconName(modals.selectedTx.category, modals.selectedTx.type) : ''}
-        pocketName={modals.selectedTx ? finance.getPocketName(modals.selectedTx.pocketId) : undefined}
-        wallets={finance.wallets}
-        pockets={finance.pockets}
-        transactions={finance.transactions}
-        privacyMode={privacyMode}
-        onEdit={handleEditFromTxDetail}
-        onDuplicate={modals.handleDuplicateTransaction}
-        onDelete={(tx) => finance.handleDeleteTransaction(tx, () => modals.setSelectedTx(null))}
-        onRecordRepayment={modals.openRecordRepayment}
-        onRemoveReceiptPhoto={(txId) => finance.handleUpdateTransactionImage(txId, '')}
-        onClose={() => modals.setSelectedTx(null)}
-      />
+      {(() => {
+        const latestSelectedTx = modals.selectedTx
+          ? finance.transactions.find((t) => t.id === modals.selectedTx?.id) || modals.selectedTx
+          : null;
+        return (
+          <TxDetailModal
+            transaction={latestSelectedTx}
+            categoryIcon={latestSelectedTx ? finance.getCategoryIconName(latestSelectedTx.category, latestSelectedTx.type) : ''}
+            pocketName={latestSelectedTx ? finance.getPocketName(latestSelectedTx.pocketId) : undefined}
+            wallets={finance.wallets}
+            pockets={finance.pockets}
+            transactions={finance.transactions}
+            privacyMode={privacyMode}
+            onEdit={handleEditFromTxDetail}
+            onDuplicate={modals.handleDuplicateTransaction}
+            onDelete={(tx) => finance.handleDeleteTransaction(tx, () => modals.setSelectedTx(null))}
+            onRecordRepayment={modals.openRecordRepayment}
+            onRemoveReceiptPhoto={(txId) => finance.handleUpdateTransactionImage(txId, '')}
+            onClose={() => modals.setSelectedTx(null)}
+          />
+        );
+      })()}
 
       {/* Modal 9: Transfer Funds (stacks on top of TxDetailModal when editing a transfer) */}
       <TransferModal
@@ -2319,12 +2329,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         currency={modals.newAccCurrency}
         balance={modals.newAccBalance}
         accountNumber={modals.newAccNumber}
+        cardSkin={modals.newAccCardSkin}
+        privacyMode={privacyMode}
         lockCurrency={modals.returnModal === 'manual' && Boolean(modals.editingTransaction)}
         onChangeName={modals.setNewAccName}
         onChangeType={modals.setNewAccType}
         onChangeCurrency={modals.setNewAccCurrency}
         onChangeBalance={modals.setNewAccBalance}
         onChangeAccountNumber={modals.setNewAccNumber}
+        onChangeCardSkin={modals.setNewAccCardSkin}
         onCreate={async () => {
           const retModal = modals.returnModal;
           try {
@@ -2334,6 +2347,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               balance: modals.newAccBalance,
               currency: modals.newAccCurrency,
               accountNumber: modals.newAccNumber,
+              cardSkin: modals.newAccCardSkin,
             });
             if (retModal === 'statement') {
               modals.setStatementTargetWalletId(createdId);
@@ -2542,6 +2556,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onClose={modals.closeSetBudget}
       />
 
+      {/* Modal 13a: Allocation Plan Breakdown Detail Sheet */}
+      <AllocationPlanDetailModal
+        visible={modals.allocationPlanDetailVisible}
+        plan={
+          modals.viewingAllocationPlan
+            ? finance.allocationPlans.find((p) => p.id === modals.viewingAllocationPlan?.id) ||
+              modals.viewingAllocationPlan
+            : null
+        }
+        activeCurrency={finance.activeCurrency}
+        privacyMode={privacyMode}
+        onEdit={(plan) => modals.openEditAllocationPlan(plan, true)}
+        onDuplicate={async (plan) => {
+          const duplicated = await finance.handleDuplicateAllocationPlan(plan);
+          if (duplicated) {
+            modals.closeAllocationPlanDetail();
+          }
+        }}
+        onApply={(plan) => modals.openApplyPlan(plan, true)}
+        onClose={modals.closeAllocationPlanDetail}
+      />
+
       {/* Modal 13: Allocation Strategy & Plans */}
       <AllocationPlanModal
         visible={modals.allocationPlanModalVisible}
@@ -2549,18 +2585,18 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         plan={modals.selectedAllocationPlan}
         privacyMode={privacyMode}
         onSave={async (plan) => {
-          await finance.handleSaveAllocationPlan(plan);
-          modals.closeAllocationPlan();
+          const ok = await finance.handleSaveAllocationPlan(plan);
+          if (ok) modals.closeAllocationPlan();
         }}
         onDuplicate={async (plan) => {
-          await finance.handleDuplicateAllocationPlan(plan);
-          modals.closeAllocationPlan();
+          const dup = await finance.handleDuplicateAllocationPlan(plan);
+          if (dup) modals.closeAllocationPlan({ skipReturn: true });
         }}
         onDelete={async (planId) => {
-          await finance.handleDeleteAllocationPlan(planId);
-          modals.closeAllocationPlan();
+          const ok = await finance.handleDeleteAllocationPlan(planId);
+          if (ok) modals.closeAllocationPlan({ skipReturn: true });
         }}
-        onClose={modals.closeAllocationPlan}
+        onClose={() => modals.closeAllocationPlan()}
       />
 
       {/* Modal 13b: Apply Allocation Plan to Pockets */}
@@ -2571,8 +2607,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         pockets={finance.pockets}
         getUnallocated={finance.getUnallocated}
         privacyMode={privacyMode}
-        onApply={finance.handleApplyAllocationPlan}
-        onClose={modals.closeApplyPlan}
+        onApply={async (walletId, distributions) => {
+          const ok = await finance.handleApplyAllocationPlan(walletId, distributions);
+          if (ok) {
+            modals.closeApplyPlan({ skipReturn: true });
+          }
+          return ok;
+        }}
+        onClose={() => modals.closeApplyPlan()}
       />
 
       {/* Modal 14: Manage Account Order */}

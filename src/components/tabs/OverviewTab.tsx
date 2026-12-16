@@ -480,7 +480,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
         {/* Minimalist Flow Ratio Track */}
         <View style={styles.flowRatioSection}>
           <View style={styles.dualFlowTrack}>
-            {currentMonthlyStats.totalVolume > 0 ? (
+            {!privacyMode && currentMonthlyStats.totalVolume > 0 ? (
               <>
                 {currentMonthlyStats.income > 0 ? (
                   <View
@@ -520,16 +520,22 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               <Text
                 style={{
                   fontWeight: '700',
-                  color: currentMonthlyStats.net >= 0 ? Palette.success : Palette.error,
+                  color: privacyMode
+                    ? Palette.ink
+                    : currentMonthlyStats.net >= 0
+                      ? Palette.success
+                      : Palette.error,
                 }}
               >
                 {formatCurrency(currentMonthlyStats.net, activeCurrency, privacyMode)}
               </Text>
             </Text>
             <Text style={[styles.flowRatioMetaText, styles.flowRatioPctText]} numberOfLines={1}>
-              {currentMonthlyStats.totalVolume > 0
-                ? `${currentMonthlyStats.incomePctLabel}% In / ${currentMonthlyStats.expensePctLabel}% Out`
-                : 'No monthly flow'}
+              {privacyMode
+                ? 'Ratio hidden'
+                : currentMonthlyStats.totalVolume > 0
+                  ? `${currentMonthlyStats.incomePctLabel}% In / ${currentMonthlyStats.expensePctLabel}% Out`
+                  : 'No monthly flow'}
             </Text>
           </View>
         </View>
@@ -550,11 +556,13 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             AppHaptics.light();
             onOpenTransferModal();
           }}
+          accessibilityRole="button"
+          accessibilityLabel="Transfer funds between accounts or pockets"
         >
           <View style={[styles.actionIconBadge, { backgroundColor: Palette.surfaceDark }]}>
             <ArrowLeftRight size={17} color={Palette.white} />
           </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>Transfer</Text>
+          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Transfer</Text>
           <Text style={styles.actionTileSub} numberOfLines={1}>Move</Text>
         </ScalePressable>
 
@@ -567,11 +575,13 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             AppHaptics.light();
             onOpenManualModal();
           }}
+          accessibilityRole="button"
+          accessibilityLabel="Add manual income or expense"
         >
           <View style={[styles.actionIconBadge, { backgroundColor: Palette.primary }]}>
             <Edit3 size={17} color={Palette.white} />
           </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>Manual</Text>
+          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Manual</Text>
           <Text style={styles.actionTileSub} numberOfLines={1}>Entry</Text>
         </ScalePressable>
 
@@ -585,11 +595,14 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             onScanReceipt();
           }}
           disabled={scanning}
+          accessibilityRole="button"
+          accessibilityLabel="Scan receipt with camera"
+          accessibilityState={{ disabled: scanning }}
         >
           <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentTeal }]}>
             <Camera size={17} color={Palette.white} />
           </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>Scan</Text>
+          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Scan</Text>
           <Text style={styles.actionTileSub} numberOfLines={1}>Camera</Text>
         </ScalePressable>
 
@@ -603,11 +616,14 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             onPickFromGallery();
           }}
           disabled={scanning}
+          accessibilityRole="button"
+          accessibilityLabel="Upload receipt from gallery"
+          accessibilityState={{ disabled: scanning }}
         >
-          <View style={[styles.actionIconBadge, { backgroundColor: '#7B61FF' }]}>
+          <View style={[styles.actionIconBadge, { backgroundColor: '#6D28D9' }]}>
             <ImageIcon size={17} color={Palette.white} />
           </View>
-          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>Upload</Text>
+          <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Upload</Text>
           <Text style={styles.actionTileSub} numberOfLines={1}>Gallery</Text>
         </ScalePressable>
 
@@ -624,11 +640,12 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
             disabled={scanning}
             accessibilityRole="button"
             accessibilityLabel="Import e-Statement PDF or mutation"
+            accessibilityState={{ disabled: scanning }}
           >
-            <View style={[styles.actionIconBadge, { backgroundColor: '#D97706' }]}>
+            <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentAmber }]}>
               <FileText size={17} color={Palette.white} />
             </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.78}>Import</Text>
+            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Import</Text>
             <Text style={styles.actionTileSub} numberOfLines={1}>e-Bank</Text>
           </ScalePressable>
         ) : null}
@@ -647,7 +664,7 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               activeOpacity={0.7}
               accessibilityRole="button"
               accessibilityLabel="Create new daily routine"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             >
               <Text style={styles.viewAllPlansLink}>+ New</Text>
             </TouchableOpacity>
@@ -668,9 +685,9 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
                 <Zap size={17} color={Palette.primary} />
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.routineEmptyTitle}>Daily Shortcuts</Text>
+                <Text style={styles.routineEmptyTitle}>Create a Daily Routine</Text>
                 <Text style={styles.routineEmptySub} numberOfLines={2}>
-                  Bundle KRL, MRT, Parkir into a 1-tap shortcut.
+                  Bundle KRL, MRT, parking, or daily habits into a 1-tap shortcut.
                 </Text>
               </View>
               <ChevronRight size={16} color={Palette.mutedSoft} />
@@ -1104,24 +1121,27 @@ const styles = StyleSheet.create({
   },
   actionRow4Col: {
     flexDirection: 'row',
-    gap: 6,
-    minHeight: 82,
-    marginBottom: 14,
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 16,
   },
   actionTileOuter: {
-    flex: 1,
-    minWidth: 0,
+    flexGrow: 1,
+    flexBasis: '29%',
+    minWidth: 78,
   },
   actionTile: {
     width: '100%',
     minWidth: 0,
     backgroundColor: Palette.white,
     borderRadius: 14,
-    paddingVertical: 10,
-    paddingHorizontal: 3,
+    paddingVertical: 11,
+    paddingHorizontal: 6,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 82,
+    minHeight: 78,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
     overflow: 'hidden',
   },
   actionIconBadge: {
@@ -1134,7 +1154,7 @@ const styles = StyleSheet.create({
   },
   actionTileTitle: {
     ...Typography.caption,
-    fontSize: 10.5,
+    fontSize: 11.5,
     fontWeight: '600',
     color: Palette.ink,
     textAlign: 'center',
@@ -1142,7 +1162,7 @@ const styles = StyleSheet.create({
   },
   actionTileSub: {
     ...Typography.caption,
-    fontSize: 9,
+    fontSize: 10,
     color: Palette.muted,
     marginTop: 1,
     textAlign: 'center',

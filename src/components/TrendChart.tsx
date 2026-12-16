@@ -20,6 +20,7 @@ export interface TrendChartProps {
   data: TrendPoint[];
   currency: CurrencyType;
   privacyMode: boolean;
+  subtitle?: string;
 }
 
 function formatCompactAxis(val: number, currency: CurrencyType): string {
@@ -45,6 +46,7 @@ export const TrendChart = React.memo<TrendChartProps>(({
   data,
   currency,
   privacyMode,
+  subtitle = 'Last 6 months',
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number>(Math.max(0, data.length - 1));
   const [chartWidth, setChartWidth] = useState<number>(300);
@@ -56,7 +58,7 @@ export const TrendChart = React.memo<TrendChartProps>(({
   const activeNet = activePoint ? roundCurrencyAmount(activePoint.net, currency) : 0;
 
   const chartHeight = 196;
-  const padLeft = 56;
+  const padLeft = privacyMode ? 12 : 48;
   const padRight = 10;
   const padTop = 18;
   const padBottom = 34;
@@ -74,11 +76,11 @@ export const TrendChart = React.memo<TrendChartProps>(({
   const slotWidth = data.length > 0 ? plotWidth / data.length : plotWidth;
   const barWidth = Math.max(8, Math.min(13, (slotWidth - 18) / 2));
 
-  // Build Net Cashflow line coordinates (0 centered)
+  // Build Net Cashflow line coordinates (flattened at zero line under privacyMode)
   const netPoints = data.map((d, idx) => {
     const cx = padLeft + slotWidth * idx + slotWidth / 2;
     const midY = padTop + plotHeight / 2;
-    const cy = midY - (d.net / netMaxAbs) * (plotHeight * 0.4);
+    const cy = privacyMode ? midY : midY - (d.net / netMaxAbs) * (plotHeight * 0.4);
     return { cx, cy, ...d };
   });
 
@@ -94,7 +96,9 @@ export const TrendChart = React.memo<TrendChartProps>(({
       <View style={styles.headerRow}>
         <View style={styles.headerTextWrap}>
           <Text style={styles.title}>Monthly Trend</Text>
-          <Text style={styles.subtitle}>Last 6 months</Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {subtitle}
+          </Text>
         </View>
         <View style={styles.modeSwitch}>
           <TouchableOpacity
@@ -188,13 +192,19 @@ export const TrendChart = React.memo<TrendChartProps>(({
                 <Text
                   style={[
                     styles.detailNetVal,
-                    { color: activeNet >= 0 ? Palette.success : Palette.error },
+                    {
+                      color: privacyMode
+                        ? Palette.ink
+                        : activeNet >= 0
+                          ? Palette.success
+                          : Palette.error,
+                    },
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
                   minimumFontScale={0.62}
                 >
-                  {activeNet >= 0 ? '+' : '-'}
+                  {privacyMode ? '' : activeNet >= 0 ? '+' : '-'}
                   {formatCurrency(Math.abs(activeNet), currency, privacyMode)}
                 </Text>
               </View>
@@ -250,12 +260,16 @@ export const TrendChart = React.memo<TrendChartProps>(({
                     );
                   })}
 
-                  {/* Grouped Bars */}
+                  {/* Grouped Bars (uniform neutral heights under privacyMode) */}
                   {data.map((pt, idx) => {
                     const isSelected = idx === safeIndex;
                     const groupCenter = padLeft + slotWidth * idx + slotWidth / 2;
-                    const incH = Math.max(pt.income > 0 ? 4 : 0, (pt.income / maxBarVal) * plotHeight);
-                    const expH = Math.max(pt.expense > 0 ? 4 : 0, (pt.expense / maxBarVal) * plotHeight);
+                    const incH = privacyMode
+                      ? Math.round(plotHeight * 0.28)
+                      : Math.max(pt.income > 0 ? 4 : 0, (pt.income / maxBarVal) * plotHeight);
+                    const expH = privacyMode
+                      ? Math.round(plotHeight * 0.28)
+                      : Math.max(pt.expense > 0 ? 4 : 0, (pt.expense / maxBarVal) * plotHeight);
                     const baseY = padTop + plotHeight;
                     const gap = 4;
 
@@ -279,8 +293,8 @@ export const TrendChart = React.memo<TrendChartProps>(({
                           width={barWidth}
                           height={incH}
                           rx={4}
-                          fill={Palette.accentTeal}
-                          opacity={isSelected ? 1 : 0.68}
+                          fill={privacyMode ? Palette.surfaceCreamStrong : Palette.accentTeal}
+                          opacity={isSelected ? 1 : privacyMode ? 0.55 : 0.68}
                         />
 
                         {/* Expense Bar */}
@@ -290,8 +304,8 @@ export const TrendChart = React.memo<TrendChartProps>(({
                           width={barWidth}
                           height={expH}
                           rx={4}
-                          fill={Palette.primary}
-                          opacity={isSelected ? 1 : 0.68}
+                          fill={privacyMode ? Palette.surfaceCreamStrong : Palette.primary}
+                          opacity={isSelected ? 1 : privacyMode ? 0.55 : 0.68}
                         />
 
                         {/* X-Axis Period Label */}
@@ -363,7 +377,7 @@ export const TrendChart = React.memo<TrendChartProps>(({
                     <Path
                       d={netPath}
                       fill="none"
-                      stroke={Palette.ink}
+                      stroke={privacyMode ? Palette.mutedSoft : Palette.ink}
                       strokeWidth={2.2}
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -374,7 +388,11 @@ export const TrendChart = React.memo<TrendChartProps>(({
                   {netPoints.map((pt, idx) => {
                     const isSelected = idx === safeIndex;
                     const roundedPtNet = roundCurrencyAmount(pt.net, currency);
-                    const dotColor = roundedPtNet >= 0 ? Palette.success : Palette.error;
+                    const dotColor = privacyMode
+                      ? Palette.muted
+                      : roundedPtNet >= 0
+                        ? Palette.success
+                        : Palette.error;
                     return (
                       <G key={`net-pt-${pt.periodKey}`}>
                         {isSelected ? (
@@ -428,8 +446,10 @@ export const TrendChart = React.memo<TrendChartProps>(({
                     setSelectedIndex(idx);
                   }}
                   activeOpacity={1}
+                  hitSlop={{ left: 6, right: 6, top: 6, bottom: 6 }}
                   accessibilityRole="button"
                   accessibilityLabel={`Inspect ${pt.fullLabel}`}
+                  accessibilityState={{ selected: idx === safeIndex }}
                 />
               ))}
             </View>
@@ -489,7 +509,9 @@ const styles = StyleSheet.create({
   },
   modeBtn: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    minHeight: 34,
+    justifyContent: 'center',
     borderRadius: 8,
   },
   modeBtnActive: {

@@ -1,4 +1,5 @@
 import type { RoutineBundle, RoutineItem, TransactionType } from '../services/database';
+import { isReservedTransferCategory } from '../types';
 
 export const WEEKDAYS = [1, 2, 3, 4, 5];
 export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
@@ -198,7 +199,8 @@ export function sanitizeRoutineItem(raw: any, fallbackIndex: number): RoutineIte
   const pocketId = typeof raw.pocketId === 'string' && raw.pocketId.trim()
     ? raw.pocketId.trim().slice(0, 120)
     : undefined;
-  const category = String(raw.category || 'Others').trim().slice(0, 60) || 'Others';
+  const rawCategory = String(raw.category || 'Others').trim().slice(0, 60) || 'Others';
+  const category = isReservedTransferCategory(rawCategory) ? 'Others' : rawCategory;
   const type: TransactionType = raw.type === 'income' ? 'income' : 'expense';
   const paymentMethod = String(raw.paymentMethod || 'QRIS').trim().slice(0, 60) || 'QRIS';
   const notes = typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 200) : '';
@@ -242,8 +244,14 @@ export function sanitizeRoutineBundle(raw: any, fallbackIndex: number = 0): Rout
       : 'Bus';
   const activeDays = normalizeActiveDays(raw.activeDays);
   const runHistoryDates = Array.isArray(raw.runHistoryDates)
-    ? raw.runHistoryDates
-        .filter((d: unknown): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    ? Array.from(
+        new Set<string>(
+          (raw.runHistoryDates as unknown[]).filter(
+            (d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d),
+          ),
+        ),
+      )
+        .sort((a, b) => b.localeCompare(a))
         .slice(0, 60)
     : [];
   const lastRunDate =

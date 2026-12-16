@@ -31,7 +31,7 @@ import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { Wallet, Pocket, CurrencyType } from '../../types';
-import { UpdateTransferFundsParams } from '../../services/database';
+import { InsufficientFundsError, UpdateTransferFundsParams } from '../../services/database';
 import {
   formatCurrency,
   formatCurrencyInput,
@@ -524,7 +524,17 @@ export const TransferModal = React.memo<TransferModalProps>(({
       }
       onClose();
     } catch (err: any) {
-      showAlert('Transfer Error', err.message || 'Failed to complete fund transfer.', undefined, 'error');
+      if (err instanceof InsufficientFundsError) {
+        const availLabel = formatCurrency(err.available, fromCurrency, privacyMode);
+        showAlert(
+          'Transfer Error',
+          `${err.message} Available: ${availLabel}`,
+          undefined,
+          'warning'
+        );
+      } else {
+        showAlert('Transfer Error', err?.message || 'Failed to complete fund transfer.', undefined, 'error');
+      }
     } finally {
       submittingRef.current = false;
       setSubmitting(false);

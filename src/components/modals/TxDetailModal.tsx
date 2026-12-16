@@ -131,7 +131,8 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   // Never inherit the previously viewed transaction's icon: fall back per render.
   const currentCategoryIcon =
     categoryIcon && categoryIcon !== 'HelpCircle' ? categoryIcon : 'CircleEllipsis';
-  const currentPocketName = useLastDefined(pocketName);
+  const livePocketName = latestTx ? (latestTx.pocketId ? pocketName || '' : '') : undefined;
+  const currentPocketName = useLastDefined(livePocketName) || undefined;
 
   // Receipt line items are loaded on demand (kept out of the global transaction list to save memory)
   const [loadedItems, setLoadedItems] = useState<{ txId: string; items: TransactionItem[] } | null>(

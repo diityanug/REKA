@@ -450,7 +450,11 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
                 }}
                 activeOpacity={0.8}
                 accessibilityRole="button"
-                accessibilityLabel={`Allocated balance, ${balance || '0'} ${currency}`}
+                accessibilityLabel={
+                  privacyMode
+                    ? `Allocated balance, hidden in privacy mode`
+                    : `Allocated balance, ${balance || '0'} ${currency}`
+                }
               >
                 <View style={styles.amountPrefixTag}>
                   <Text style={styles.amountPrefixTagText}>
@@ -464,7 +468,13 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
                   ]}
                   numberOfLines={1}
                 >
-                  {balance || (currency === 'IDR' ? '0' : '0.00')}
+                  {!balance
+                    ? currency === 'IDR'
+                      ? '0'
+                      : '0.00'
+                    : privacyMode
+                      ? '••••'
+                      : balance}
                 </Text>
               </TouchableOpacity>
 
@@ -492,7 +502,11 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
                 }}
                 activeOpacity={0.8}
                 accessibilityRole="button"
-                accessibilityLabel={`Target goal, ${target || 'none'} ${currency}`}
+                accessibilityLabel={
+                  privacyMode
+                    ? 'Target goal, hidden in privacy mode'
+                    : `Target goal, ${target || 'none'} ${currency}`
+                }
               >
                 <View style={styles.amountPrefixTag}>
                   <Text style={styles.amountPrefixTagText}>
@@ -506,7 +520,13 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
                   ]}
                   numberOfLines={1}
                 >
-                  {target || (currency === 'IDR' ? '0 (no target)' : '0.00 (no target)')}
+                  {!target
+                    ? currency === 'IDR'
+                      ? '0 (no target)'
+                      : '0.00 (no target)'
+                    : privacyMode
+                      ? '••••'
+                      : target}
                 </Text>
               </TouchableOpacity>
 

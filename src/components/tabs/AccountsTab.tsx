@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
-import { Plus, CreditCard, Layers, ArrowUpDown, FileText } from 'lucide-react-native';
+import { Plus, CreditCard, Layers, ArrowUpDown, FileText, List } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { Wallet, CurrencyType, AllocationPlan } from '../../types';
 import { AppHaptics } from '../../utils/haptics';
+import { getSetting, setSetting } from '../../services/database';
 import { AccountCardItem } from '../AccountCardItem';
 import { AllocationPlanCard } from '../AllocationPlanCard';
+import { AppleWalletStack } from '../AppleWalletStack';
 
 interface AccountsTabProps {
   wallets: Wallet[];
@@ -17,9 +19,8 @@ interface AccountsTabProps {
   onImportStatement?: () => void;
   onOpenManageOrder?: () => void;
   onCreateAllocationPlan: () => void;
+  onSelectAllocationPlan: (plan: AllocationPlan) => void;
   onEditAllocationPlan: (plan: AllocationPlan) => void;
-  onDuplicateAllocationPlan?: (plan: AllocationPlan) => void;
-  onApplyAllocationPlan?: (plan: AllocationPlan) => void;
 }
 
 export const AccountsTab = React.memo<AccountsTabProps>(({
@@ -32,10 +33,34 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
   onImportStatement,
   onOpenManageOrder,
   onCreateAllocationPlan,
+  onSelectAllocationPlan,
   onEditAllocationPlan,
-  onDuplicateAllocationPlan,
-  onApplyAllocationPlan,
 }) => {
+  const [viewMode, setViewMode] = useState<'stack' | 'list'>('stack');
+
+  useEffect(() => {
+    let cancelled = false;
+    getSetting('accounts_view_mode', 'stack')
+      .then((val) => {
+        if (!cancelled && (val === 'stack' || val === 'list')) {
+          setViewMode(val);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleToggleViewMode = () => {
+    AppHaptics.selection();
+    setViewMode((prev) => {
+      const next = prev === 'stack' ? 'list' : 'stack';
+      setSetting('accounts_view_mode', next).catch(() => {});
+      return next;
+    });
+  };
+
   return (
     <View>
       <View style={styles.bannerHeader}>
@@ -45,9 +70,23 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
       {/* Allocation Plans Section */}
       <View style={styles.sectionHeaderRow}>
         <View style={styles.titleWithIcon}>
-          <Layers size={16} color={Palette.primary} style={{ marginRight: 6 }} />
+          <Layers size={16} color={Palette.primary} style={{ marginRight: 8 }} />
           <Text style={styles.sectionHeaderTitle}>Allocation Plans</Text>
         </View>
+        {allocationPlans.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => {
+              AppHaptics.light();
+              onCreateAllocationPlan();
+            }}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Create new allocation plan"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Text style={styles.newPlanLink}>+ New</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {allocationPlans.length === 0 ? (
@@ -72,33 +111,66 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
           </View>
         </TouchableOpacity>
       ) : (
-        <View style={{ marginBottom: 14 }}>
+        <View style={styles.planListWrap}>
           {allocationPlans.map((plan) => (
             <AllocationPlanCard
               key={plan.id}
               plan={plan}
               activeCurrency={activeCurrency}
               privacyMode={privacyMode}
+              onPress={onSelectAllocationPlan}
               onEdit={onEditAllocationPlan}
-              onDuplicate={onDuplicateAllocationPlan}
-              onApply={onApplyAllocationPlan}
             />
           ))}
-          <TouchableOpacity
-            style={styles.addPlanBottomBtn}
-            onPress={() => {
-              AppHaptics.light();
-              onCreateAllocationPlan();
-            }}
-            activeOpacity={0.8}
-          >
-            <Plus size={15} color={Palette.primary} style={{ marginRight: 6 }} />
-            <Text style={styles.addPlanBottomBtnText}>Add Allocation Plan</Text>
-          </TouchableOpacity>
         </View>
       )}
 
-      {/* Add New Account & Manage Order Row (hidden when the empty state owns the CTA) */}
+      {/* Accounts Section Header (Macro-whitespace separates Plans vs Accounts) */}
+      <View style={[styles.sectionHeaderRow, styles.accountsSectionHeader]}>
+        <View style={styles.titleWithIcon}>
+          <CreditCard size={16} color={Palette.primary} style={{ marginRight: 8 }} />
+          <Text style={styles.sectionHeaderTitle}>Your Accounts</Text>
+        </View>
+        {wallets.length > 0 ? (
+          <View style={styles.accountsHeaderActions}>
+            <TouchableOpacity
+              style={styles.viewModeChip}
+              onPress={handleToggleViewMode}
+              activeOpacity={0.75}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Switch to ${viewMode === 'stack' ? 'list' : 'wallet stack'} view`}
+            >
+              {viewMode === 'stack' ? (
+                <List size={14} color={Palette.ink} style={{ marginRight: 4 }} />
+              ) : (
+                <Layers size={14} color={Palette.ink} style={{ marginRight: 4 }} />
+              )}
+              <Text style={styles.viewModeChipText}>
+                {viewMode === 'stack' ? 'List' : 'Stack'}
+              </Text>
+            </TouchableOpacity>
+            {wallets.length > 1 && onOpenManageOrder ? (
+              <TouchableOpacity
+                style={styles.reorderHeaderBtn}
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenManageOrder();
+                }}
+                activeOpacity={0.75}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityRole="button"
+                accessibilityLabel="Reorder accounts"
+              >
+                <ArrowUpDown size={14} color={Palette.muted} style={{ marginRight: 5 }} />
+                <Text style={styles.reorderHeaderText}>Reorder</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+
+      {/* Add New Account & Import Statement Row (hidden when the empty state owns the CTA) */}
       {wallets.length > 0 ? (
         <View style={styles.actionButtonGroup}>
           <TouchableOpacity
@@ -108,7 +180,7 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
             accessibilityRole="button"
             accessibilityLabel="Add new account"
           >
-            <Plus size={16} color={Palette.white} style={{ marginRight: 5 }} />
+            <Plus size={16} color={Palette.white} style={{ marginRight: 6 }} />
             <Text
               style={styles.addAccountBtnText}
               numberOfLines={1}
@@ -130,7 +202,7 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
               accessibilityRole="button"
               accessibilityLabel="Import e-Statement"
             >
-              <FileText size={15} color={Palette.ink} style={{ marginRight: 5 }} />
+              <FileText size={15} color={Palette.ink} style={{ marginRight: 6 }} />
               <Text
                 style={styles.statementActionBtnText}
                 numberOfLines={1}
@@ -139,21 +211,6 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
               >
                 e-Statement
               </Text>
-            </TouchableOpacity>
-          ) : null}
-
-          {wallets.length > 1 && onOpenManageOrder ? (
-            <TouchableOpacity
-              style={styles.manageOrderBtn}
-              onPress={() => {
-                AppHaptics.light();
-                onOpenManageOrder();
-              }}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel="Reorder accounts"
-            >
-              <ArrowUpDown size={16} color={Palette.ink} />
             </TouchableOpacity>
           ) : null}
         </View>
@@ -181,6 +238,12 @@ export const AccountsTab = React.memo<AccountsTabProps>(({
             <Text style={styles.emptyCtaBtnText}>Add Account</Text>
           </TouchableOpacity>
         </View>
+      ) : viewMode === 'stack' ? (
+        <AppleWalletStack
+          wallets={wallets}
+          privacyMode={privacyMode}
+          onOpenAccountDetail={onOpenAccountDetail}
+        />
       ) : (
         wallets.map((w) => (
           <AccountCardItem
@@ -200,7 +263,7 @@ AccountsTab.displayName = 'AccountsTab';
 
 const styles = StyleSheet.create({
   bannerHeader: {
-    marginBottom: 12,
+    marginBottom: 20,
   },
   bannerTitle: {
     ...Typography.editorialTitle,
@@ -211,8 +274,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: 8,
     marginBottom: 12,
+  },
+  accountsSectionHeader: {
+    marginTop: 12,
+    marginBottom: 14,
   },
   titleWithIcon: {
     flexDirection: 'row',
@@ -224,33 +290,57 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Palette.ink,
   },
-  addPlanBottomBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#FDF0ED',
-    borderWidth: 1,
-    borderColor: '#F2C9BD',
-    borderStyle: 'dashed',
-    borderRadius: 14,
-    paddingVertical: 12,
-    marginTop: 4,
-  },
-  addPlanBottomBtnText: {
-    ...Typography.body,
-    fontSize: 13,
+  newPlanLink: {
+    ...Typography.caption,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.primary,
+  },
+  planListWrap: {
+    marginBottom: 4,
+  },
+  accountsHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  viewModeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 8,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  viewModeChipText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  reorderHeaderBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  reorderHeaderText: {
+    ...Typography.caption,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Palette.muted,
   },
   emptyPlanBox: {
     backgroundColor: Palette.white,
     borderRadius: 16,
-    padding: 20,
+    padding: 24,
     alignItems: 'center',
     borderWidth: 1,
     borderColor: Palette.hairline,
     borderStyle: 'dashed',
-    marginBottom: 14,
+    marginBottom: 16,
   },
   emptyPlanIconCircle: {
     width: 44,
@@ -259,22 +349,22 @@ const styles = StyleSheet.create({
     backgroundColor: '#FDF0ED',
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 10,
+    marginBottom: 12,
   },
   emptyPlanTitle: {
     ...Typography.body,
-    fontSize: 14,
+    fontSize: 14.5,
     fontWeight: '700',
     color: Palette.ink,
-    marginBottom: 4,
+    marginBottom: 6,
   },
   emptyPlanDesc: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     color: Palette.muted,
     textAlign: 'center',
-    lineHeight: 17,
-    marginBottom: 14,
+    lineHeight: 18,
+    marginBottom: 16,
     paddingHorizontal: 8,
   },
   createPlanBadge: {
@@ -282,62 +372,50 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 14,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
   },
   createPlanBadgeText: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     color: Palette.white,
   },
   actionButtonGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
-    marginBottom: 14,
+    gap: 10,
+    marginBottom: 16,
   },
   addAccountBtn: {
     flex: 1,
     minWidth: 0,
-    height: 46,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    paddingHorizontal: 10,
+    paddingHorizontal: 14,
     borderRadius: 14,
   },
   statementActionBtn: {
-    height: 46,
+    height: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
     borderRadius: 14,
     flexShrink: 0,
   },
   statementActionBtnText: {
     ...Typography.body,
-    fontSize: 13,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.ink,
-  },
-  manageOrderBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
   },
   addAccountBtnText: {
     ...Typography.body,

@@ -6,6 +6,8 @@ import {
   ScrollView,
   StyleSheet,
   Keyboard,
+  useWindowDimensions,
+  Platform,
 } from 'react-native';
 import Svg, { Defs, LinearGradient, Stop, Rect } from 'react-native-svg';
 import { StableTextInput } from '../StableTextInput';
@@ -57,6 +59,9 @@ import { TransactionItemRow } from '../TransactionItemRow';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { AmountInputModal } from './AmountInputModal';
 import { CustomAlertModal } from '../CustomAlertModal';
+import { WalletCardVisual, CARD_ASPECT_RATIO } from '../WalletCardVisual';
+import { CardSkinPickerStrip } from '../CardSkinPickerStrip';
+import { resolveCardSkin } from '../../constants/cardSkins';
 
 const normalizeAccountType = (rawType?: string): AccountType => {
   const t = (rawType || '').toLowerCase();
@@ -68,16 +73,6 @@ const normalizeAccountType = (rawType?: string): AccountType => {
   return 'Bank';
 };
 
-const renderAccountTypeIcon = (rawType: string | undefined, size: number, color: string) => {
-  const t = (rawType || '').toLowerCase();
-  if (t === 'cash') return <Banknote size={size} color={color} />;
-  if (t === 'e-wallet' || t === 'ewallet') return <Smartphone size={size} color={color} />;
-  if (t === 'credit card') return <CreditCard size={size} color={color} />;
-  if (t === 'investment') return <TrendingUp size={size} color={color} />;
-  if (t === 'e-money' || t === 'emoney') return <ContactlessCardIcon size={size} color={color} />;
-  return <Building2 size={size} color={color} />;
-};
-
 interface AccountDetailModalProps {
   wallet: Wallet | null;
   pockets: Pocket[];
@@ -87,16 +82,17 @@ interface AccountDetailModalProps {
     walletId: string,
     newName: string,
     newType?: AccountType | string,
-    newAccountNumber?: string
-  ) => Promise<void> | void;
-  onAdjustWalletBalance: (walletId: string, newBalance: number) => Promise<void> | void;
+    newAccountNumber?: string,
+    newCardSkin?: string
+  ) => Promise<boolean | void> | void;
+  onAdjustWalletBalance: (walletId: string, newBalance: number) => Promise<boolean | void> | void;
   onImportStatement?: (w: Wallet) => void;
   onRenamePocket?: (
     pocketId: string,
     newName: string,
     newIcon?: string,
     newTargetAmount?: number
-  ) => Promise<void> | void;
+  ) => Promise<boolean | void> | void;
   onOpenAddPocket: (w: Wallet) => void;
   onAdjustPocket: (pocket: Pocket, w: Wallet) => void;
   onDirectAdjustPocketBalance?: (pocketId: string, newBalance: number) => Promise<void> | void;
@@ -231,6 +227,8 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const heroCardWidth = Math.max(240, Math.round(windowWidth - 40));
 
   // Keep the last viewed wallet while the sheet slides out (pockets/transactions are kept by the parent)
   const wallet = useLastDefined(propWallet);
@@ -241,6 +239,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [editName, setEditName] = useState<string>('');
   const [editType, setEditType] = useState<AccountType>('Bank');
   const [editAccountNumber, setEditAccountNumber] = useState<string>('');
+  const [editCardSkin, setEditCardSkin] = useState<string>('');
   const [showAdjustAmountModal, setShowAdjustAmountModal] = useState<boolean>(false);
   const [adjustingPocket, setAdjustingPocket] = useState<Pocket | null>(null);
   const lastAdjustingPocket = useLastDefined(adjustingPocket);
@@ -254,6 +253,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [pocketIconBoxWidth, setPocketIconBoxWidth] = useState<number>(0);
   const [visibleActivityCount, setVisibleActivityCount] = useState<number>(10);
   const savingRenameRef = useRef<boolean>(false);
+  const detailScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
   const accountNumberInputRef = useRef<React.ComponentRef<typeof StableTextInput>>(null);
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
@@ -290,7 +290,12 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     if (propWallet) {
       setEditName(propWallet.name);
       setEditType(normalizeAccountType(propWallet.type));
-      setEditAccountNumber(propWallet.accountNumber || '');
+      setEditAccountNumber(
+        propWallet.accountNumber && propWallet.accountNumber !== 'Main'
+          ? propWallet.accountNumber
+          : ''
+      );
+      setEditCardSkin(propWallet.cardSkin || '');
       setIsRenaming(false);
       setEditingPocketId(null);
       setAdjustingPocket(null);
@@ -343,8 +348,16 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     Keyboard.dismiss();
     savingRenameRef.current = true;
     try {
-      await onRenameWallet(wallet.id, trimmed, editType, editAccountNumber.trim());
-      setIsRenaming(false);
+      const ok = await onRenameWallet(
+        wallet.id,
+        trimmed,
+        editType,
+        editAccountNumber.trim(),
+        editCardSkin
+      );
+      if (ok !== false) {
+        setIsRenaming(false);
+      }
     } finally {
       savingRenameRef.current = false;
     }
@@ -365,9 +378,13 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     savingRenameRef.current = true;
     try {
       if (onRenamePocket) {
-        await onRenamePocket(pocketId, trimmed, pocketEditIcon, safeTarget);
+        const ok = await onRenamePocket(pocketId, trimmed, pocketEditIcon, safeTarget);
+        if (ok !== false) {
+          setEditingPocketId(null);
+        }
+      } else {
+        setEditingPocketId(null);
       }
-      setEditingPocketId(null);
     } finally {
       savingRenameRef.current = false;
     }
@@ -378,15 +395,36 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
     triggerSmoothLayout();
     if (isRenaming) {
       Keyboard.dismiss();
+      setIsRenaming(false);
     } else {
       setEditName(wallet.name);
       setEditType(normalizeAccountType(wallet.type));
-      setEditAccountNumber(wallet.accountNumber || '');
+      setEditAccountNumber(
+        wallet.accountNumber && wallet.accountNumber !== 'Main'
+          ? wallet.accountNumber
+          : ''
+      );
+      setEditCardSkin(wallet.cardSkin || '');
+      setIsRenaming(true);
+      requestAnimationFrame(() => {
+        detailScrollRef.current?.scrollTo({ y: 0, animated: true });
+      });
     }
-    setIsRenaming((prev) => !prev);
   };
 
-  const topWashHeight = 250 + insets.top;
+  const previewWallet = isRenaming
+    ? {
+        ...wallet,
+        name: editName.trim() || wallet.name,
+        type: editType,
+        accountNumber: editAccountNumber.trim(),
+        cardSkin: editCardSkin,
+      }
+    : wallet;
+  const activeSkin = resolveCardSkin(previewWallet);
+  const ambientTintColor = activeSkin.gradient[0] || wallet.color || Palette.primary;
+  const heroCardHeight = Math.round(heroCardWidth / CARD_ASPECT_RATIO);
+  const topWashHeight = Math.round(heroCardHeight * 0.92) + insets.top + 48;
   const isModalOpen = Boolean(propWallet);
 
   return (
@@ -397,13 +435,13 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       presentation="push"
       sheetStyle={styles.fullPageCanvas}
     >
-      {/* Subtle Warm Editorial Wash fading smoothly into REKA Canvas */}
+      {/* Hybrid Adaptive Wash: Tinted softly from active card skin, fading into neutral REKA Canvas */}
       <View pointerEvents="none" style={[styles.topWashWrap, { height: topWashHeight }]}>
         <Svg width="100%" height="100%" preserveAspectRatio="none">
           <Defs>
             <LinearGradient id="accountDetailTopWash" x1="0" y1="0" x2="0" y2="1">
-              <Stop offset="0" stopColor="#F5EAE0" stopOpacity="1" />
-              <Stop offset="0.58" stopColor="#F9F4ED" stopOpacity="0.7" />
+              <Stop offset="0" stopColor={ambientTintColor} stopOpacity="0.22" />
+              <Stop offset="0.55" stopColor={ambientTintColor} stopOpacity="0.08" />
               <Stop offset="1" stopColor={Palette.canvas} stopOpacity="0" />
             </LinearGradient>
           </Defs>
@@ -449,91 +487,65 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       </View>
 
       <KeyboardSafeContainer
+        scrollRef={detailScrollRef}
         contentContainerStyle={styles.scrollContent}
         extraBottomSpace={Math.max(insets.bottom, 20) + 24}
       >
-        {/* 1. Account Identity + Elevated Balance Card */}
+        {/* 1. Hybrid Hero: Authentic Card Visual + Neutral Main/Allocated Summary Strip */}
         <StaggeredReveal visible={isModalOpen} index={0}>
-          <View style={styles.heroCard}>
-            <View style={styles.heroIdentityRow}>
-              <View
-                style={[
-                  styles.accountAvatar,
-                  { backgroundColor: wallet.color || Palette.primary },
-                ]}
-              >
-                {renderAccountTypeIcon(wallet.type, 20, Palette.white)}
-              </View>
-              <View style={styles.heroIdentityTextCol}>
-                <Text style={styles.heroAccountName}>{walletDisplayName}</Text>
-                <View style={styles.heroMetaRow}>
-                  <Text style={styles.heroMetaType}>{wallet.type}</Text>
-                  {wallet.accountNumber ? (
-                    <>
-                      <Text style={styles.heroMetaDot}>·</Text>
-                      <Text style={styles.heroMetaNumber}>{wallet.accountNumber}</Text>
-                    </>
-                  ) : null}
-                </View>
-              </View>
+          <View style={styles.heroDeckWrap}>
+            <View style={styles.heroCardFrame}>
+              <WalletCardVisual
+                wallet={previewWallet}
+                width={heroCardWidth}
+                privacyMode={privacyMode}
+              />
             </View>
 
-            <View style={styles.heroBalanceBlock}>
-              <Text style={styles.heroBalanceLabel}>Total Balance</Text>
-              <Text
-                style={styles.heroBalanceValue}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.6}
-              >
-                {formatCurrency(wallet.balance, wallet.currency, privacyMode)}
-              </Text>
-            </View>
+            <View style={styles.allocationSummaryCard}>
+              <AnimatedProgressBar
+                percentage={allocatedPct}
+                fillColor={Palette.accentTeal}
+                trackColor={Palette.surfaceSoft}
+                height={6}
+                borderRadius={3}
+                style={styles.allocationTrack}
+              />
 
-            {/* Animated Allocation Proportion Track */}
-            <AnimatedProgressBar
-              percentage={allocatedPct}
-              fillColor={Palette.accentTeal}
-              trackColor={Palette.surfaceSoft}
-              height={6}
-              borderRadius={3}
-              style={styles.allocationTrack}
-            />
-
-            {/* Main vs Allocated Breakdown */}
-            <View style={styles.splitRow}>
-              <View style={styles.splitCol}>
-                <View style={styles.splitLabelRow}>
-                  <View style={[styles.splitDot, { backgroundColor: Palette.ink }]} />
-                  <Text style={styles.splitLabel}>Main Balance</Text>
-                </View>
-                <Text
-                  style={[styles.splitValue, isMainBalNegative && { color: Palette.error }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {formatCurrency(rawMainBal, wallet.currency, privacyMode)}
-                </Text>
-              </View>
-
-              <View style={styles.splitDivider} />
-
-              <View style={[styles.splitCol, { alignItems: 'flex-end' }]}>
-                <View style={styles.splitLabelRow}>
-                  <View style={[styles.splitDot, { backgroundColor: Palette.accentTeal }]} />
-                  <Text style={styles.splitLabel}>
-                    {`Allocated (${currentPockets.length})`}
+              <View style={styles.splitRow}>
+                <View style={styles.splitCol}>
+                  <View style={styles.splitLabelRow}>
+                    <View style={[styles.splitDot, { backgroundColor: Palette.ink }]} />
+                    <Text style={styles.splitLabel}>Main Balance</Text>
+                  </View>
+                  <Text
+                    style={[styles.splitValue, isMainBalNegative && { color: Palette.error }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {formatCurrency(rawMainBal, wallet.currency, privacyMode)}
                   </Text>
                 </View>
-                <Text
-                  style={[styles.splitValue, { color: '#1F7A54' }]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {formatCurrency(allocatedSum, wallet.currency, privacyMode)}
-                </Text>
+
+                <View style={styles.splitDivider} />
+
+                <View style={[styles.splitCol, { alignItems: 'flex-end' }]}>
+                  <View style={styles.splitLabelRow}>
+                    <View style={[styles.splitDot, { backgroundColor: Palette.accentTeal }]} />
+                    <Text style={styles.splitLabel}>
+                      {`Allocated (${currentPockets.length})`}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.splitValue, { color: '#1F7A54' }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {formatCurrency(allocatedSum, wallet.currency, privacyMode)}
+                  </Text>
+                </View>
               </View>
             </View>
           </View>
@@ -577,6 +589,16 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
               onSubmitEditing={() => accountNumberInputRef.current?.focus()}
               maxLength={40}
             />
+
+            <Text style={styles.editFieldLabel}>Card Design</Text>
+            <View style={{ marginBottom: 14 }}>
+              <CardSkinPickerStrip
+                selectedSkin={editCardSkin}
+                accountName={editName.trim() || wallet.name}
+                accountType={editType}
+                onSelectSkin={setEditCardSkin}
+              />
+            </View>
 
             <Text style={styles.editFieldLabel}>Note / Account Number</Text>
             <StableTextInput
@@ -1352,85 +1374,34 @@ const styles = StyleSheet.create({
     paddingTop: 4,
   },
 
-  // 1. Account Hero Card
-  heroCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 22,
-    padding: 18,
+  // 1. Hybrid Hero Card + Neutral Summary Strip
+  heroDeckWrap: {
+    marginBottom: 14,
+  },
+  heroCardFrame: {
+    borderRadius: 16,
     marginBottom: 12,
+    ...Platform.select({
+      ios: {
+        shadowColor: '#0F172A',
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.16,
+        shadowRadius: 14,
+      },
+      android: {
+        elevation: 6,
+      },
+    }),
+  },
+  allocationSummaryCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    padding: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    shadowColor: '#141413',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.04,
-    shadowRadius: 12,
-    elevation: 2,
-  },
-  heroIdentityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginBottom: 18,
-  },
-  accountAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  heroIdentityTextCol: {
-    flex: 1,
-  },
-  heroAccountName: {
-    ...Typography.heading,
-    fontSize: 18,
-    fontWeight: '700',
-    color: Palette.ink,
-    lineHeight: 22,
-  },
-  heroMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 5,
-    marginTop: 2,
-  },
-  heroMetaType: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  heroMetaDot: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.mutedSoft,
-  },
-  heroMetaNumber: {
-    ...Typography.code,
-    fontSize: 11.5,
-    color: Palette.muted,
-  },
-  heroBalanceBlock: {
-    marginBottom: 14,
-  },
-  heroBalanceLabel: {
-    ...Typography.label,
-    fontSize: 10.5,
-    color: Palette.muted,
-    marginBottom: 4,
-  },
-  heroBalanceValue: {
-    ...Typography.display,
-    fontSize: 30,
-    fontWeight: '700',
-    color: Palette.ink,
-    letterSpacing: -0.8,
   },
   allocationTrack: {
-    marginBottom: 14,
+    marginBottom: 12,
   },
   splitRow: {
     flexDirection: 'row',
