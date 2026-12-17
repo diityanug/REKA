@@ -20,12 +20,12 @@ function getMonthPair(base: Date, deltaMonths: number): { year: number; month: n
 /**
  * Generates a rich 6-month REKA backup JSON payload for stress-testing all UI screens in Expo Go (__DEV__ only).
  * Covers:
- * - 5 IDR & USD accounts with balances up to Rp 2.48 Miliar+ and $124,850+
+ * - 16 IDR & USD accounts showcasing 1:1 flagship cards (blu, Krom, SeaBank, Jago, BNI Batik), classic banks, e-wallets, e-money, Pegadaian Emas & Cash
  * - 6 Pockets showcasing KPR, Safe Vault, Gold, Personal, and Tax icons with large goals
  * - 100+ total transactions, with BCA Primary holding 55+ transactions alone
- * - Wide range of amounts: micro (Rp 7.500) -> millions -> hundreds of millions -> billions (Rp 1.850.000.000)
+ * - Wide range of amounts: micro (Rp 3.500) -> millions -> hundreds of millions -> billions (Rp 1.850.000.000)
  * - 6-Month Trend data, Payday Cycle boundary dates, Category Budgets, Same-Account & Cross-Account Transfers,
- *   and Partial Lent Receivable + Repayment.
+ *   Daily Routines, and Partial Lent Receivable + Repayment.
  */
 export function buildDevDummyBackupJson(): string {
   const now = new Date();
@@ -33,34 +33,15 @@ export function buildDevDummyBackupJson(): string {
 
   const wallets: Wallet[] = [
     {
-      id: 'w_dummy_bca',
-      name: 'BCA Primary',
+      id: 'w_dummy_wise',
+      name: 'Wise USD',
       type: 'Bank',
-      balance: 2485750000, // Rp 2.485.750.000 (2.48 Miliar)
-      currency: 'IDR',
-      color: '#2563EB',
-      accountNumber: '8820 4419',
+      balance: 124850.75,
+      currency: 'USD',
+      color: '#7C3AED',
+      accountNumber: 'US-9921',
+      cardSkin: 'generic_bank',
       sortOrder: 0,
-    },
-    {
-      id: 'w_dummy_mandiri',
-      name: 'Mandiri Business',
-      type: 'Bank',
-      balance: 1120400000, // Rp 1.120.400.000 (1.12 Miliar)
-      currency: 'IDR',
-      color: '#1D4ED8',
-      accountNumber: '1320 9901',
-      sortOrder: 1,
-    },
-    {
-      id: 'w_dummy_gopay',
-      name: 'GoPay',
-      type: 'E-Wallet',
-      balance: 4850000,
-      currency: 'IDR',
-      color: '#0D9488',
-      accountNumber: '0812-3456-7890',
-      sortOrder: 2,
     },
     {
       id: 'w_dummy_cash',
@@ -70,17 +51,162 @@ export function buildDevDummyBackupJson(): string {
       currency: 'IDR',
       color: '#D97706',
       accountNumber: '',
+      cardSkin: 'cash_leather',
+      sortOrder: 1,
+    },
+    {
+      id: 'w_dummy_pegadaian',
+      name: 'Pegadaian Gold Savings',
+      type: 'Investment',
+      balance: 142500000,
+      currency: 'IDR',
+      color: '#006838',
+      accountNumber: '12.48 gr',
+      cardSkin: 'pegadaian_emas',
+      sortOrder: 2,
+    },
+    {
+      id: 'w_dummy_tapcash',
+      name: 'BNI TapCash',
+      type: 'E-Money',
+      balance: 265000,
+      currency: 'IDR',
+      color: '#0066A4',
+      accountNumber: '7546 4412',
+      cardSkin: 'bni_tapcash',
       sortOrder: 3,
     },
     {
-      id: 'w_dummy_wise',
-      name: 'Wise USD',
-      type: 'Bank',
-      balance: 124850.75,
-      currency: 'USD',
-      color: '#7C3AED',
-      accountNumber: 'US-9921',
+      id: 'w_dummy_emoney',
+      name: 'Mandiri e-Money',
+      type: 'E-Money',
+      balance: 310000,
+      currency: 'IDR',
+      color: '#003E7E',
+      accountNumber: '6032 8821',
+      cardSkin: 'mandiri_emoney',
       sortOrder: 4,
+    },
+    {
+      id: 'w_dummy_flazz',
+      name: 'BCA Flazz Gen 2',
+      type: 'E-Money',
+      balance: 425000,
+      currency: 'IDR',
+      color: '#154C99',
+      accountNumber: '6013 1104',
+      cardSkin: 'bca_flazz_gen2',
+      sortOrder: 5,
+    },
+    {
+      id: 'w_dummy_dana',
+      name: 'DANA',
+      type: 'E-Wallet',
+      balance: 1780000,
+      currency: 'IDR',
+      color: '#0965B5',
+      accountNumber: '0812-3456-7890',
+      cardSkin: 'ewallet_dana',
+      sortOrder: 6,
+    },
+    {
+      id: 'w_dummy_ovo',
+      name: 'OVO Cash',
+      type: 'E-Wallet',
+      balance: 2150000,
+      currency: 'IDR',
+      color: '#5B3EB0',
+      accountNumber: '0812-3456-7890',
+      cardSkin: 'ewallet_ovo',
+      sortOrder: 7,
+    },
+    {
+      id: 'w_dummy_gopay',
+      name: 'GoPay',
+      type: 'E-Wallet',
+      balance: 4850000,
+      currency: 'IDR',
+      color: '#0D9488',
+      accountNumber: '0812-3456-7890',
+      cardSkin: 'ewallet_gopay',
+      sortOrder: 8,
+    },
+    {
+      id: 'w_dummy_mandiri',
+      name: 'Mandiri Business',
+      type: 'Bank',
+      balance: 1120400000, // Rp 1.120.400.000 (1.12 Miliar)
+      currency: 'IDR',
+      color: '#1D4ED8',
+      accountNumber: '1320 9901',
+      cardSkin: 'mandiri_bank',
+      sortOrder: 9,
+    },
+    {
+      id: 'w_dummy_bca',
+      name: 'BCA Primary',
+      type: 'Bank',
+      balance: 2485750000, // Rp 2.485.750.000 (2.48 Miliar)
+      currency: 'IDR',
+      color: '#2563EB',
+      accountNumber: '8820 4419',
+      cardSkin: 'bca_paspor_blue',
+      sortOrder: 10,
+    },
+    {
+      id: 'w_dummy_bni',
+      name: 'BNI Batik Visa',
+      type: 'Bank',
+      balance: 184500000,
+      currency: 'IDR',
+      color: '#C8320A',
+      accountNumber: '•••• 5678',
+      cardSkin: 'bni_bank',
+      sortOrder: 11,
+    },
+    {
+      id: 'w_dummy_jago',
+      name: 'Jago Digital',
+      type: 'Bank',
+      balance: 28900000,
+      currency: 'IDR',
+      color: '#FFAA00',
+      accountNumber: '•••• 7734',
+      cardSkin: 'jago_visa_yellow',
+      sortOrder: 12,
+    },
+    {
+      id: 'w_dummy_seabank',
+      name: 'SeaBank',
+      type: 'Bank',
+      balance: 32750000,
+      currency: 'IDR',
+      color: '#C8320A',
+      accountNumber: '•••• 9021',
+      cardSkin: 'seabank_id',
+      sortOrder: 13,
+    },
+    {
+      id: 'w_dummy_krom',
+      name: 'Krom Bank',
+      type: 'Bank',
+      balance: 48500000,
+      currency: 'IDR',
+      color: '#6B1CF2',
+      accountNumber: '•••• 4812',
+      cardSkin: 'krom_visa',
+      sortOrder: 14,
+    },
+    {
+      id: 'w_dummy_blu',
+      name: 'bluDebit Card',
+      type: 'Bank',
+      balance: 64200000,
+      currency: 'IDR',
+      color: '#1E2024',
+      accountNumber: 'Tabungan Utama · 8840',
+      cardSkin: 'blu_debit',
+      sortOrder: 15,
     },
   ];
 
@@ -733,6 +859,99 @@ export function buildDevDummyBackupJson(): string {
     lentParentTxId: 'tx_dummy_lent_parent',
   });
 
+  // Showcase transactions on flagship 1:1 accounts + Smart Auto-Icon commute modes
+  pushTx({
+    id: 'tx_dummy_krl',
+    walletId: 'w_dummy_flazz',
+    pocketId: '',
+    merchantName: 'KRL Commuter Line',
+    category: 'Transport',
+    type: 'expense',
+    amount: 5000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(16), 7, 45),
+    paymentMethod: 'E-Money',
+    notes: 'Tap stasiun berangkat kantor',
+  });
+  pushTx({
+    id: 'tx_dummy_mrt',
+    walletId: 'w_dummy_emoney',
+    pocketId: '',
+    merchantName: 'MRT Jakarta',
+    category: 'Transport',
+    type: 'expense',
+    amount: 8000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(16), 8, 25),
+    paymentMethod: 'E-Money',
+    notes: 'Lebak Bulus ke Dukuh Atas',
+  });
+  pushTx({
+    id: 'tx_dummy_parkir',
+    walletId: 'w_dummy_tapcash',
+    pocketId: '',
+    merchantName: 'Parkir Motor Stasiun',
+    category: 'Transport',
+    type: 'expense',
+    amount: 4000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(16), 18, 10),
+    paymentMethod: 'E-Money',
+    notes: 'Parkir harian stasiun',
+  });
+  pushTx({
+    id: 'tx_dummy_seabank_int',
+    walletId: 'w_dummy_seabank',
+    pocketId: '',
+    merchantName: 'Bunga Tabungan Harian',
+    category: 'Interest',
+    type: 'income',
+    amount: 145000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(14), 6, 0),
+    paymentMethod: 'Bank Transfer',
+    notes: 'Daily interest payout SeaBank',
+  });
+  pushTx({
+    id: 'tx_dummy_krom_coffee',
+    walletId: 'w_dummy_krom',
+    pocketId: '',
+    merchantName: 'Kopi Kenangan',
+    category: 'Coffee & Snacks',
+    type: 'expense',
+    amount: 32000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(15), 14, 15),
+    paymentMethod: 'QRIS',
+    notes: 'Iced Latte afternoon',
+  });
+  pushTx({
+    id: 'tx_dummy_blu_jago',
+    walletId: 'w_dummy_blu',
+    pocketId: '',
+    merchantName: 'Indomaret Point',
+    category: 'Shopping',
+    type: 'expense',
+    amount: 78500,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(15), 17, 40),
+    paymentMethod: 'Debit Card',
+    notes: 'Groceries & toiletries',
+  });
+  pushTx({
+    id: 'tx_dummy_pegadaian_buy',
+    walletId: 'w_dummy_pegadaian',
+    pocketId: '',
+    merchantName: 'Cicil Tabungan Emas 1gr',
+    category: 'Investments',
+    type: 'income',
+    amount: 1520000,
+    currency: 'IDR',
+    timestamp: makeLocalIso(curr.year, curr.month, dCurr(12), 10, 0),
+    paymentMethod: 'Bank Transfer',
+    notes: 'Top up saldo tabungan emas bulanan',
+  });
+
   // =========================================================================
   // DELETED-ACCOUNT (ARCHIVED) TEST CASES IN DECEMBER (Income, Expense, Transfer)
   // =========================================================================
@@ -876,15 +1095,62 @@ export function buildDevDummyBackupJson(): string {
     },
   ];
 
+  const sampleRoutines = [
+    {
+      id: 'routine_dummy_commute',
+      name: 'Work Commute',
+      icon: 'mci:train',
+      activeDays: [1, 2, 3, 4, 5],
+      items: [
+        {
+          id: 'ri_dummy_krl',
+          merchantName: 'KRL Commuter Line',
+          amount: 5000,
+          type: 'expense' as const,
+          category: 'Transport',
+          walletId: 'w_dummy_flazz',
+          pocketId: '',
+          paymentMethod: 'E-Money',
+          notes: 'Tap stasiun berangkat & pulang',
+        },
+        {
+          id: 'ri_dummy_mrt',
+          merchantName: 'MRT Jakarta',
+          amount: 8000,
+          type: 'expense' as const,
+          category: 'Transport',
+          walletId: 'w_dummy_emoney',
+          pocketId: '',
+          paymentMethod: 'E-Money',
+          notes: 'Dukuh Atas commute',
+        },
+        {
+          id: 'ri_dummy_parkir',
+          merchantName: 'Parkir Motor Stasiun',
+          amount: 4000,
+          type: 'expense' as const,
+          category: 'Transport',
+          walletId: 'w_dummy_tapcash',
+          pocketId: '',
+          paymentMethod: 'E-Money',
+          notes: 'Parkir harian stasiun',
+        },
+      ],
+      createdAt: new Date().toISOString(),
+    },
+  ];
+
   const payload: AppExportData = {
     version: 1,
     exportedAt: new Date().toISOString(),
     settings: {
       defaults_seeded_v1: '1',
       categories_v2_migrated: '1',
+      transport_icon_neutral_v1: '1',
       usd_idr_rate: '16200',
       budget_cycle_day: '1',
       budget_cycle_weekend_adjust: '1',
+      daily_routines_v1: JSON.stringify(sampleRoutines),
       allocation_plans_IDR: JSON.stringify(sampleAllocationPlansIdr),
       [`category_budgets_${curr.key}_IDR`]: JSON.stringify(sampleCatBudgetsIdr),
       [`monthly_budget_${curr.key}_IDR`]: String(totalBudgetIdr),

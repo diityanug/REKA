@@ -33,8 +33,9 @@ interface AppleWalletStackProps {
 /**
  * Overlapping Apple Wallet card deck built with normal-flow negative margins
  * so native Android & iOS touch hit-testing matches the visible 66pt strip 1:1.
- * - Single tap opens Account Details immediately.
- * - Long-press (320ms) opens a full-size 1:1 card preview overlay (Peek & Pop pattern).
+ * - Hybrid interaction: tapping stacked back cards opens the full 1:1 card preview
+ *   (second tap on the card or "Open Details" enters Account Details), while tapping
+ *   the already-exposed front card opens Account Details immediately (long-press to preview).
  */
 export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
   wallets,
@@ -95,6 +96,14 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
     setPreviewWalletId(null);
   }, []);
 
+  const openPreviewDetails = useCallback(() => {
+    const target = activePreviewWallet || displayPreviewWallet;
+    if (!previewVisible || !target) return;
+    AppHaptics.light();
+    closePreview();
+    onOpenAccountDetail(target);
+  }, [previewVisible, activePreviewWallet, displayPreviewWallet, closePreview, onOpenAccountDetail]);
+
   const handleBackPress = useCallback(() => {
     closePreview();
     return true;
@@ -111,15 +120,10 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
 
   if (wallets.length === 0) return null;
 
-  // Precompute subtle depth inset and exact card height per slot so each back card
-  // consistently reveals exactly CARD_PEEK_HEIGHT (66pt) above the next card.
-  const cardMetrics = wallets.map((_, idx) => {
-    const distFromFront = wallets.length - 1 - idx;
-    const horizontalInset = Math.min(distFromFront * 3, 12);
-    const width = Math.max(220, containerWidth - horizontalInset * 2);
-    const height = Math.round(width / CARD_ASPECT_RATIO);
-    return { horizontalInset, width, height };
-  });
+  // Keep every card in the deck full width (authentic Apple Wallet stack, no shrinking
+  // on upper cards) while revealing exactly CARD_PEEK_HEIGHT (66pt) per back card.
+  const cardWidth = Math.max(220, containerWidth);
+  const cardHeight = Math.round(cardWidth / CARD_ASPECT_RATIO);
 
   const previewCardWidth = Math.max(260, Math.min(Math.round(windowWidth - 36), 380));
   const backdropOpacity = previewAnim.interpolate({
@@ -137,9 +141,8 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
   return (
     <View onLayout={handleLayout} style={styles.wrapper}>
       {wallets.map((w, idx) => {
-        const { horizontalInset, width, height } = cardMetrics[idx];
-        const prevHeight = idx > 0 ? cardMetrics[idx - 1].height : 0;
-        const marginTop = idx === 0 ? 0 : -(prevHeight - CARD_PEEK_HEIGHT);
+        const marginTop = idx === 0 ? 0 : -(cardHeight - CARD_PEEK_HEIGHT);
+        const isFrontCard = idx === wallets.length - 1;
 
         return (
           <View
@@ -148,8 +151,7 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
               styles.cardSlot,
               {
                 marginTop,
-                marginHorizontal: horizontalInset,
-                height,
+                height: cardHeight,
                 zIndex: idx + 1,
                 ...Platform.select({
                   ios: {
@@ -172,7 +174,11 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
               delayLongPress={320}
               onPress={() => {
                 AppHaptics.light();
-                onOpenAccountDetail(w);
+                if (isFrontCard) {
+                  onOpenAccountDetail(w);
+                } else {
+                  setPreviewWalletId(w.id);
+                }
               }}
               onLongPress={() => {
                 AppHaptics.medium();
@@ -180,11 +186,15 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
               }}
               accessibilityRole="button"
               accessibilityLabel={`${w.name}, ${w.type}, ${w.currency}`}
-              accessibilityHint="Tap to open account details, press and hold to preview full card"
+              accessibilityHint={
+                isFrontCard
+                  ? 'Tap to open account details, press and hold to preview full card'
+                  : 'Tap to preview full card'
+              }
             >
               <WalletCardVisual
                 wallet={w}
-                width={width}
+                width={cardWidth}
                 privacyMode={privacyMode}
               />
             </ScalePressable>
@@ -254,13 +264,22 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
                 </TouchableOpacity>
               </View>
 
-              {/* Full 1:1 Card Visual */}
+              {/* Full 1:1 Card Visual (tap to open details) */}
               <View style={styles.previewCardShadow}>
-                <WalletCardVisual
-                  wallet={displayPreviewWallet}
-                  width={previewCardWidth}
-                  privacyMode={privacyMode}
-                />
+                <ScalePressable
+                  scaleTo={0.98}
+                  activeOpacity={0.95}
+                  onPress={openPreviewDetails}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open details for ${displayPreviewWallet.name}`}
+                  accessibilityHint="Tap to open account details"
+                >
+                  <WalletCardVisual
+                    wallet={displayPreviewWallet}
+                    width={previewCardWidth}
+                    privacyMode={privacyMode}
+                  />
+                </ScalePressable>
               </View>
 
               {/* Action Row: Prev/Next (if multi-card) + Open Details */}
@@ -288,12 +307,7 @@ export const AppleWalletStack = React.memo<AppleWalletStackProps>(({
 
                 <TouchableOpacity
                   style={styles.previewOpenBtn}
-                  onPress={() => {
-                    const target = activePreviewWallet || displayPreviewWallet;
-                    AppHaptics.light();
-                    closePreview();
-                    onOpenAccountDetail(target);
-                  }}
+                  onPress={openPreviewDetails}
                   activeOpacity={0.85}
                   accessibilityRole="button"
                   accessibilityLabel={`Open details for ${displayPreviewWallet.name}`}

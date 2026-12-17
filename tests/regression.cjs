@@ -770,13 +770,44 @@ async function main() {
     const visual = readRepo('src/components/WalletCardVisual.tsx');
     assert(visual.includes("privacyMode\n    ? '••••  ••••'"));
     assert(visual.includes('formatCurrency(wallet.balance, wallet.currency, privacyMode)'));
+    assert(visual.includes('CardBrandArtwork'));
+
+    const artworkSrc = readRepo('src/components/CardBrandArtwork.tsx');
+    for (const id of [
+      'krom_visa',
+      'seabank_id',
+      'blu_debit',
+      'jago_visa_yellow',
+      'bni_bank',
+      'pegadaian_emas',
+      'bca_flazz_gen2',
+      'bni_tapcash',
+      'mandiri_emoney',
+    ]) {
+      assert(artworkSrc.includes(`case '${id}':`), `Missing bespoke artwork handler for ${id}`);
+    }
+    assert.strictEqual(
+      (artworkSrc.match(/<Defs>/g) || []).length,
+      1,
+      'CardBrandArtwork must keep a single root <Defs> so react-native-svg Android resolves all gradients'
+    );
+    assert.strictEqual(skins.CARD_SKIN_REGISTRY.bni_bank.scheme, 'visa');
+    assert.strictEqual(skins.CARD_SKIN_REGISTRY.seabank_id.scheme, 'mastercard');
+    assert.strictEqual(skins.CARD_SKIN_REGISTRY.blu_debit.gradient[0], '#1E2024');
+    assert.strictEqual(skins.CARD_SKIN_REGISTRY.jago_visa_yellow.gradient[0], '#FFAA00');
+    assert.strictEqual(skins.CARD_SKIN_REGISTRY.pegadaian_emas.label, 'Pegadaian Gold Savings');
+    assert(visual.includes('GOLD SAVINGS'));
 
     const stackSrc = readRepo('src/components/AppleWalletStack.tsx');
     assert(stackSrc.includes('ScalePressable'));
     assert(stackSrc.includes('CARD_PEEK_HEIGHT'));
     assert(stackSrc.includes('marginTop'));
     assert(!stackSrc.includes('translateY'));
+    assert(!stackSrc.includes('horizontalInset'));
+    assert(stackSrc.includes('width={cardWidth}'));
     assert(stackSrc.includes('elevation: 3 + idx'));
+    assert(stackSrc.includes('isFrontCard'));
+    assert(stackSrc.includes('openPreviewDetails'));
     assert(stackSrc.includes('onLongPress'));
     assert(stackSrc.includes('delayLongPress={320}'));
     assert(stackSrc.includes('OverlayPortal'));
@@ -1326,6 +1357,82 @@ async function main() {
     assert(runRoutineSrc.includes('merchantName: item.merchantName'));
     assert(statementSrc.includes('merchantName: item.merchantName'));
     assert(appSrc.includes('merchantName: latestSelectedTx.merchantName'));
+  });
+
+  await test('Dev dummy showcase includes 1:1 accounts across Bank/E-Wallet/E-Money/Investment & valid invariants', async () => {
+    const skins = loadTsModule('src/constants/cardSkins.ts');
+    const dummyMod = loadTsModule('src/utils/devDummyData.ts', {});
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': {},
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    const parsed = JSON.parse(dummyMod.buildDevDummyBackupJson());
+    assert.strictEqual(parsed.wallets.length, 16, 'Expected 16 showcase wallets');
+
+    const walletIds = new Set();
+    const skinIds = new Set();
+    for (const w of parsed.wallets) {
+      assert(!walletIds.has(w.id), `Duplicate dummy wallet id ${w.id}`);
+      walletIds.add(w.id);
+      assert(skins.CARD_SKIN_REGISTRY[w.cardSkin], `Invalid cardSkin ${w.cardSkin}`);
+      skinIds.add(w.cardSkin);
+      assert(Number.isFinite(w.balance) && w.balance > 0, `Invalid balance on ${w.id}`);
+    }
+
+    // All 5 flagship 1:1 skins + Bank, E-Wallet, E-Money, Investment & Cash must be showcased
+    for (const expectedSkin of [
+      'krom_visa',
+      'seabank_id',
+      'blu_debit',
+      'jago_visa_yellow',
+      'bni_bank',
+      'bca_paspor_blue',
+      'mandiri_bank',
+      'ewallet_gopay',
+      'ewallet_ovo',
+      'ewallet_dana',
+      'bca_flazz_gen2',
+      'mandiri_emoney',
+      'bni_tapcash',
+      'pegadaian_emas',
+      'cash_leather',
+    ]) {
+      assert(skinIds.has(expectedSkin), `Missing showcase skin ${expectedSkin}`);
+    }
+
+    // Pocket allocations never exceed their parent wallet balance
+    const pocketTotalsByWallet = new Map();
+    for (const p of parsed.pockets) {
+      assert(walletIds.has(p.walletId), `Orphan dummy pocket walletId ${p.walletId}`);
+      pocketTotalsByWallet.set(
+        p.walletId,
+        (pocketTotalsByWallet.get(p.walletId) || 0) + p.balance
+      );
+    }
+    for (const [wId, total] of pocketTotalsByWallet.entries()) {
+      const parent = parsed.wallets.find((w) => w.id === wId);
+      assert(total <= parent.balance, `Pockets exceed balance on ${wId}`);
+    }
+
+    // Every transaction references an active dummy wallet or explicit archived deleted wallet
+    for (const tx of parsed.transactions) {
+      assert(
+        walletIds.has(tx.walletId) || String(tx.walletId).startsWith('w_dummy_deleted_'),
+        `Transaction ${tx.id} references unknown walletId ${tx.walletId}`
+      );
+    }
+
+    // Validate seeded routines via database allowlist validator
+    const validatedRoutines = dbMod.validateImportedSettingValue(
+      'daily_routines_v1',
+      parsed.settings.daily_routines_v1
+    );
+    assert(validatedRoutines, 'daily_routines_v1 failed database import validation');
+    const routines = JSON.parse(validatedRoutines);
+    assert.strictEqual(routines.length, 1);
+    assert.strictEqual(routines[0].items.length, 3);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

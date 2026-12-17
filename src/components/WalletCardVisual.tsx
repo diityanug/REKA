@@ -14,10 +14,13 @@ import { FontFamily, Typography } from '../theme/tokens';
 import { Wallet } from '../types';
 import { resolveCardSkin, CardSkinConfig, CardScheme } from '../constants/cardSkins';
 import { CARD_SKIN_ASSETS } from '../constants/cardSkinAssets';
+import { CardBrandArtwork } from './CardBrandArtwork';
 import { formatCurrency } from '../utils/formatters';
 
 export const CARD_ASPECT_RATIO = 1.586; // ISO/IEC 7810 ID-1 standard
 export const CARD_PEEK_HEIGHT = 66;
+const JAGO_LOGO_ASSET = require('../../assets/cards/logo_jago.png');
+const BLU_LOGO_ASSET = require('../../assets/cards/logo_blu.png');
 
 interface WalletCardVisualProps {
   wallet: Pick<Wallet, 'id' | 'name' | 'type' | 'balance' | 'currency' | 'color' | 'accountNumber' | 'cardSkin'>;
@@ -28,24 +31,59 @@ interface WalletCardVisualProps {
   style?: StyleProp<ViewStyle>;
 }
 
-function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
+function renderSchemeEmblem(
+  scheme: CardScheme,
+  skin: CardSkinConfig,
+  compactPreview = false
+) {
   if (scheme === 'mastercard') {
     return (
-      <Svg width={36} height={22} viewBox="0 0 36 22">
-        <Circle cx={13} cy={11} r={9} fill="#EB001B" fillOpacity={0.92} />
-        <Circle cx={23} cy={11} r={9} fill="#F79E1B" fillOpacity={0.92} />
+      <Svg
+        width={compactPreview ? 36 : 52}
+        height={compactPreview ? 22 : 32}
+        viewBox="0 0 52 32"
+      >
+        <Circle cx={19} cy={16} r={13.5} fill="#EB001B" />
+        <Circle cx={33} cy={16} r={13.5} fill="#F79E1B" />
+        <Path
+          d="M 26 4.46 A 13.5 13.5 0 0 1 26 27.54 A 13.5 13.5 0 0 1 26 4.46 Z"
+          fill="#FF5F00"
+        />
       </Svg>
     );
   }
   if (scheme === 'visa') {
     return (
-      <Text style={[styles.schemeVisaText, { color: skin.primaryText }]}>VISA</Text>
+      <Svg width={56} height={18} viewBox="0 0 64 21" fill="none">
+        {/* Authentic VISA italic wordmark with signature top-left V wing */}
+        <Path
+          d="M 0.4 1.6 L 9.8 1.6 C 10.6 1.6, 11.2 2.1, 11.5 2.9 L 13.7 13.6 L 18.8 1.6 L 24.4 1.6 L 15.8 19.6 L 10.4 19.6 L 5.6 5.2 C 4.2 4.1, 2.2 3.3, 0.2 2.9 Z"
+          fill={skin.primaryText}
+        />
+        <Path
+          d="M 26.8 1.6 L 32.0 1.6 L 28.6 19.6 L 23.4 19.6 Z"
+          fill={skin.primaryText}
+        />
+        <Path
+          d="M 45.8 2.2 L 44.8 6.4 C 43.2 5.6, 41.4 5.2, 39.8 5.2 C 38.0 5.2, 37.0 5.8, 36.8 6.8 C 36.6 7.8, 37.8 8.4, 39.9 9.2 C 43.2 10.5, 45.2 12.1, 44.6 15.2 C 43.9 18.6, 40.6 20.0, 36.2 20.0 C 33.8 20.0, 31.6 19.4, 30.2 18.7 L 31.3 14.3 C 32.9 15.2, 34.8 15.8, 36.8 15.8 C 38.6 15.8, 39.7 15.2, 39.9 14.1 C 40.1 13.1, 39.2 12.4, 37.1 11.6 C 33.9 10.4, 31.8 8.9, 32.4 5.9 C 33.1 2.5, 36.4 1.2, 40.5 1.2 C 42.8 1.2, 44.5 1.6, 45.8 2.2 Z"
+          fill={skin.primaryText}
+        />
+        <Path
+          d="M 55.2 1.6 L 60.4 1.6 L 63.4 19.6 L 58.4 19.6 L 57.9 16.4 L 51.3 16.4 L 49.9 19.6 L 44.6 19.6 L 55.2 1.6 Z M 56.8 6.5 L 53.0 12.6 L 57.5 12.6 L 56.8 6.5 Z"
+          fill={skin.primaryText}
+          fillRule="evenodd"
+        />
+      </Svg>
     );
   }
   if (scheme === 'gpn') {
     return (
       <View style={styles.schemeGpnPill}>
-        <View style={styles.schemeGpnDotRed} />
+        <Svg width={13} height={12} viewBox="0 0 16 14" fill="none">
+          <Path d="M1 3L8 1L7 5.5L2 7L1 3Z" fill="#DC2626" />
+          <Path d="M8 1L15 3L14 7L9 5.5L8 1Z" fill="#1D4ED8" />
+          <Path d="M3 8.5L8 6.5L13 8.5L8 13L3 8.5Z" fill="#1E3A8A" />
+        </Svg>
         <Text style={styles.schemePillTextDark}>GPN</Text>
       </View>
     );
@@ -58,11 +96,7 @@ function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
     );
   }
   if (scheme === 'tapcash') {
-    return (
-      <View style={styles.schemePill}>
-        <Text style={styles.schemePillTextDark}>TapCash</Text>
-      </View>
-    );
+    return null;
   }
   if (scheme === 'brizzi') {
     return (
@@ -81,7 +115,9 @@ function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
   if (scheme === 'emas') {
     return (
       <View style={[styles.schemeGoldBadge, { backgroundColor: skin.accentColor }]}>
-        <Text style={styles.schemeGoldText}>TABUNGAN EMAS</Text>
+        <Text style={styles.schemeGoldText}>
+          {skin.id === 'pegadaian_emas' ? 'GOLD SAVINGS' : 'INVESTMENT'}
+        </Text>
       </View>
     );
   }
@@ -102,9 +138,11 @@ function renderSchemeEmblem(scheme: CardScheme, skin: CardSkinConfig) {
   return null;
 }
 
-function renderEmvChip(isLightCard: boolean) {
-  const metalFill = isLightCard ? '#C9A23F' : '#E2C675';
-  const stroke = isLightCard ? '#7A5B14' : '#8A6F28';
+function renderEmvChip(tone: 'silver' | 'gold-dark' | 'gold-light') {
+  const metalFill =
+    tone === 'silver' ? '#D6DCE5' : tone === 'gold-dark' ? '#C9A23F' : '#E2C675';
+  const stroke =
+    tone === 'silver' ? '#7B8798' : tone === 'gold-dark' ? '#7A5B14' : '#8A6F28';
   return (
     <Svg width={36} height={26} viewBox="0 0 36 26">
       <Rect x={0.5} y={0.5} width={35} height={25} rx={5} fill={metalFill} stroke={stroke} strokeWidth={0.8} />
@@ -148,13 +186,20 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
     ? '••••  ••••'
     : hasCustomNumber
       ? rawAccNum
-      : skin.minimalFront
-        ? ''
-        : skin.issuerTag;
+      : '';
+  const headerSubtitle = hasCustomNumber ? maskedNumber : '';
 
   const isLeather = skin.finish === 'leather';
-  // Minimal digital-front cards (e.g. Jago Digital Yellow, e-wallets, transit, cash) omit EMV chips;
-  // physical numberless debit cards like bluDebit still retain their physical chip.
+  const chipTone: 'silver' | 'gold-dark' | 'gold-light' =
+    skin.id === 'blu_debit' ||
+    skin.id === 'bni_bank' ||
+    skin.id === 'bca_paspor_platinum'
+      ? 'silver'
+      : !skin.isDarkBackground
+        ? 'gold-dark'
+        : 'gold-light';
+
+  // Virtual passes/transit/cash omit EMV chips; physical debit cards keep theirs even when minimal-front.
   const showCardChip =
     !imageAsset &&
     !isLeather &&
@@ -164,7 +209,10 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
     skin.scheme !== 'tapcash' &&
     skin.scheme !== 'brizzi' &&
     skin.scheme !== 'emoney' &&
-    (!skin.minimalFront || skin.id === 'blu_debit');
+    (!skin.minimalFront ||
+      skin.id === 'blu_debit' ||
+      skin.id === 'seabank_id' ||
+      skin.id === 'jago_visa_yellow');
 
   const showContactless =
     !imageAsset &&
@@ -187,7 +235,7 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
         style,
       ]}
     >
-      {/* Layer 1: Official 1:1 Image Asset OR Procedural Surface */}
+      {/* Layer 1: Official Image Asset OR Stitched Leather OR Bespoke Brand Artwork */}
       {imageAsset ? (
         <>
           <Image
@@ -212,7 +260,7 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
             <Rect x={0} y={0} width={cardWidth} height={88} fill={`url(#${safeSvgId}_scrim)`} />
           </Svg>
         </>
-      ) : (
+      ) : isLeather ? (
         <Svg
           width={cardWidth}
           height={cardHeight}
@@ -226,95 +274,74 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
               <Stop offset="0.55" stopColor={skin.gradient[1]} />
               <Stop offset="1" stopColor={skin.gradient[2]} />
             </LinearGradient>
-            <LinearGradient id={`${safeSvgId}_sheen`} x1="0" y1="0" x2="0.8" y2="1">
-              <Stop offset="0" stopColor="#FFFFFF" stopOpacity={skin.isDarkBackground ? '0.08' : '0.18'} />
-              <Stop offset="0.5" stopColor="#FFFFFF" stopOpacity="0.02" />
-              <Stop offset="1" stopColor="#000000" stopOpacity={skin.isDarkBackground ? '0.14' : '0'} />
-            </LinearGradient>
           </Defs>
 
           <Rect x={0} y={0} width={cardWidth} height={cardHeight} fill={`url(#${safeSvgId}_bg)`} />
 
-          {isLeather ? (
-            <>
-              {/* Stitched Leather Wallet Surface (aligned with peek header boundary) */}
-              <Rect
-                x={0}
-                y={0}
-                width={cardWidth}
-                height={compactPreview ? 48 : CARD_PEEK_HEIGHT}
-                fill="#000000"
-                fillOpacity={0.14}
-              />
-              <Line
-                x1={0}
-                y1={compactPreview ? 48 : CARD_PEEK_HEIGHT}
-                x2={cardWidth}
-                y2={compactPreview ? 48 : CARD_PEEK_HEIGHT}
-                stroke="#1A0E0A"
-                strokeWidth={1.5}
-                strokeOpacity={0.6}
-              />
-              {/* Saddle-stitch inner border */}
-              <Rect
-                x={8}
-                y={8}
-                width={cardWidth - 16}
-                height={cardHeight - 16}
-                rx={11}
-                fill="none"
-                stroke={skin.accentColor}
-                strokeOpacity={0.5}
-                strokeWidth={1.25}
-                strokeDasharray="5,4"
-              />
-              {/* Right-side leather clasp tab + brass snap */}
-              <Rect
-                x={cardWidth - 36}
-                y={Math.round(cardHeight * 0.56)}
-                width={38}
-                height={26}
-                rx={13}
-                fill="#3E251B"
-                stroke={skin.accentColor}
-                strokeOpacity={0.4}
-                strokeWidth={1}
-              />
-              <Circle
-                cx={cardWidth - 21}
-                cy={Math.round(cardHeight * 0.56) + 13}
-                r={5.5}
-                fill={skin.accentSecondary || '#D4AF37'}
-              />
-              <Circle
-                cx={cardWidth - 22.5}
-                cy={Math.round(cardHeight * 0.56) + 11.5}
-                r={2}
-                fill="#FEF3C7"
-                fillOpacity={0.75}
-              />
-            </>
-          ) : (
-            <>
-              {/* Authentic geometric swoosh / foil sheen */}
-              <Path
-                d={`M ${cardWidth * 0.42} 0 C ${cardWidth * 0.58} ${cardHeight * 0.48}, ${cardWidth * 0.25} ${cardHeight * 0.72}, ${cardWidth * 0.14} ${cardHeight} L ${cardWidth} ${cardHeight} L ${cardWidth} 0 Z`}
-                fill={skin.accentColor}
-                fillOpacity={skin.id === 'jago_visa_yellow' ? 0.16 : 0.14}
-              />
-              {skin.accentSecondary ? (
-                <Circle
-                  cx={cardWidth * 0.88}
-                  cy={cardHeight * 0.86}
-                  r={cardHeight * 0.48}
-                  fill={skin.accentSecondary}
-                  fillOpacity={0.18}
-                />
-              ) : null}
-              <Rect x={0} y={0} width={cardWidth} height={cardHeight} fill={`url(#${safeSvgId}_sheen)`} />
-            </>
-          )}
+          {/* Stitched Leather Wallet Surface (aligned with peek header boundary) */}
+          <Rect
+            x={0}
+            y={0}
+            width={cardWidth}
+            height={compactPreview ? 48 : CARD_PEEK_HEIGHT}
+            fill="#000000"
+            fillOpacity={0.14}
+          />
+          <Line
+            x1={0}
+            y1={compactPreview ? 48 : CARD_PEEK_HEIGHT}
+            x2={cardWidth}
+            y2={compactPreview ? 48 : CARD_PEEK_HEIGHT}
+            stroke="#1A0E0A"
+            strokeWidth={1.5}
+            strokeOpacity={0.6}
+          />
+          {/* Saddle-stitch inner border */}
+          <Rect
+            x={8}
+            y={8}
+            width={cardWidth - 16}
+            height={cardHeight - 16}
+            rx={11}
+            fill="none"
+            stroke={skin.accentColor}
+            strokeOpacity={0.5}
+            strokeWidth={1.25}
+            strokeDasharray="5,4"
+          />
+          {/* Right-side leather clasp tab + brass snap */}
+          <Rect
+            x={cardWidth - 36}
+            y={Math.round(cardHeight * 0.56)}
+            width={38}
+            height={26}
+            rx={13}
+            fill="#3E251B"
+            stroke={skin.accentColor}
+            strokeOpacity={0.4}
+            strokeWidth={1}
+          />
+          <Circle
+            cx={cardWidth - 21}
+            cy={Math.round(cardHeight * 0.56) + 13}
+            r={5.5}
+            fill={skin.accentSecondary || '#D4AF37'}
+          />
+          <Circle
+            cx={cardWidth - 22.5}
+            cy={Math.round(cardHeight * 0.56) + 11.5}
+            r={2}
+            fill="#FEF3C7"
+            fillOpacity={0.75}
+          />
         </Svg>
+      ) : (
+        <CardBrandArtwork
+          skin={skin}
+          width={cardWidth}
+          height={cardHeight}
+          svgId={safeSvgId}
+        />
       )}
 
       {/* Layer 2: Apple Wallet Top 58pt Peek Header (Visible Even When Stacked) */}
@@ -337,17 +364,19 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
           >
             {displayName}
           </Text>
-          <Text
-            style={[
-              styles.peekTag,
-              { color: imageAsset ? 'rgba(255,255,255,0.82)' : skin.secondaryText },
-              compactPreview && { fontSize: 10, lineHeight: 13 },
-            ]}
-            numberOfLines={1}
-            ellipsizeMode="tail"
-          >
-            {isLeather ? 'Cash Wallet' : `${skin.brandWordmark} · ${wallet.type}`}
-          </Text>
+          {headerSubtitle ? (
+            <Text
+              style={[
+                styles.peekTag,
+                { color: imageAsset ? 'rgba(255,255,255,0.82)' : skin.secondaryText },
+                compactPreview && { fontSize: 10, lineHeight: 13 },
+              ]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
+              {headerSubtitle}
+            </Text>
+          ) : null}
         </View>
 
         <View style={styles.peekRight}>
@@ -369,7 +398,7 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
       {/* Layer 3: Lower Card Body (Revealed on front card or when pulled to focus) */}
       <View style={[styles.lowerBody, compactPreview && styles.lowerBodyCompact]}>
         <View style={styles.hardwareRow}>
-          {showCardChip ? renderEmvChip(!skin.isDarkBackground) : <View />}
+          {showCardChip ? renderEmvChip(chipTone) : <View />}
           {showContactless ? (
             <View style={{ marginLeft: showCardChip ? 10 : 0 }}>
               {renderContactlessWave(skin.primaryText)}
@@ -379,39 +408,33 @@ export const WalletCardVisual = React.memo<WalletCardVisualProps>(({
 
         <View style={styles.bottomFooterRow}>
           <View style={styles.bottomLeft}>
-            <Text
-              style={[
-                styles.cardNumberText,
-                { color: imageAsset ? 'rgba(255,255,255,0.9)' : skin.secondaryText },
-              ]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.82}
-            >
-              {maskedNumber}
-            </Text>
-            <View
-              style={[
-                styles.currencyChip,
-                {
-                  backgroundColor: skin.isDarkBackground || imageAsset
-                    ? 'rgba(255,255,255,0.16)'
-                    : 'rgba(0,0,0,0.08)',
-                },
-              ]}
-            >
-              <Text
+            {!imageAsset &&
+            (skin.id === 'jago_visa_yellow' || skin.id === 'jago_visa_purple') ? (
+              <Image
+                source={JAGO_LOGO_ASSET}
                 style={[
-                  styles.currencyChipText,
-                  { color: imageAsset ? '#FFFFFF' : skin.primaryText },
+                  styles.jagoLogo,
+                  compactPreview && styles.jagoLogoCompact,
+                  {
+                    tintColor:
+                      skin.id === 'jago_visa_yellow' ? '#141002' : '#FACC15',
+                  },
                 ]}
-              >
-                {wallet.currency}
-              </Text>
-            </View>
+                resizeMode="contain"
+              />
+            ) : !imageAsset && skin.id === 'blu_debit' ? (
+              <Image
+                source={BLU_LOGO_ASSET}
+                style={[
+                  styles.bluLogo,
+                  compactPreview && styles.bluLogoCompact,
+                ]}
+                resizeMode="contain"
+              />
+            ) : null}
           </View>
 
-          {!imageAsset ? renderSchemeEmblem(skin.scheme, skin) : null}
+          {!imageAsset ? renderSchemeEmblem(skin.scheme, skin, compactPreview) : null}
         </View>
       </View>
     </View>
@@ -512,31 +535,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  cardNumberText: {
-    ...Typography.code,
-    fontSize: 12,
-    fontWeight: '600',
-    letterSpacing: 0.4,
-    flexShrink: 1,
+  jagoLogo: {
+    width: 88,
+    height: 38,
+    marginBottom: -3,
   },
-  currencyChip: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-    flexShrink: 0,
+  jagoLogoCompact: {
+    width: 60,
+    height: 26,
+    marginBottom: -2,
   },
-  currencyChipText: {
-    ...Typography.code,
-    fontSize: 9.5,
-    fontWeight: '700',
-    includeFontPadding: false,
+  bluLogo: {
+    width: 54,
+    height: 24,
   },
-  schemeVisaText: {
-    fontFamily: FontFamily.sans,
-    fontSize: 18,
-    fontStyle: 'italic',
-    letterSpacing: 0.5,
-    fontWeight: '800',
+  bluLogoCompact: {
+    width: 38,
+    height: 17,
   },
   schemePill: {
     backgroundColor: 'rgba(255,255,255,0.92)',
@@ -554,12 +569,6 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
     borderColor: 'rgba(15,23,42,0.10)',
-  },
-  schemeGpnDotRed: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#DC2626',
   },
   schemePillTextDark: {
     fontFamily: FontFamily.sans,
