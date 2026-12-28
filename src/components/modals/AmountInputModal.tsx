@@ -41,6 +41,10 @@ export interface AmountInputModalProps {
   title?: string;
   subtitle?: string;
   initialAmount?: string;
+  /** Change this key while open to intentionally re-seed `initialAmount` (e.g. toggling adjustment mode). */
+  resetKey?: string | number;
+  /** Optional control rendered between the modal header and the display card. */
+  headerAccessory?: React.ReactNode;
   currency: CurrencyType;
   maxDigits?: number;
   /** Allow confirming a zero amount (budget / remove flows). Defaults to false. */
@@ -54,6 +58,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
   title = 'Set Amount',
   subtitle,
   initialAmount = '',
+  resetKey,
+  headerAccessory,
   currency,
   maxDigits = currency === 'IDR' ? 13 : 9,
   allowZero = false,
@@ -85,7 +91,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
     }).start();
   }, [pasteAnim]);
 
-  useSyncOnChange([visible], () => {
+  useSyncOnChange([visible, resetKey], () => {
     if (visible) {
       let nextRaw = '0';
       if (initialAmount) {
@@ -352,6 +358,8 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={[styles.sheetContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
       >
+        {headerAccessory ? headerAccessory : null}
+
         {/* Interactive Display Card with Native Cursor, Paste & Live Math Preview */}
         <View
           style={[

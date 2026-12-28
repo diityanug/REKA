@@ -86,6 +86,12 @@ interface AccountDetailModalProps {
     newCardSkin?: string
   ) => Promise<boolean | void> | void;
   onAdjustWalletBalance: (walletId: string, newBalance: number) => Promise<boolean | void> | void;
+  onReconcileWalletBalance?: (
+    walletId: string,
+    targetBalance: number,
+    mode: 'main' | 'total',
+    options?: { logTransaction?: boolean; notes?: string }
+  ) => Promise<boolean | void> | void;
   onImportStatement?: (w: Wallet) => void;
   onRenamePocket?: (
     pocketId: string,
@@ -225,6 +231,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   privacyMode,
   onRenameWallet,
   onAdjustWalletBalance,
+  onReconcileWalletBalance,
   onImportStatement,
   onRenamePocket,
   onOpenAddPocket,
@@ -252,6 +259,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
   const [editAccountNumber, setEditAccountNumber] = useState<string>('');
   const [editCardSkin, setEditCardSkin] = useState<string>('');
   const [showAdjustAmountModal, setShowAdjustAmountModal] = useState<boolean>(false);
+  const [adjustMode, setAdjustMode] = useState<'main' | 'total'>('main');
   const [adjustingPocket, setAdjustingPocket] = useState<Pocket | null>(null);
   const lastAdjustingPocket = useLastDefined(adjustingPocket);
   const [editingPocketId, setEditingPocketId] = useState<string | null>(null);
@@ -311,6 +319,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
       setEditingPocketId(null);
       setAdjustingPocket(null);
       setShowAdjustAmountModal(false);
+      setAdjustMode('main');
       setShowPocketTargetModal(false);
       setVisibleActivityCount(10);
     }
@@ -733,6 +742,7 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
               onPress={() => {
                 AppHaptics.light();
                 setIsRenaming(false);
+                setAdjustMode(allocatedSum > 0.005 ? 'main' : 'total');
                 setShowAdjustAmountModal(true);
               }}
               accessibilityRole="button"
@@ -1217,14 +1227,79 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
 
       <AmountInputModal
         visible={showAdjustAmountModal}
-        title="Adjust Account Balance"
-        subtitle={`Reconcile actual balance for ${walletDisplayName}`}
-        initialAmount={formatCurrencyNumberForInput(wallet.balance, wallet.currency)}
+        title={
+          allocatedSum > 0.005
+            ? adjustMode === 'main'
+              ? 'Adjust Main Balance'
+              : 'Adjust Total Balance'
+            : 'Adjust Account Balance'
+        }
+        subtitle={
+          allocatedSum > 0.005
+            ? adjustMode === 'main'
+              ? `Unallocated free balance for ${walletDisplayName}`
+              : `Total balance including pockets for ${walletDisplayName}`
+            : `Reconcile actual balance for ${walletDisplayName}`
+        }
+        resetKey={allocatedSum > 0.005 ? adjustMode : 'total'}
+        initialAmount={
+          allocatedSum > 0.005 && adjustMode === 'main'
+            ? formatCurrencyNumberForInput(Math.max(0, rawMainBal), wallet.currency)
+            : formatCurrencyNumberForInput(wallet.balance, wallet.currency)
+        }
+        headerAccessory={
+          allocatedSum > 0.005 ? (
+            <View style={styles.adjustModeWrap}>
+              <View style={styles.adjustModeRow}>
+                {(
+                  [
+                    { key: 'main' as const, label: 'Main (Unallocated)' },
+                    { key: 'total' as const, label: 'Total Account' },
+                  ] as const
+                ).map((opt) => {
+                  const active = adjustMode === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[styles.adjustModeBtn, active && styles.adjustModeBtnActive]}
+                      onPress={() => {
+                        if (adjustMode === opt.key) return;
+                        AppHaptics.selection();
+                        setAdjustMode(opt.key);
+                      }}
+                      activeOpacity={0.78}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                    >
+                      <Text
+                        style={[styles.adjustModeText, active && styles.adjustModeTextActive]}
+                        numberOfLines={1}
+                      >
+                        {opt.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              <Text style={styles.adjustModeHint} numberOfLines={2}>
+                {adjustMode === 'main'
+                  ? `Pockets stay ${formatCurrency(allocatedSum, wallet.currency, privacyMode)}. Enter actual bank main balance.`
+                  : `Includes ${formatCurrency(allocatedSum, wallet.currency, privacyMode)} allocated in pockets.`}
+              </Text>
+            </View>
+          ) : undefined
+        }
         currency={wallet.currency}
         allowZero
         onConfirm={async (_str, num) => {
+          const effectiveMode: 'main' | 'total' = allocatedSum > 0.005 ? adjustMode : 'total';
           setShowAdjustAmountModal(false);
-          if (allocatedSum > 0 && num < allocatedSum - (wallet.currency === 'USD' ? 0.0001 : 0)) {
+          const eps = wallet.currency === 'USD' ? 0.0001 : 0;
+          if (
+            effectiveMode === 'total' &&
+            allocatedSum > 0.005 &&
+            num < allocatedSum - eps
+          ) {
             showAlert(
               'Balance Below Allocated Pockets',
               `${formatCurrency(allocatedSum, wallet.currency, privacyMode)} is allocated inside pockets in "${walletDisplayName}". Release funds from pockets first before setting the account balance below ${formatCurrency(allocatedSum, wallet.currency, privacyMode)}.`,
@@ -1233,21 +1308,91 @@ export const AccountDetailModal: React.FC<AccountDetailModalProps> = ({
             );
             return;
           }
-          // Overwriting a balance is destructive: always confirm the new value
-          showAlert(
-            'Update Balance',
-            `Set "${walletDisplayName}" balance to ${formatCurrency(num, wallet.currency, privacyMode)}? This replaces the current balance.`,
-            [
-              { text: 'Cancel', style: 'cancel' },
-              {
-                text: 'Update',
-                onPress: async () => {
-                  await onAdjustWalletBalance(wallet.id, num);
+
+          const nextMain =
+            effectiveMode === 'main'
+              ? roundCurrencyAmount(num, wallet.currency)
+              : roundCurrencyAmount(num - allocatedSum, wallet.currency);
+          const nextTotal =
+            effectiveMode === 'main'
+              ? roundCurrencyAmount(allocatedSum + nextMain, wallet.currency)
+              : roundCurrencyAmount(num, wallet.currency);
+          const delta = roundCurrencyAmount(nextTotal - wallet.balance, wallet.currency);
+
+          if (Math.abs(delta) <= eps) {
+            showAlert(
+              'No Change',
+              `${walletDisplayName} ${effectiveMode === 'main' && allocatedSum > 0.005 ? 'main balance' : 'balance'} is already ${formatCurrency(effectiveMode === 'main' && allocatedSum > 0.005 ? nextMain : nextTotal, wallet.currency, privacyMode)}.`,
+              undefined,
+              'info'
+            );
+            return;
+          }
+
+          const deltaStr = privacyMode
+            ? '••••••'
+            : delta > 0
+              ? `+${formatCurrency(delta, wallet.currency)}`
+              : `-${formatCurrency(Math.abs(delta), wallet.currency)}`;
+
+          const message =
+            allocatedSum > 0.005
+              ? effectiveMode === 'main'
+                ? `Main Balance: ${formatCurrency(rawMainBal, wallet.currency, privacyMode)} → ${formatCurrency(nextMain, wallet.currency, privacyMode)} (${deltaStr})\nTotal Account: ${formatCurrency(wallet.balance, wallet.currency, privacyMode)} → ${formatCurrency(nextTotal, wallet.currency, privacyMode)}\n\nPockets stay ${formatCurrency(allocatedSum, wallet.currency, privacyMode)}.`
+                : `Total Account: ${formatCurrency(wallet.balance, wallet.currency, privacyMode)} → ${formatCurrency(nextTotal, wallet.currency, privacyMode)} (${deltaStr})\nMain Balance: ${formatCurrency(rawMainBal, wallet.currency, privacyMode)} → ${formatCurrency(nextMain, wallet.currency, privacyMode)}\n\nPockets stay ${formatCurrency(allocatedSum, wallet.currency, privacyMode)}.`
+              : `${walletDisplayName}: ${formatCurrency(wallet.balance, wallet.currency, privacyMode)} → ${formatCurrency(nextTotal, wallet.currency, privacyMode)} (${deltaStr})`;
+
+          const runAdjust = async (logTransaction: boolean) => {
+            if (onReconcileWalletBalance) {
+              await onReconcileWalletBalance(wallet.id, num, effectiveMode, {
+                logTransaction,
+              });
+            } else {
+              await onAdjustWalletBalance(wallet.id, nextTotal);
+            }
+          };
+
+          if (onReconcileWalletBalance) {
+            showAlert(
+              effectiveMode === 'main' && allocatedSum > 0.005
+                ? 'Update Main Balance'
+                : 'Update Balance',
+              `${message}\n\nLog the difference as a${delta > 0 ? 'n income' : 'n expense'} transaction in History & Analytics?`,
+              [
+                {
+                  text: delta > 0 ? 'Adjust & Log Income' : 'Adjust & Log Expense',
+                  style: 'default',
+                  onPress: async () => {
+                    await runAdjust(true);
+                  },
                 },
-              },
-            ],
-            'confirm'
-          );
+                {
+                  text: 'Adjust Only',
+                  style: 'secondary',
+                  onPress: async () => {
+                    await runAdjust(false);
+                  },
+                },
+                { text: 'Cancel', style: 'cancel' },
+              ],
+              'confirm'
+            );
+          } else {
+            showAlert(
+              'Update Balance',
+              message,
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'Update',
+                  onPress: async () => {
+                    await runAdjust(false);
+                  },
+                },
+              ],
+              'confirm'
+            );
+          }
         }}
         onClose={() => setShowAdjustAmountModal(false)}
       />
@@ -2034,5 +2179,50 @@ const styles = StyleSheet.create({
   pocketIconPlaceholder: {
     width: 42,
     height: 42,
+  },
+  adjustModeWrap: {
+    marginBottom: 12,
+  },
+  adjustModeRow: {
+    flexDirection: 'row',
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 12,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+  },
+  adjustModeBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  adjustModeBtnActive: {
+    backgroundColor: Palette.white,
+    shadowColor: Palette.ink,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.08,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  adjustModeText: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  adjustModeTextActive: {
+    color: Palette.ink,
+    fontWeight: '700',
+  },
+  adjustModeHint: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Palette.muted,
+    marginTop: 6,
+    textAlign: 'center',
   },
 });

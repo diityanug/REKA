@@ -1244,9 +1244,20 @@ async function main() {
     assert(pocketBills && pocketBills.icons.length >= 40, 'Pocket Bills group must include utilities & living icons');
     assert(pocketTravel && pocketTravel.icons.length >= 30, 'Pocket Travel group must include expanded transit icons');
 
+    assert(
+      routinesMod.ROUTINE_EXPENSE_ICONS.length > 0 && routinesMod.ROUTINE_INCOME_ICONS.length > 0,
+      'ROUTINE_EXPENSE_ICONS and ROUTINE_INCOME_ICONS must both be non-empty'
+    );
+    assert.strictEqual(
+      new Set(routinesMod.ROUTINE_ICONS).size,
+      routinesMod.ROUTINE_ICONS.length,
+      'ROUTINE_ICONS contains duplicate keys across Expense and Income groups'
+    );
     for (const ic of routinesMod.ROUTINE_ICONS) {
       if (ic.startsWith('mci:')) {
-        assert(iconMod.MCI_ICON_MAP[ic], `Routine icon missing in MCI_ICON_MAP: ${ic}`);
+        const entry = iconMod.MCI_ICON_MAP[ic];
+        assert(entry, `Routine icon missing in MCI_ICON_MAP: ${ic}`);
+        assert(mciGlyphs[entry.glyph] !== undefined, `Invalid MaterialCommunityIcons glyph "${entry.glyph}"`);
       } else {
         assert(iconMod.ICON_MAP[ic], `Routine icon missing in ICON_MAP: ${ic}`);
       }
@@ -1433,6 +1444,147 @@ async function main() {
     const routines = JSON.parse(validatedRoutines);
     assert.strictEqual(routines.length, 1);
     assert.strictEqual(routines[0].items.length, 3);
+  });
+
+  await test('Routine item IDs never collide on duplicate/remount & legacy duplicate IDs auto-heal', () => {
+    const dbMocks = {
+      'expo-sqlite': {},
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    };
+    const routinesMod = loadTsModule('src/utils/routines.ts', dbMocks);
+    const dbMod = loadTsModule('src/services/database.ts', dbMocks);
+
+    // 1. Unique generator avoids existing IDs and never collides across rapid calls
+    const generated = new Set(['ritem_dup_2', 'ritem_add_2']);
+    for (let i = 0; i < 40; i++) {
+      const nextId = routinesMod.createUniqueRoutineItemId(generated, 'ritem_dup');
+      assert.ok(nextId.startsWith('ritem_dup_'));
+      assert.ok(!generated.has(nextId), `Colliding ID generated: ${nextId}`);
+      generated.add(nextId);
+    }
+
+    // 2. sanitizeRoutineBundle auto-heals previously persisted colliding item IDs
+    const rawCollidedBundle = {
+      id: 'routine_commute',
+      name: 'Work Commute',
+      icon: 'Bus',
+      activeDays: [],
+      items: [
+        { id: 'ritem_dup_2', merchantName: 'KRL Pergi', amount: 6000, type: 'expense', category: 'Transport', walletId: 'w_1', paymentMethod: 'E-Money' },
+        { id: 'ritem_dup_2', merchantName: 'KRL Pulang', amount: 8000, type: 'expense', category: 'Transport', walletId: 'w_1', paymentMethod: 'E-Money' },
+        { id: 'ritem_dup_2', merchantName: 'Parkir', amount: 10000, type: 'expense', category: 'Transport', walletId: 'w_1', paymentMethod: 'QRIS' },
+      ],
+    };
+    const sanitizedBundle = routinesMod.sanitizeRoutineBundle(rawCollidedBundle, 0);
+    assert(sanitizedBundle, 'sanitizeRoutineBundle returned null');
+    assert.strictEqual(sanitizedBundle.items.length, 3);
+    const bundleIds = sanitizedBundle.items.map((it) => it.id);
+    assert.strictEqual(new Set(bundleIds).size, 3, `Expected 3 unique IDs, got ${bundleIds.join(', ')}`);
+    assert.strictEqual(bundleIds[0], 'ritem_dup_2');
+    assert.strictEqual(bundleIds[1], 'ritem_dup_2__2');
+    assert.strictEqual(bundleIds[2], 'ritem_dup_2__3');
+
+    // 3. database.sanitizeDailyRoutines also deduplicates persisted colliding item IDs deterministically
+    const dbSanitized = dbMod.sanitizeDailyRoutines([rawCollidedBundle]);
+    assert.strictEqual(dbSanitized.length, 1);
+    assert.deepStrictEqual(
+      dbSanitized[0].items.map((it) => it.id),
+      ['ritem_dup_2', 'ritem_dup_2__2', 'ritem_dup_2__3']
+    );
+
+    // 4. RoutineModal must not regress to a resetting counter ref for item IDs
+    const routineModalSrc = readRepo('src/components/modals/RoutineModal.tsx');
+    assert(!routineModalSrc.includes('itemSeqRef'), 'RoutineModal must not use resetting itemSeqRef');
+    assert(routineModalSrc.includes('createUniqueRoutineItemId'));
+    assert(routineModalSrc.includes('resolveUniqueRoutineItemId'));
+  });
+
+  await test('reconcileWalletBalance computes main/total modes atomically & logs non-transfer adjustment tx', async () => {
+    const dbState = {
+      wallet: { balance: 721243, currency: 'IDR', type: 'Bank' },
+      allocated: 500000,
+      inserted: [],
+      updates: [],
+    };
+    const fakeDb = {
+      execAsync: async () => {},
+      getAllAsync: async () => [],
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getFirstAsync: async (sql) => {
+        if (sql.includes('FROM wallets')) return { ...dbState.wallet };
+        if (sql.includes('FROM pockets')) return { total: dbState.allocated };
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('UPDATE wallets SET balance')) {
+          dbState.wallet.balance = args[0];
+          dbState.updates.push({ sql, args });
+        } else if (sql.includes('INSERT INTO transactions')) {
+          dbState.inserted.push({ sql, args });
+        }
+      },
+    };
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // 1. Main mode: bank unallocated 231.321 vs current 221.243 (with 500.000 in pockets)
+    const resInc = await dbMod.reconcileWalletBalance('w_1', 231321, 'main', {
+      logTransaction: true,
+    });
+    assert.strictEqual(resInc.allocated, 500000);
+    assert.strictEqual(resInc.oldMain, 221243);
+    assert.strictEqual(resInc.newMain, 231321);
+    assert.strictEqual(resInc.newTotal, 731321);
+    assert.strictEqual(resInc.delta, 10078);
+    assert.strictEqual(dbState.wallet.balance, 731321);
+    assert(resInc.loggedTxId && dbState.inserted.length === 1);
+    const incArgs = dbState.inserted[0].args;
+    assert.strictEqual(incArgs[2], 'Balance Adjustment'); // merchant_name
+    assert.strictEqual(incArgs[3], 'Others'); // category (not Transfer)
+    assert.strictEqual(incArgs[4], 'income'); // type
+    assert.strictEqual(incArgs[5], 10078); // amount
+    assert.strictEqual(incArgs[8], 'Bank Transfer'); // payment_method (not exact 'Transfer')
+    assert(!incArgs[9].includes('231321') && !incArgs[9].includes('731321'), 'Notes must stay privacy-safe');
+
+    // 2. Main mode decrease with logTransaction: true logs expense
+    const resExp = await dbMod.reconcileWalletBalance('w_1', 200000, 'main', {
+      logTransaction: true,
+    });
+    assert.strictEqual(resExp.delta, -31321);
+    assert.strictEqual(dbState.wallet.balance, 700000);
+    assert.strictEqual(dbState.inserted.length, 2);
+    const expArgs = dbState.inserted[1].args;
+    assert.strictEqual(expArgs[4], 'expense');
+    assert.strictEqual(expArgs[5], 31321);
+
+    // 3. Main mode with logTransaction: false updates wallet only
+    const resNoLog = await dbMod.reconcileWalletBalance('w_1', 250000, 'main', {
+      logTransaction: false,
+    });
+    assert.strictEqual(resNoLog.newTotal, 750000);
+    assert.strictEqual(resNoLog.loggedTxId, undefined);
+    assert.strictEqual(dbState.inserted.length, 2);
+
+    // 4. Total mode still blocks going below allocated pocket funds
+    await assert.rejects(
+      () => dbMod.reconcileWalletBalance('w_1', 400000, 'total'),
+      /allocated pocket funds/
+    );
+
+    // 5. No-op delta with logTransaction: true does not insert a zero-amount tx
+    const resZero = await dbMod.reconcileWalletBalance('w_1', 250000, 'main', {
+      logTransaction: true,
+    });
+    assert.strictEqual(resZero.delta, 0);
+    assert.strictEqual(resZero.loggedTxId, undefined);
+    assert.strictEqual(dbState.inserted.length, 2);
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

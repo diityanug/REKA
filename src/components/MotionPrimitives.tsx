@@ -236,62 +236,78 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
     progress.stopAnimation();
     slideOffset.stopAnimation();
 
+    let cancelled = false;
+    let activeAnim: Animated.CompositeAnimation | null = null;
+    let rafId: number | null = null;
+
     if (active) {
       slideOffset.setValue(transitionDir === 0 ? 0 : transitionDir > 0 ? 14 : -14);
       progress.setValue(0);
-      const enterAnim = Animated.parallel([
-        Animated.timing(progress, {
-          toValue: 1,
-          duration: 195,
-          easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-          useNativeDriver: true,
-        }),
-        Animated.timing(slideOffset, {
-          toValue: 0,
-          duration: 215,
-          easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-          useNativeDriver: true,
-        }),
-      ]);
-      enterAnim.start(({ finished }) => {
-        if (finished && wasActiveRef.current) {
-          setIsTransitioning(false);
-        }
+      rafId = requestAnimationFrame(() => {
+        if (cancelled || !wasActiveRef.current) return;
+        activeAnim = Animated.parallel([
+          Animated.timing(progress, {
+            toValue: 1,
+            duration: 215,
+            easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+            useNativeDriver: true,
+          }),
+          Animated.timing(slideOffset, {
+            toValue: 0,
+            duration: 235,
+            easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+            useNativeDriver: true,
+          }),
+        ]);
+        activeAnim.start(({ finished }) => {
+          if (finished && !cancelled && wasActiveRef.current) {
+            setIsTransitioning(false);
+          }
+        });
       });
-      return () => {
-        enterAnim.stop();
-      };
     } else {
       const exitTargetX = transitionDir === 0 ? 0 : transitionDir > 0 ? -10 : 10;
-      const exitAnim = Animated.parallel([
-        Animated.timing(progress, {
-          toValue: 0,
-          duration: 150,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(slideOffset, {
-          toValue: exitTargetX,
-          duration: 155,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]);
-      exitAnim.start(({ finished }) => {
-        if (finished && !wasActiveRef.current) {
-          setIsTransitioning(false);
-          setRenderVisible(false);
-        }
+      rafId = requestAnimationFrame(() => {
+        if (cancelled || wasActiveRef.current) return;
+        activeAnim = Animated.parallel([
+          Animated.timing(progress, {
+            toValue: 0,
+            duration: 160,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(slideOffset, {
+            toValue: exitTargetX,
+            duration: 170,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]);
+        activeAnim.start(({ finished }) => {
+          if (finished && !cancelled && !wasActiveRef.current) {
+            setIsTransitioning(false);
+            setRenderVisible(false);
+          }
+        });
       });
-      return () => {
-        exitAnim.stop();
-      };
     }
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      if (activeAnim) {
+        activeAnim.stop();
+      }
+    };
   }, [active, transitionDir, progress, slideOffset]);
 
   return (
     <Animated.View
       pointerEvents={active ? 'auto' : 'none'}
+      accessibilityElementsHidden={!active}
+      importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
       needsOffscreenAlphaCompositing={isTransitioning}
       renderToHardwareTextureAndroid={isTransitioning}
       shouldRasterizeIOS={isTransitioning}
@@ -299,7 +315,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
         styles.tabPaneBase,
         !renderVisible && styles.tabPaneHidden,
         {
-          zIndex: active ? 2 : 1,
+          zIndex: active ? 2 : renderVisible ? 1 : 0,
           opacity: progress,
           transform: [{ translateX: slideOffset }],
         },
@@ -565,7 +581,7 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.canvas,
   },
   tabPaneHidden: {
-    display: 'none',
+    opacity: 0,
   },
   progressTrack: {
     width: '100%',

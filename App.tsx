@@ -2222,6 +2222,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         privacyMode={privacyMode}
         onRenameWallet={finance.handleRenameWallet}
         onAdjustWalletBalance={finance.handleAdjustWalletBalance}
+        onReconcileWalletBalance={finance.handleReconcileWalletBalance}
         onImportStatement={(w) => handlePickStatement(w)}
         onRenamePocket={finance.handleRenamePocket}
         onOpenAddPocket={modals.openAddPocketForWallet}

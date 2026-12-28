@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -35,9 +35,12 @@ import {
 } from '../../types';
 import { PAYMENT_METHODS } from '../../constants/presets';
 import {
-  ROUTINE_ICONS,
+  ROUTINE_EXPENSE_ICONS,
+  ROUTINE_INCOME_ICONS,
   ROUTINE_TEMPLATES,
   RoutineTemplate,
+  createUniqueRoutineItemId,
+  resolveUniqueRoutineItemId,
 } from '../../utils/routines';
 import {
   formatCurrency,
@@ -152,8 +155,6 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     [expenseCategories, incomeCategories]
   );
 
-  const itemSeqRef = useRef<number>(1);
-
   const createEmptyItem = useCallback(
     (seed?: Partial<DraftRoutineItem>, explicitId?: string): DraftRoutineItem => {
       const wId =
@@ -167,7 +168,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
           : '';
       const nextType: TransactionType = seed?.type === 'income' ? 'income' : 'expense';
       return {
-        id: explicitId || 'ritem_draft_1',
+        id: explicitId || createUniqueRoutineItemId(undefined, 'ritem_draft'),
         merchantName: '',
         amountStr: '',
         type: nextType,
@@ -245,6 +246,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     if (routine) {
       setName(routine.name);
       setIcon(routine.icon || 'Bus');
+      const seenLoadedIds = new Set<string>();
       const drafts: DraftRoutineItem[] = routine.items.map((it) => {
         const w = walletById.get(it.walletId);
         const curr: CurrencyType = w?.currency || activeCurrency;
@@ -255,7 +257,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
           (c) => c.name.toLowerCase() === (it.category || '').trim().toLowerCase()
         );
         return {
-          id: it.id,
+          id: resolveUniqueRoutineItemId(it.id, seenLoadedIds),
           merchantName: it.merchantName,
           amountStr: it.amount > 0 ? formatCurrencyNumberForInput(it.amount, curr, maxDigits) : '',
           type: itemType,
@@ -291,13 +293,15 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       const wId = defaultWallet?.id || '';
       const curr: CurrencyType = defaultWallet?.currency || 'IDR';
       const maxDigits = curr === 'IDR' ? 13 : 9;
-      const seqBase = (itemSeqRef.current += 100);
-      const nextItems: DraftRoutineItem[] = tpl.items.map((t, idx) => {
+      const usedTplIds = new Set<string>();
+      const nextItems: DraftRoutineItem[] = tpl.items.map((t) => {
         // Scale IDR defaults cleanly if user's active default wallet is USD
         const amt =
           curr === 'USD' ? Math.max(1, Math.round((t.amount / 16000) * 100) / 100) : t.amount;
+        const nextId = createUniqueRoutineItemId(usedTplIds, `ritem_tpl_${tpl.key}`);
+        usedTplIds.add(nextId);
         return {
-          id: `ritem_tpl_${tpl.key}_${seqBase + idx}`,
+          id: nextId,
           merchantName: t.merchantName,
           amountStr: formatCurrencyNumberForInput(amt, curr, maxDigits),
           type: t.type,
@@ -327,8 +331,11 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     AppHaptics.light();
     Keyboard.dismiss();
     const last = items[items.length - 1];
-    itemSeqRef.current += 1;
-    const nextItem = createEmptyItem(last, `ritem_add_${itemSeqRef.current}`);
+    const nextId = createUniqueRoutineItemId(
+      items.map((it) => it.id),
+      'ritem_add'
+    );
+    const nextItem = createEmptyItem(last, nextId);
     setEditingItemDraft(nextItem);
     setEditingItemIsNew(true);
     setInsertAfterItemId(null);
@@ -349,10 +356,12 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     }
     AppHaptics.selection();
     Keyboard.dismiss();
-    itemSeqRef.current += 1;
     const cloned: DraftRoutineItem = {
       ...source,
-      id: `ritem_dup_${itemSeqRef.current}`,
+      id: createUniqueRoutineItemId(
+        items.map((it) => it.id),
+        'ritem_dup'
+      ),
     };
     setEditingItemDraft(cloned);
     setEditingItemIsNew(true);
@@ -386,13 +395,17 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 
     if (editingItemIsNew) {
       setItems((prev) => {
+        const existingIds = new Set(prev.map((it) => it.id));
+        const safeDraft: DraftRoutineItem = existingIds.has(cleanDraft.id)
+          ? { ...cleanDraft, id: createUniqueRoutineItemId(existingIds, 'ritem') }
+          : cleanDraft;
         if (insertAfterItemId) {
           const idx = prev.findIndex((it) => it.id === insertAfterItemId);
           if (idx >= 0) {
-            return [...prev.slice(0, idx + 1), cleanDraft, ...prev.slice(idx + 1)];
+            return [...prev.slice(0, idx + 1), safeDraft, ...prev.slice(idx + 1)];
           }
         }
-        return [...prev, cleanDraft];
+        return [...prev, safeDraft];
       });
     } else {
       setItems((prev) => prev.map((it) => (it.id === cleanDraft.id ? cleanDraft : it)));
@@ -444,6 +457,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     }
 
     const builtItems: RoutineItem[] = [];
+    const seenSaveIds = new Set<string>();
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const mName = it.merchantName.trim();
@@ -466,7 +480,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       }
 
       builtItems.push({
-        id: it.id,
+        id: resolveUniqueRoutineItemId(it.id, seenSaveIds),
         merchantName: mName,
         amount: parsed,
         type: it.type,
@@ -585,12 +599,13 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
           />
 
           <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Icon</Text>
+          <Text style={styles.iconGroupLabel}>Expense</Text>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.iconRow}
           >
-            {ROUTINE_ICONS.map((iconName) => {
+            {ROUTINE_EXPENSE_ICONS.map((iconName) => {
               const selected = icon === iconName;
               return (
                 <TouchableOpacity
@@ -602,13 +617,48 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                   }}
                   activeOpacity={0.78}
                   accessibilityRole="button"
-                  accessibilityLabel={`Select ${iconName} icon`}
+                  accessibilityLabel={`Select ${iconName} expense icon`}
                   accessibilityState={{ selected }}
                 >
                   <CategoryIcon
                     name={iconName}
                     size={18}
                     color={selected ? Palette.white : Palette.ink}
+                  />
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+
+          <Text style={[styles.iconGroupLabel, styles.iconGroupLabelIncome]}>Income</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.iconRow}
+          >
+            {ROUTINE_INCOME_ICONS.map((iconName) => {
+              const selected = icon === iconName;
+              return (
+                <TouchableOpacity
+                  key={iconName}
+                  style={[
+                    styles.iconBtn,
+                    styles.iconBtnIncome,
+                    selected && styles.iconBtnIncomeActive,
+                  ]}
+                  onPress={() => {
+                    AppHaptics.selection();
+                    setIcon(iconName);
+                  }}
+                  activeOpacity={0.78}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Select ${iconName} income icon`}
+                  accessibilityState={{ selected }}
+                >
+                  <CategoryIcon
+                    name={iconName}
+                    size={18}
+                    color={selected ? Palette.white : Palette.success}
                   />
                 </TouchableOpacity>
               );
@@ -1531,6 +1581,19 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
+  iconGroupLabel: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '700',
+    color: Palette.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+    marginBottom: 6,
+  },
+  iconGroupLabelIncome: {
+    color: Palette.success,
+    marginTop: 10,
+  },
   iconRow: {
     gap: 8,
     paddingVertical: 2,
@@ -1548,6 +1611,14 @@ const styles = StyleSheet.create({
   iconBtnActive: {
     backgroundColor: Palette.primary,
     borderColor: Palette.primary,
+  },
+  iconBtnIncome: {
+    backgroundColor: Palette.tintIncome,
+    borderColor: Palette.tintIncomeBorder,
+  },
+  iconBtnIncomeActive: {
+    backgroundColor: Palette.success,
+    borderColor: Palette.success,
   },
   itemsHeaderRow: {
     flexDirection: 'row',

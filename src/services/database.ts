@@ -1233,14 +1233,65 @@ export async function updateWalletName(
   });
 }
 
-export async function adjustWalletBalance(id: string, newBalance: number): Promise<void> {
+export interface ReconcileWalletBalanceOptions {
+  logTransaction?: boolean;
+  merchantName?: string;
+  category?: string;
+  notes?: string;
+  paymentMethod?: string;
+}
+
+export interface ReconcileWalletBalanceResult {
+  oldTotal: number;
+  newTotal: number;
+  oldMain: number;
+  newMain: number;
+  allocated: number;
+  delta: number;
+  loggedTxId?: string;
+}
+
+function inferAdjustmentPaymentMethod(walletType?: string): string {
+  const t = (walletType || '').trim().toLowerCase();
+  if (t === 'cash') return 'Cash';
+  if (t === 'e-wallet' || t === 'ewallet') return 'E-Wallet';
+  if (t === 'e-money' || t === 'emoney') return 'E-Money';
+  if (t === 'credit card') return 'Credit Card';
+  return 'Bank Transfer';
+}
+
+/**
+ * Atomically reconciles either the wallet's unallocated main balance (`mode: 'main'`,
+ * keeping allocated pocket balances untouched) or the full wallet balance (`mode: 'total'`).
+ * Optionally logs the computed delta as an income/expense transaction in the same SQLite
+ * transaction so History and Analytics stay in sync.
+ */
+export async function reconcileWalletBalance(
+  id: string,
+  targetBalance: number,
+  mode: 'main' | 'total' = 'total',
+  options?: ReconcileWalletBalanceOptions
+): Promise<ReconcileWalletBalanceResult> {
   const db = await getDatabase();
-  if (!Number.isFinite(newBalance) || newBalance < 0) {
+  if (!Number.isFinite(targetBalance) || targetBalance < 0) {
     throw new Error('Balance must be a valid non-negative number.');
   }
+  let result: ReconcileWalletBalanceResult = {
+    oldTotal: 0,
+    newTotal: 0,
+    oldMain: 0,
+    newMain: 0,
+    allocated: 0,
+    delta: 0,
+  };
+
   await withSerializedTransaction(db, async () => {
-    const wallet = await db.getFirstAsync<{ currency: CurrencyType }>(
-      'SELECT currency FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+    const wallet = await db.getFirstAsync<{
+      balance: number;
+      currency: CurrencyType;
+      type: string;
+    }>(
+      'SELECT balance, currency, type FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
       id
     );
     if (!wallet) throw new Error('Account not found.');
@@ -1249,18 +1300,80 @@ export async function adjustWalletBalance(id: string, newBalance: number): Promi
       'SELECT COALESCE(SUM(balance), 0) AS total FROM pockets WHERE wallet_id = ?',
       id
     );
-    const allocated = Number(allocatedRow?.total) || 0;
-    const roundedBalance = roundForCurrency(newBalance, wallet.currency);
+    const allocated = roundForCurrency(Number(allocatedRow?.total) || 0, wallet.currency);
+    const oldTotal = roundForCurrency(Number(wallet.balance) || 0, wallet.currency);
+    const oldMain = roundForCurrency(oldTotal - allocated, wallet.currency);
 
-    if (allocated > 0.005 && roundedBalance < allocated - 0.005) {
-      throw new InsufficientFundsError(
-        'allocate',
-        allocated,
-        'Balance cannot be lower than allocated pocket funds. Release pocket funds first.'
-      );
+    let newTotal: number;
+    let newMain: number;
+    if (mode === 'main') {
+      newMain = roundForCurrency(targetBalance, wallet.currency);
+      newTotal = roundForCurrency(allocated + newMain, wallet.currency);
+    } else {
+      newTotal = roundForCurrency(targetBalance, wallet.currency);
+      if (allocated > 0.005 && newTotal < allocated - 0.005) {
+        throw new InsufficientFundsError(
+          'allocate',
+          allocated,
+          'Balance cannot be lower than allocated pocket funds. Release pocket funds first.'
+        );
+      }
+      newMain = roundForCurrency(newTotal - allocated, wallet.currency);
     }
-    await db.runAsync('UPDATE wallets SET balance = ? WHERE id = ?', roundedBalance, id);
+
+    const delta = roundForCurrency(newTotal - oldTotal, wallet.currency);
+    await db.runAsync('UPDATE wallets SET balance = ? WHERE id = ?', newTotal, id);
+
+    let loggedTxId: string | undefined;
+    const eps = wallet.currency === 'USD' ? 0.0001 : 0;
+    if (options?.logTransaction && Math.abs(delta) > eps) {
+      const txType: TransactionType = delta > 0 ? 'income' : 'expense';
+      const absAmount = roundForCurrency(Math.abs(delta), wallet.currency);
+      const txId = `tx_adj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const merchantName =
+        (options.merchantName || 'Balance Adjustment').trim().slice(0, 120) || 'Balance Adjustment';
+      const rawCat = (options.category || 'Others').trim().slice(0, 60);
+      const category = rawCat && !isReservedTransferCategory(rawCat) ? rawCat : 'Others';
+      const rawMethod = (options.paymentMethod || '').trim().slice(0, 60);
+      const paymentMethod =
+        rawMethod && rawMethod.toLowerCase() !== 'transfer'
+          ? rawMethod
+          : inferAdjustmentPaymentMethod(wallet.type);
+      // Avoid embedding raw balance numbers inside notes so privacy mode never leaks amounts
+      const notes =
+        (
+          options.notes ||
+          (mode === 'main' ? 'Reconciled main balance' : 'Reconciled total balance')
+        )
+          .trim()
+          .slice(0, 500);
+
+      await db.runAsync(
+        `INSERT INTO transactions
+         (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, is_lent, lent_to, lent_repaid_amount, lent_status)
+         VALUES (?, ?, '', ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, '', 0, '', 0, 'settled')`,
+        txId,
+        id,
+        merchantName,
+        category,
+        txType,
+        absAmount,
+        wallet.currency,
+        new Date().toISOString(),
+        paymentMethod,
+        notes
+      );
+      loggedTxId = txId;
+    }
+
+    result = { oldTotal, newTotal, oldMain, newMain, allocated, delta, loggedTxId };
   });
+
+  return result;
+}
+
+export async function adjustWalletBalance(id: string, newBalance: number): Promise<void> {
+  await reconcileWalletBalance(id, newBalance, 'total');
 }
 
 export async function deleteWallet(id: string): Promise<void> {
@@ -3469,10 +3582,11 @@ export function sanitizeDailyRoutines(raw: unknown): RoutineBundle[] {
     const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
     if (!id || !name || !isSafeObjectKey(id) || !Array.isArray(obj.items)) continue;
     const rawItems: RoutineItem[] = [];
+    const seenItemIds = new Set<string>();
     for (const it of obj.items.slice(0, 100)) {
       if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
       const itemObj = it as Record<string, unknown>;
-      const itemId = typeof itemObj.id === 'string' ? itemObj.id.trim().slice(0, 120) : '';
+      const rawItemId = typeof itemObj.id === 'string' ? itemObj.id.trim().slice(0, 120) : '';
       const merchantName =
         typeof itemObj.merchantName === 'string'
           ? itemObj.merchantName.trim().slice(0, 120)
@@ -3481,8 +3595,8 @@ export function sanitizeDailyRoutines(raw: unknown): RoutineBundle[] {
         typeof itemObj.walletId === 'string' ? itemObj.walletId.trim().slice(0, 120) : '';
       const amountNum = Number(itemObj.amount);
       if (
-        !itemId ||
-        !isSafeObjectKey(itemId) ||
+        !rawItemId ||
+        !isSafeObjectKey(rawItemId) ||
         !merchantName ||
         !walletId ||
         !Number.isFinite(amountNum) ||
@@ -3491,6 +3605,16 @@ export function sanitizeDailyRoutines(raw: unknown): RoutineBundle[] {
       ) {
         continue;
       }
+      let itemId = rawItemId;
+      if (seenItemIds.has(itemId)) {
+        let suffix = 2;
+        itemId = `${rawItemId.slice(0, 110)}__${suffix}`;
+        while (seenItemIds.has(itemId)) {
+          suffix += 1;
+          itemId = `${rawItemId.slice(0, 110)}__${suffix}`;
+        }
+      }
+      seenItemIds.add(itemId);
       const pocketId =
         typeof itemObj.pocketId === 'string' && itemObj.pocketId.trim()
           ? itemObj.pocketId.trim().slice(0, 120)

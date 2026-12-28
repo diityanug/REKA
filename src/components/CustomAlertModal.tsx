@@ -22,7 +22,7 @@ import { OverlayPortal, useOverlayLayer } from './OverlayHost';
 export interface AlertButton {
   text: string;
   onPress?: () => void;
-  style?: 'default' | 'cancel' | 'destructive';
+  style?: 'default' | 'secondary' | 'cancel' | 'destructive';
 }
 
 export type AlertType = 'info' | 'warning' | 'error' | 'success' | 'confirm';
@@ -213,14 +213,20 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
                 >
                   {buttons.map((btn, index) => {
                     const isCancel = btn.style === 'cancel';
+                    const isSecondary = btn.style === 'secondary';
                     const isDestructive = btn.style === 'destructive';
 
                     let btnBg = Palette.surfaceSoft;
                     let textCol = Palette.ink;
+                    let borderColor: string | undefined;
 
                     if (isDestructive) {
                       btnBg = Palette.error;
                       textCol = Palette.white;
+                    } else if (isSecondary) {
+                      btnBg = Palette.white;
+                      textCol = Palette.ink;
+                      borderColor = Palette.hairline;
                     } else if (!isCancel) {
                       btnBg = Palette.primary;
                       textCol = Palette.white;
@@ -232,6 +238,7 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
                         style={[
                           styles.button,
                           { backgroundColor: btnBg },
+                          borderColor ? { borderWidth: 1, borderColor } : undefined,
                           buttons.length <= 2 ? { flex: 1 } : { width: '100%' },
                         ]}
                         onPress={() => handleButtonPress(btn)}

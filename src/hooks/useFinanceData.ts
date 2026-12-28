@@ -23,6 +23,8 @@ import {
   updateWalletName,
   updateWalletsOrder,
   adjustWalletBalance,
+  reconcileWalletBalance,
+  ReconcileWalletBalanceOptions,
   deleteWallet,
   createPocket,
   updatePocketName,
@@ -809,6 +811,41 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     async (walletId: string, newBalance: number): Promise<boolean> => {
       try {
         await adjustWalletBalance(walletId, newBalance);
+        AppHaptics.success();
+        await loadData();
+        return true;
+      } catch (err: any) {
+        if (err instanceof InsufficientFundsError) {
+          const targetWallet = wallets.find((w) => w.id === walletId);
+          const availLabel = formatCurrency(
+            err.available,
+            targetWallet?.currency || activeCurrency,
+            privacyMode
+          );
+          showAlert(
+            'Balance Too Low',
+            `${err.message} Allocated: ${availLabel}`,
+            undefined,
+            'warning'
+          );
+        } else {
+          showAlert('Error', err?.message || 'Could not adjust account balance.', undefined, 'error');
+        }
+        return false;
+      }
+    },
+    [wallets, activeCurrency, privacyMode, showAlert, loadData]
+  );
+
+  const handleReconcileWalletBalance = useCallback(
+    async (
+      walletId: string,
+      targetBalance: number,
+      mode: 'main' | 'total',
+      options?: ReconcileWalletBalanceOptions
+    ): Promise<boolean> => {
+      try {
+        await reconcileWalletBalance(walletId, targetBalance, mode, options);
         AppHaptics.success();
         await loadData();
         return true;
@@ -1872,6 +1909,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleCreateAccount,
     handleRenameWallet,
     handleAdjustWalletBalance,
+    handleReconcileWalletBalance,
     handleDeleteAccount,
     handleUpdateWalletsOrder,
     handleCreatePocket,
@@ -1948,6 +1986,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleCreateAccount,
     handleRenameWallet,
     handleAdjustWalletBalance,
+    handleReconcileWalletBalance,
     handleDeleteAccount,
     handleUpdateWalletsOrder,
     handleCreatePocket,

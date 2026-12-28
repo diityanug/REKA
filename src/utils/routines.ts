@@ -8,7 +8,7 @@ export const WEEKENDS = [0, 6];
 export const DAY_LABELS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 export const DAY_LABELS_TINY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
-export const ROUTINE_ICONS = [
+export const ROUTINE_EXPENSE_ICONS = [
   'Bus',
   'mci:train',
   'mci:motorbike',
@@ -27,6 +27,26 @@ export const ROUTINE_ICONS = [
   'Dumbbell',
   'HeartPulse',
   'Tag',
+] as const;
+
+export const ROUTINE_INCOME_ICONS = [
+  'Banknote',
+  'DollarSign',
+  'CircleDollarSign',
+  'HandCoins',
+  'Coins',
+  'PiggyBank',
+  'Wallet',
+  'mci:wallet-plus-outline',
+  'TrendingUp',
+  'mci:sack-percent',
+  'Award',
+  'Gift',
+] as const;
+
+export const ROUTINE_ICONS = [
+  ...ROUTINE_EXPENSE_ICONS,
+  ...ROUTINE_INCOME_ICONS,
 ] as const;
 
 export interface RoutineTemplateItem {
@@ -194,6 +214,52 @@ export function buildRoutineTimestamp(dateStr: string, itemIndex: number = 0): s
   return dt.toISOString();
 }
 
+let routineItemIdSeq = 0;
+
+/**
+ * Generate a collision-proof RoutineItem ID that remains unique across
+ * modal remounts, app restarts, and rapid duplicate/add operations.
+ */
+export function createUniqueRoutineItemId(
+  existingIds?: ReadonlySet<string> | readonly string[],
+  prefix: string = 'ritem'
+): string {
+  const taken =
+    existingIds instanceof Set
+      ? existingIds
+      : new Set<string>(existingIds || []);
+  const cleanPrefix = (prefix || 'ritem').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'ritem';
+  let candidate = '';
+  do {
+    routineItemIdSeq += 1;
+    const ts = Date.now().toString(36);
+    const seq = routineItemIdSeq.toString(36);
+    const rand = Math.random().toString(36).slice(2, 8);
+    candidate = `${cleanPrefix}_${ts}_${seq}_${rand}`.slice(0, 120);
+  } while (taken.has(candidate));
+  return candidate;
+}
+
+/**
+ * Deterministically resolve a duplicate item ID while keeping the first occurrence intact.
+ * Used when sanitizing previously persisted routines that may already contain colliding IDs.
+ */
+export function resolveUniqueRoutineItemId(rawId: string, seenIds: Set<string>): string {
+  const base = (rawId || '').trim().slice(0, 120) || createUniqueRoutineItemId(seenIds, 'ritem');
+  if (!seenIds.has(base)) {
+    seenIds.add(base);
+    return base;
+  }
+  let suffix = 2;
+  let candidate = `${base.slice(0, 110)}__${suffix}`;
+  while (seenIds.has(candidate)) {
+    suffix += 1;
+    candidate = `${base.slice(0, 110)}__${suffix}`;
+  }
+  seenIds.add(candidate);
+  return candidate;
+}
+
 export function sanitizeRoutineItem(raw: any, fallbackIndex: number): RoutineItem | null {
   if (!raw || typeof raw !== 'object') return null;
   const merchantName = String(raw.merchantName || '').trim().slice(0, 100);
@@ -213,7 +279,7 @@ export function sanitizeRoutineItem(raw: any, fallbackIndex: number): RoutineIte
   const id =
     typeof raw.id === 'string' && raw.id.trim()
       ? raw.id.trim().slice(0, 120)
-      : `ritem_${Date.now()}_${fallbackIndex}`;
+      : createUniqueRoutineItemId(undefined, `ritem_${fallbackIndex}`);
 
   return {
     id,
@@ -234,9 +300,15 @@ export function sanitizeRoutineBundle(raw: any, fallbackIndex: number = 0): Rout
   if (!name) return null;
   const rawItems = Array.isArray(raw.items) ? raw.items.slice(0, 20) : [];
   const items: RoutineItem[] = [];
+  const seenItemIds = new Set<string>();
   rawItems.forEach((it: any, idx: number) => {
     const clean = sanitizeRoutineItem(it, idx);
-    if (clean) items.push(clean);
+    if (clean) {
+      items.push({
+        ...clean,
+        id: resolveUniqueRoutineItemId(clean.id, seenItemIds),
+      });
+    }
   });
   if (items.length === 0) return null;
 
