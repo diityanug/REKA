@@ -53,7 +53,6 @@ import { Palette, Typography } from './src/theme/tokens';
 import {
   formatCurrency,
   parseAmount,
-  formatCurrencyInput,
   getCurrentTimeStr,
   getDateStrFromTimestamp,
   convertAmountInputForCurrency,
@@ -74,6 +73,8 @@ import {
   CurrencyType,
   TransactionType,
   Wallet,
+  InvestmentAsset,
+  InvestmentAssetType,
   Transaction,
   filterSelectableCategories,
   isReservedTransferCategory,
@@ -92,9 +93,8 @@ import { AppHeader } from './src/components/AppHeader';
 import { BottomTabBar } from './src/components/BottomTabBar';
 import { AnimatedTabPane } from './src/components/MotionPrimitives';
 import { OverviewTab } from './src/components/tabs/OverviewTab';
-import { AccountsTab } from './src/components/tabs/AccountsTab';
-import { HistoryTab } from './src/components/tabs/HistoryTab';
-import { AnalyticsTab } from './src/components/tabs/AnalyticsTab';
+import { PortfolioTab } from './src/components/tabs/PortfolioTab';
+import { TrackerTab } from './src/components/tabs/TrackerTab';
 
 // Modal Views
 import { ReviewReceiptModal } from './src/components/modals/ReviewReceiptModal';
@@ -118,6 +118,10 @@ import { ApplyAllocationPlanModal } from './src/components/modals/ApplyAllocatio
 import { RoutineModal } from './src/components/modals/RoutineModal';
 import { RunRoutineModal } from './src/components/modals/RunRoutineModal';
 import { ManageAccountOrderModal } from './src/components/modals/ManageAccountOrderModal';
+import { TransactionActionSheet } from './src/components/modals/TransactionActionSheet';
+import { InvestmentModal } from './src/components/modals/InvestmentModal';
+import { InvestmentDetailModal } from './src/components/modals/InvestmentDetailModal';
+import { InvestmentTradeModal } from './src/components/modals/InvestmentTradeModal';
 import { CustomAlertModal } from './src/components/CustomAlertModal';
 import { AnimatedSplashScreen } from './src/components/AnimatedSplashScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
@@ -212,16 +216,17 @@ export default function App() {
 function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const insets = useSafeAreaInsets();
 
-  // Navigation & Core States
-  const [activeTab, setActiveTab] = useState<TabType>('overview');
+  // Navigation & Core States (blu-inspired 3-tab shell: Tracker · Home · Portfolio)
+  const [activeTab, setActiveTab] = useState<TabType>('home');
   const [tabDirection, setTabDirection] = useState<number>(0);
-  const activeTabRef = useRef<TabType>('overview');
+  const activeTabRef = useRef<TabType>('home');
   const [visitedTabs, setVisitedTabs] = useState<Record<TabType, boolean>>({
-    overview: true,
-    accounts: false,
-    history: false,
-    analytics: false,
+    tracker: false,
+    home: true,
+    portfolio: false,
   });
+  const [transactionSheetVisible, setTransactionSheetVisible] = useState<boolean>(false);
+  const [historySelectionActive, setHistorySelectionActive] = useState<boolean>(false);
   const [splashFinished, setSplashFinished] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanningMode, setScanningMode] = useState<'receipt' | 'statement'>('receipt');
@@ -231,10 +236,9 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const handleSelectTab = useCallback((nextTab: TabType) => {
     Keyboard.dismiss();
     const order: Record<TabType, number> = {
-      overview: 0,
-      accounts: 1,
-      history: 2,
-      analytics: 3,
+      tracker: 0,
+      home: 1,
+      portfolio: 2,
     };
     const prevIdx = order[activeTabRef.current];
     const nextIdx = order[nextTab];
@@ -247,6 +251,63 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   }, []);
 
   // Modals & Dialogs Hook
+  const [viewingInvestmentId, setViewingInvestmentId] = useState<string | null>(null);
+  const [investmentModalVisible, setInvestmentModalVisible] = useState<boolean>(false);
+  const [editingInvestment, setEditingInvestment] = useState<InvestmentAsset | null>(null);
+  const [investmentInitialType, setInvestmentInitialType] = useState<InvestmentAssetType | undefined>(undefined);
+  const [investmentInitialFxCode, setInvestmentInitialFxCode] = useState<string | undefined>(undefined);
+
+  const handleOpenInvestmentDetail = useCallback((asset: InvestmentAsset) => {
+    setViewingInvestmentId(asset.id);
+  }, []);
+
+  const handleCloseInvestmentDetail = useCallback(() => {
+    setViewingInvestmentId(null);
+  }, []);
+
+  const handleOpenAddInvestment = useCallback((initialType?: InvestmentAssetType, initialFxCode?: string) => {
+    setEditingInvestment(null);
+    setInvestmentInitialType(initialType);
+    setInvestmentInitialFxCode(initialFxCode);
+    setInvestmentModalVisible(true);
+  }, []);
+
+  const handleOpenEditInvestment = useCallback((asset: InvestmentAsset) => {
+    setEditingInvestment(asset);
+    setInvestmentInitialType(undefined);
+    setInvestmentInitialFxCode(undefined);
+    setInvestmentModalVisible(true);
+  }, []);
+
+  const handleCloseInvestmentModal = useCallback(() => {
+    setInvestmentModalVisible(false);
+    setEditingInvestment(null);
+    setInvestmentInitialType(undefined);
+    setInvestmentInitialFxCode(undefined);
+  }, []);
+
+  const [tradeModalVisible, setTradeModalVisible] = useState<boolean>(false);
+  const [tradeAsset, setTradeAsset] = useState<InvestmentAsset | null>(null);
+  const [tradeAction, setTradeAction] = useState<'buy' | 'sell'>('buy');
+
+  const handleOpenInvestmentTrade = useCallback(
+    (asset: InvestmentAsset, action: 'buy' | 'sell') => {
+      setInvestmentModalVisible(false);
+      setEditingInvestment(null);
+      setInvestmentInitialType(undefined);
+      setInvestmentInitialFxCode(undefined);
+      setTradeAsset(asset);
+      setTradeAction(action);
+      setTradeModalVisible(true);
+    },
+    []
+  );
+
+  const handleCloseInvestmentTrade = useCallback(() => {
+    setTradeModalVisible(false);
+    setTradeAsset(null);
+  }, []);
+
   const modals = useAppModals();
   const {
     showAlert,
@@ -254,10 +315,10 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     setSelectedPocketId,
     setManType,
     setManCategory,
-    setManCurrency,
     setSettingsModalVisible,
     setManageOrderModalVisible,
     setTransferModalVisible,
+    setTransferInitialFromWalletId,
     setEditingTransfer,
     setExtractedData,
     setScannedReceiptImageUri,
@@ -295,9 +356,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     categories,
     initialAppReady,
     activeCurrency,
-    setActiveCurrency,
     setSelectedMonth,
-    monthlyBudget,
     lockSettingsLoaded,
     lockSettings,
     availableCategories,
@@ -558,7 +617,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [historyFilter, setHistoryFilter] = useState<FilterType>('all');
   const [historyCategory, setHistoryCategory] = useState<string>('all');
-  const [historyMonth, setHistoryMonth] = useState<string>('all');
+  const [historyMonth, setHistoryMonth] = useState<string>(() => finance.selectedMonth);
+  const prevSelectedMonthRef = useRef<string>(finance.selectedMonth);
+  useEffect(() => {
+    const prev = prevSelectedMonthRef.current;
+    if (prev !== finance.selectedMonth) {
+      prevSelectedMonthRef.current = finance.selectedMonth;
+      setHistoryMonth((curr) => (curr === prev ? finance.selectedMonth : curr));
+    }
+  }, [finance.selectedMonth]);
   const [historyLentFilter, setHistoryLentFilter] = useState<'all' | 'outstanding' | 'settled'>('all');
   const [historyWalletId, setHistoryWalletId] = useState<string>('all');
   const [historyPocketId, setHistoryPocketId] = useState<string>('all');
@@ -584,31 +651,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   }, [transactions]);
 
   // Only show accounts & pockets in History Filter that actually have recorded transactions
-  const historyFilterWallets = useMemo(() => {
-    const usedIds = new Set<string>();
-    transactions.forEach((tx) => {
-      if (tx.walletId) usedIds.add(tx.walletId);
-    });
-    return wallets.filter((w) => usedIds.has(w.id));
-  }, [transactions, wallets]);
-
-  const historyFilterPockets = useMemo(() => {
-    const usedIds = new Set<string>();
-    transactions.forEach((tx) => {
-      if (tx.pocketId) usedIds.add(tx.pocketId);
-    });
-    return finance.pockets.filter((p) => usedIds.has(p.id));
-  }, [transactions, finance.pockets]);
-
-  // Auto-prune stale history filters when underlying transactions, accounts, or pockets are deleted/edited
-  // so an invisible "ghost filter" can never remain stuck active.
+  // Auto-prune stale history filters when underlying accounts, pockets, or categories are deleted
+  // while preserving valid empty periods and zero-transaction accounts selected by the user.
   useEffect(() => {
     if (!finance.initialAppReady) return;
-    if (historyWalletId !== 'all' && !historyFilterWallets.some((w) => w.id === historyWalletId)) {
+    if (historyWalletId !== 'all' && !wallets.some((w) => w.id === historyWalletId)) {
       setHistoryWalletId('all');
       setHistoryPocketId('all');
     } else if (historyPocketId === '__main__' && historyWalletId !== 'all') {
-      const hasPocketsForSelected = historyFilterPockets.some(
+      const hasPocketsForSelected = finance.pockets.some(
         (p) => p.walletId === historyWalletId
       );
       if (!hasPocketsForSelected) {
@@ -617,7 +668,11 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     } else if (
       historyPocketId !== 'all' &&
       historyPocketId !== '__main__' &&
-      !historyFilterPockets.some((p) => p.id === historyPocketId)
+      !finance.pockets.some(
+        (p) =>
+          p.id === historyPocketId &&
+          (historyWalletId === 'all' || p.walletId === historyWalletId)
+      )
     ) {
       setHistoryPocketId('all');
     }
@@ -631,10 +686,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       setHistoryPaymentMethod('all');
     }
 
-    if (
-      historyMonth !== 'all' &&
-      !finance.availableMonths.includes(historyMonth)
-    ) {
+    if (historyMonth !== 'all' && !/^\d{4}-\d{2}$/.test(historyMonth)) {
       setHistoryMonth('all');
     }
 
@@ -651,36 +703,39 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     }
   }, [
     finance.initialAppReady,
-    finance.availableMonths,
+    finance.pockets,
     finance.availableCategories,
     finance.availableExpenseCategories,
     finance.availableIncomeCategories,
+    wallets,
     historyFilter,
     historyWalletId,
     historyPocketId,
     historyPaymentMethod,
     historyMonth,
     historyCategory,
-    historyFilterWallets,
-    historyFilterPockets,
     availablePaymentMethods,
   ]);
 
-  const handleChangeLentFilter = useCallback((newFilter: 'all' | 'outstanding' | 'settled') => {
-    setHistoryLentFilter(newFilter);
-    if (newFilter === 'outstanding') {
-      // Clear conflicting filters so tapping the Outstanding Lent banner always reveals unsettled loans
-      setSearchQuery('');
-      setHistoryFilter('all');
-      setHistoryCategory('all');
-      setHistoryMonth('all');
-      setHistoryWalletId('all');
-      setHistoryPocketId('all');
-      setHistoryPaymentMethod('all');
-      setHistoryDateFrom('');
-      setHistoryDateTo('');
-    }
-  }, []);
+  const handleChangeLentFilter = useCallback(
+    (newFilter: 'all' | 'outstanding' | 'settled') => {
+      setHistoryLentFilter(newFilter);
+      if (newFilter === 'outstanding') {
+        // Clear conflicting filters so tapping the Outstanding Lent banner always reveals unsettled loans
+        setSearchQuery('');
+        setHistoryFilter('all');
+        setHistoryCategory('all');
+        setSelectedMonth('all');
+        setHistoryMonth('all');
+        setHistoryWalletId('all');
+        setHistoryPocketId('all');
+        setHistoryPaymentMethod('all');
+        setHistoryDateFrom('');
+        setHistoryDateTo('');
+      }
+    },
+    [setSelectedMonth]
+  );
 
   // Sync selected account when currently selected wallet no longer exists or on initial load
   useEffect(() => {
@@ -739,6 +794,11 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     if (!lastViewedWalletId) return [];
     return transactions.filter((t) => t.walletId === lastViewedWalletId);
   }, [lastViewedWalletId, transactions]);
+
+  const currentViewingInvestment = useMemo(() => {
+    if (!viewingInvestmentId) return null;
+    return finance.investmentAssets.find((a) => a.id === viewingInvestmentId) || null;
+  }, [viewingInvestmentId, finance.investmentAssets]);
 
   // Safely switch history filter type and reset category if incompatible
   const handleHistoryFilterChange = useCallback(
@@ -916,38 +976,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     finance.billingCycle,
   ]);
 
-  // Aggregate stats for filtered history view (keeping IDR and USD native totals separate)
-  const historyFlowStats = useMemo(() => {
-    let income = 0;
-    let expense = 0;
-    let usdIncome = 0;
-    let usdExpense = 0;
-    filteredTransactions.forEach((tx) => {
-      if (isTransferTransaction(tx)) return;
-      if (tx.currency === 'USD') {
-        if (tx.type === 'income') usdIncome += tx.amount;
-        if (tx.type === 'expense') usdExpense += tx.amount;
-      } else {
-        if (tx.type === 'income') income += tx.amount;
-        if (tx.type === 'expense') expense += tx.amount;
-      }
-    });
-    const total = income + expense;
-    const usdTotal = usdIncome + usdExpense;
-    const useUsdBar = finance.activeCurrency === 'USD' ? usdTotal > 0 : total <= 0 && usdTotal > 0;
-    return {
-      income,
-      expense,
-      usdIncome,
-      usdExpense,
-      incomePct: useUsdBar
-        ? (usdTotal > 0 ? (usdIncome / usdTotal) * 100 : 0)
-        : (total > 0 ? (income / total) * 100 : 0),
-      expensePct: useUsdBar
-        ? (usdTotal > 0 ? (usdExpense / usdTotal) * 100 : 0)
-        : (total > 0 ? (expense / total) * 100 : 0),
-    };
-  }, [filteredTransactions, finance.activeCurrency]);
+  // Tracks an account selected via a Home account card's Scan button until the scan completes/cancels
+  const preferredScanWalletIdRef = useRef<string>('');
 
   // Open manual transaction modal with auto-selected account matching active currency
   const handleOpenManualTransaction = useCallback(
@@ -963,6 +993,19 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       setSelectedPocketId('');
     },
     [activeCurrency, openManualModal, wallets, setSelectedWalletId, setSelectedPocketId]
+  );
+
+  const handleOpenManualForWallet = useCallback(
+    (wallet?: Wallet) => {
+      if (wallet) {
+        openManualModal(wallet.currency, '');
+        setSelectedWalletId(wallet.id);
+        setSelectedPocketId('');
+        return;
+      }
+      handleOpenManualTransaction();
+    },
+    [openManualModal, setSelectedWalletId, setSelectedPocketId, handleOpenManualTransaction]
   );
 
   // Keep the selected category valid whenever the transaction type changes
@@ -1037,10 +1080,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         setScannedReceiptImageUri(sourceUri || '');
         setScannedReceiptBase64(base64);
 
+        const preferredScanId = preferredScanWalletIdRef.current;
+        preferredScanWalletIdRef.current = '';
+        const preferredWallet = preferredScanId
+          ? wallets.find((w) => w.id === preferredScanId)
+          : undefined;
         const detectedCurrency = data.currency || activeCurrency;
-        const matchingWallet = wallets.find((w) => w.currency === detectedCurrency);
+        const matchingWallet =
+          preferredWallet || wallets.find((w) => w.currency === detectedCurrency);
         if (matchingWallet) {
-          setActiveCurrency(detectedCurrency);
           setSelectedWalletId(matchingWallet.id);
         } else {
           // No account for this currency yet: let the review sheet offer to create one
@@ -1082,7 +1130,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       setScannedReceiptBase64,
       activeCurrency,
       wallets,
-      setActiveCurrency,
       setSelectedWalletId,
       setSelectedPocketId,
       setReviewModalVisible,
@@ -1124,13 +1171,18 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   );
 
   // Camera scan handler
-  const handleScanReceipt = useCallback(async () => {
-    if (promptScannerNotConfigured()) return;
+  const handleScanReceipt = useCallback(async (preferredWallet?: Wallet) => {
+    preferredScanWalletIdRef.current = preferredWallet?.id || '';
+    if (promptScannerNotConfigured()) {
+      preferredScanWalletIdRef.current = '';
+      return;
+    }
     await withAiConsent(async () => {
       try {
         AppHaptics.medium();
         const perm = await ImagePicker.requestCameraPermissionsAsync();
         if (!perm.granted) {
+          preferredScanWalletIdRef.current = '';
           showAlert('Camera Access', 'Camera permission is required to capture receipts.', undefined, 'warning');
           return;
         }
@@ -1149,8 +1201,11 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
             result.assets[0].uri,
             result.assets[0].mimeType
           );
+        } else {
+          preferredScanWalletIdRef.current = '';
         }
       } catch (err: any) {
+        preferredScanWalletIdRef.current = '';
         showAlert('Scanner Notice', toUserFriendlyErrorMessage(err, 'receipt'), undefined, 'error');
       }
     });
@@ -1158,6 +1213,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
   // Gallery picker handler
   const handlePickFromGallery = useCallback(async () => {
+    preferredScanWalletIdRef.current = '';
     if (promptScannerNotConfigured()) return;
     await withAiConsent(async () => {
       try {
@@ -1214,10 +1270,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
               preferredWallet?.id
             );
 
-            if (matchedWallet && matchedWallet.currency !== activeCurrency) {
-              setActiveCurrency(matchedWallet.currency);
-            }
-
             openReviewStatement(
               stmtData,
               matchedWallet ? matchedWallet.id : '',
@@ -1243,7 +1295,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }
       });
     },
-    [promptScannerNotConfigured, withAiConsent, wallets, activeCurrency, setActiveCurrency, openReviewStatement, showAlert]
+    [promptScannerNotConfigured, withAiConsent, wallets, openReviewStatement, showAlert]
   );
 
   const handlePickStatementForTab = useCallback(() => {
@@ -1508,10 +1560,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
             receiptItems
           );
 
-          if (targetWallet.currency !== finance.activeCurrency) {
-            finance.setActiveCurrency(targetWallet.currency);
-          }
-
           modals.closeReviewModal();
           await finance.loadData();
           AppHaptics.success();
@@ -1756,7 +1804,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         if (wasCreatingOrDuplicating) {
           modals.setSelectedTx(null);
         }
-        finance.setActiveCurrency(txCurrency);
         await finance.loadData();
         AppHaptics.success();
       } catch (err: any) {
@@ -1783,42 +1830,40 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     await persistTransaction();
   };
 
-  const handleCurrencyChange = useCallback((c: CurrencyType) => {
-    if (activeCurrency === c) return;
-    setActiveCurrency(c);
-    setManCurrency(c);
-  }, [activeCurrency, setActiveCurrency, setManCurrency]);
-
   const handleOpenSettings = useCallback(() => {
     setSettingsModalVisible(true);
   }, [setSettingsModalVisible]);
 
-  const handleNavigateToAccounts = useCallback(() => {
-    handleSelectTab('accounts');
-  }, [handleSelectTab]);
+  const handleSelectTrackerPeriod = useCallback(
+    (periodKey: string) => {
+      setSelectedMonth(periodKey);
+      setHistoryMonth(periodKey);
+      setHistoryDateFrom('');
+      setHistoryDateTo('');
+    },
+    [setSelectedMonth]
+  );
 
-  const handleNavigateToHistory = useCallback(() => {
-    setSearchQuery('');
-    setHistoryFilter('all');
-    setHistoryCategory('all');
-    setHistoryMonth(finance.selectedMonth);
-    setHistoryLentFilter('all');
-    setHistoryWalletId('all');
-    setHistoryPocketId('all');
-    setHistoryPaymentMethod('all');
-    setHistoryDateFrom('');
-    setHistoryDateTo('');
-    handleSelectTab('history');
-  }, [handleSelectTab, finance.selectedMonth]);
+  const handleOpenTransactionSheet = useCallback(() => {
+    setTransactionSheetVisible(true);
+  }, []);
+
+  const handleCloseTransactionSheet = useCallback(() => {
+    setTransactionSheetVisible(false);
+  }, []);
 
   const handleOpenOverviewMonthPicker = useCallback(() => {
     openMonthPicker('overview');
   }, [openMonthPicker]);
 
-  const handleOpenTransferModal = useCallback(() => {
-    setEditingTransfer(null);
-    setTransferModalVisible(true);
-  }, [setEditingTransfer, setTransferModalVisible]);
+  const handleOpenTransferModal = useCallback(
+    (preferredWallet?: Wallet) => {
+      setEditingTransfer(null);
+      setTransferInitialFromWalletId(preferredWallet?.id || '');
+      setTransferModalVisible(true);
+    },
+    [setEditingTransfer, setTransferInitialFromWalletId, setTransferModalVisible]
+  );
 
   const handleCloseTransferModal = useCallback(() => {
     closeTransferModal();
@@ -1826,6 +1871,16 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
 
   const handleEditFromTxDetail = useCallback(
     (tx: Transaction) => {
+      if (tx.investmentAssetId) {
+        showAlert(
+          'Cannot Edit Investment Entry',
+          'Buy/Sell investment entries cannot be edited as a transfer. Delete this entry (and update the asset manually in Portfolio) or edit the asset directly.',
+          undefined,
+          'info'
+        );
+        return;
+      }
+
       const isTransfer = isTransferTransaction(tx);
 
       if (isTransfer) {
@@ -1885,9 +1940,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     openAccountDetail(w);
   }, [setSelectedWalletId, openAccountDetail]);
 
+  const handleOpenAccountInTracker = useCallback(
+    (w: Wallet) => {
+      modals.closeAccountDetail();
+      setSearchQuery('');
+      setHistoryFilter('all');
+      setHistoryCategory('all');
+      setHistoryLentFilter('all');
+      setHistoryPaymentMethod('all');
+      setHistoryDateFrom('');
+      setHistoryDateTo('');
+      setSelectedMonth('all');
+      setHistoryMonth('all');
+      setHistoryWalletId(w.id);
+      setHistoryPocketId('all');
+      handleSelectTab('tracker');
+    },
+    [modals, setSelectedMonth, handleSelectTab]
+  );
+
   const handleOpenAddAccount = useCallback(() => {
-    openAddAccountModal(activeCurrency, 'none');
-  }, [openAddAccountModal, activeCurrency]);
+    openAddAccountModal('IDR', 'none');
+  }, [openAddAccountModal]);
 
   const handleSelectTransaction = useCallback((tx: Transaction) => {
     setSelectedTx(tx);
@@ -1897,33 +1971,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     setManageOrderModalVisible(true);
   }, [setManageOrderModalVisible]);
 
-  const handleOpenAnalyticsMonthPicker = useCallback(() => {
+  const handleOpenTrackerMonthPicker = useCallback(() => {
     openMonthPicker('analytics');
   }, [openMonthPicker]);
 
-  const handleOpenCategoryManagerAnalytics = useCallback((type?: any) => {
-    openCategoryManager(type || 'expense', false, 'none');
-  }, [openCategoryManager]);
-
   const handleOpenSetBudget = useCallback(() => {
-    const initStr = monthlyBudget > 0 ? formatCurrencyInput(String(monthlyBudget), activeCurrency) : '';
-    openSetBudget(initStr);
-  }, [monthlyBudget, activeCurrency, openSetBudget]);
+    openSetBudget();
+  }, [openSetBudget]);
 
   const handleClearSearch = useCallback(() => setSearchQuery(''), []);
-  const handleOpenHistoryMonthPicker = useCallback(() => openMonthPicker('history'), [openMonthPicker]);
   const handleResetAllHistoryFilters = useCallback(() => {
     setSearchQuery('');
     setHistoryFilter('all');
     setHistoryCategory('all');
     setHistoryMonth('all');
+    setSelectedMonth('all');
     setHistoryLentFilter('all');
     setHistoryWalletId('all');
     setHistoryPocketId('all');
     setHistoryPaymentMethod('all');
     setHistoryDateFrom('');
     setHistoryDateTo('');
-  }, []);
+  }, [setSelectedMonth]);
 
   const handleSplashFinish = useCallback(() => {
     setSplashFinished(true);
@@ -1965,83 +2034,20 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           onOpenSettings={handleOpenSettings}
         />
 
-        {/* Persistent Tab Screens with silky cross-fade & directional slide */}
+        {/* Persistent 3-Tab Screens (Tracker · Home · Portfolio) with silky cross-fade & slide */}
         <View style={styles.tabsArea}>
-          {visitedTabs.overview && (
-            <AnimatedTabPane active={activeTab === 'overview'} direction={tabDirection}>
-              <ScrollView
-                style={styles.tabScroll}
-                contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 96 }]}
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
-              >
-                <OverviewTab
-                  wallets={finance.wallets}
-                  transactions={finance.transactions}
-                  dailyRoutines={finance.dailyRoutines}
-                  activeCurrency={finance.activeCurrency}
-                  privacyMode={privacyMode}
-                  selectedMonth={finance.selectedMonth}
-                  billingCycle={finance.billingCycle}
-                  availableMonths={finance.availableMonths}
-                  scanning={scanning}
-                  onNavigateToAccounts={handleNavigateToAccounts}
-                  onNavigateToHistory={handleNavigateToHistory}
-                  onSelectMonth={setSelectedMonth}
-                  onOpenMonthPicker={handleOpenOverviewMonthPicker}
-                  onOpenTransferModal={handleOpenTransferModal}
-                  onOpenManualModal={handleOpenManualTransaction}
-                  onScanReceipt={handleScanReceipt}
-                  onPickFromGallery={handlePickFromGallery}
-                  onImportStatement={handlePickStatementForTab}
-                  onOpenCreateRoutine={modals.openCreateRoutine}
-                  onOpenEditRoutine={modals.openEditRoutine}
-                  onOpenRunRoutine={modals.openRunRoutine}
-                  onOpenAccountDetail={handleOpenAccountDetail}
-                  onOpenAddAccount={handleOpenAddAccount}
-                  onSelectTransaction={handleSelectTransaction}
-                  onCurrencyChange={handleCurrencyChange}
-                  getCategoryIconName={getCategoryIconName}
-                  getPocketName={getPocketName}
-                />
-              </ScrollView>
-            </AnimatedTabPane>
-          )}
-
-          {visitedTabs.accounts && (
-            <AnimatedTabPane active={activeTab === 'accounts'} direction={tabDirection}>
-              <ScrollView
-                style={styles.tabScroll}
-                contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 96 }]}
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                keyboardDismissMode="on-drag"
-              >
-                <AccountsTab
-                  wallets={finance.wallets}
-                  activeCurrency={finance.activeCurrency}
-                  privacyMode={privacyMode}
-                  allocationPlans={finance.allocationPlans}
-                  onOpenAccountDetail={handleOpenAccountDetail}
-                  onOpenAddAccount={handleOpenAddAccount}
-                  onImportStatement={handlePickStatementForTab}
-                  onOpenManageOrder={handleOpenManageOrder}
-                  onCreateAllocationPlan={openCreateAllocationPlan}
-                  onSelectAllocationPlan={openAllocationPlanDetail}
-                  onEditAllocationPlan={openEditAllocationPlan}
-                />
-              </ScrollView>
-            </AnimatedTabPane>
-          )}
-
-          {visitedTabs.history && (
-            <AnimatedTabPane active={activeTab === 'history'} direction={tabDirection}>
-              <HistoryTab
+          {visitedTabs.tracker && (
+            <AnimatedTabPane active={activeTab === 'tracker'} direction={tabDirection}>
+              <TrackerTab
                 transactions={filteredTransactions}
                 allTransactions={transactions}
                 activeCurrency={finance.activeCurrency}
+                exchangeRate={finance.exchangeRate}
                 privacyMode={privacyMode}
+                selectedMonth={finance.selectedMonth}
+                budgetMonthKey={finance.budgetMonthKey}
+                monthlyBudget={finance.monthlyBudget}
+                billingCycle={finance.billingCycle}
                 searchQuery={searchQuery}
                 historyFilter={historyFilter}
                 historyCategory={historyCategory}
@@ -2054,9 +2060,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
                 historyDateTo={historyDateTo}
                 wallets={finance.wallets}
                 pockets={finance.pockets}
-                filterWallets={historyFilterWallets}
-                filterPockets={historyFilterPockets}
-                billingCycle={finance.billingCycle}
+                filterWallets={finance.wallets}
+                filterPockets={finance.pockets}
                 availablePaymentMethods={availablePaymentMethods}
                 outstandingLentCount={finance.outstandingLentSummary.count}
                 outstandingLentTotal={finance.outstandingLentSummary.totalOutstanding}
@@ -2064,69 +2069,113 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
                 availableExpenseCategories={finance.availableExpenseCategories}
                 availableIncomeCategories={finance.availableIncomeCategories}
                 availableMonths={finance.availableMonths}
-                historyFlowStats={historyFlowStats}
+                onSelectPeriod={handleSelectTrackerPeriod}
+                onOpenMonthPicker={handleOpenTrackerMonthPicker}
+                onOpenSetBudget={handleOpenSetBudget}
+                onOpenAccountDetail={handleOpenAccountDetail}
                 onChangeSearch={setSearchQuery}
                 onClearSearch={handleClearSearch}
                 onChangeFilter={handleHistoryFilterChange}
                 onChangeCategory={setHistoryCategory}
-                onChangeMonth={setHistoryMonth}
+                onChangeMonth={handleSelectTrackerPeriod}
                 onChangeLentFilter={handleChangeLentFilter}
                 onChangeWalletId={setHistoryWalletId}
                 onChangePocketId={setHistoryPocketId}
                 onChangePaymentMethod={setHistoryPaymentMethod}
                 onChangeDateFrom={setHistoryDateFrom}
                 onChangeDateTo={setHistoryDateTo}
-                onOpenMonthPicker={handleOpenHistoryMonthPicker}
                 onResetAllFilters={handleResetAllHistoryFilters}
                 onOpenManualModal={handleOpenManualTransaction}
+                onSelectionModeChange={setHistorySelectionActive}
                 onSelectTransaction={handleSelectTransaction}
                 onDeleteTransactionsBatch={handleDeleteTransactionsBatch}
                 onBatchRenameMerchant={finance.handleBatchRenameMerchant}
                 getCategoryIconName={getCategoryIconName}
-                getPocketName={getPocketName}
               />
             </AnimatedTabPane>
           )}
 
-          {visitedTabs.analytics && (
-            <AnimatedTabPane active={activeTab === 'analytics'} direction={tabDirection}>
+          {visitedTabs.home && (
+            <AnimatedTabPane active={activeTab === 'home'} direction={tabDirection}>
               <ScrollView
                 style={styles.tabScroll}
-                contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 96 }]}
+                contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 148 }]}
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
               >
-                <AnalyticsTab
+                <OverviewTab
+                  wallets={finance.wallets}
                   transactions={finance.transactions}
-                  activeCurrency={finance.activeCurrency}
+                  dailyRoutines={finance.dailyRoutines}
+                  allocationPlans={finance.allocationPlans}
+                  exchangeRate={finance.exchangeRate}
                   privacyMode={privacyMode}
-                  totalBalance={finance.totalBalance}
                   selectedMonth={finance.selectedMonth}
-                  budgetMonthKey={finance.budgetMonthKey}
-                  monthlyBudget={finance.monthlyBudget}
-                  categoryBudgets={finance.categoryBudgets}
                   billingCycle={finance.billingCycle}
-                  onSelectMonth={setSelectedMonth}
-                  onOpenMonthPicker={handleOpenAnalyticsMonthPicker}
-                  onOpenCategoryManager={handleOpenCategoryManagerAnalytics}
-                  onOpenSetBudget={handleOpenSetBudget}
-                  onCurrencyChange={handleCurrencyChange}
-                  getCategoryIconName={getCategoryIconName}
+                  availableMonths={finance.availableMonths}
+                  onSelectMonth={handleSelectTrackerPeriod}
+                  onOpenMonthPicker={handleOpenOverviewMonthPicker}
+                  onOpenCreateRoutine={modals.openCreateRoutine}
+                  onOpenEditRoutine={modals.openEditRoutine}
+                  onOpenRunRoutine={modals.openRunRoutine}
+                  onCreateAllocationPlan={openCreateAllocationPlan}
+                  onSelectAllocationPlan={openAllocationPlanDetail}
+                  onEditAllocationPlan={openEditAllocationPlan}
+                  onOpenAccountDetail={handleOpenAccountDetail}
+                  onOpenAddAccount={handleOpenAddAccount}
+                  onImportStatement={handlePickStatementForTab}
+                  onOpenManageOrder={handleOpenManageOrder}
+                />
+              </ScrollView>
+            </AnimatedTabPane>
+          )}
+
+          {visitedTabs.portfolio && (
+            <AnimatedTabPane active={activeTab === 'portfolio'} direction={tabDirection}>
+              <ScrollView
+                style={styles.tabScroll}
+                contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 148 }]}
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
+              >
+                <PortfolioTab
+                  investmentAssets={finance.investmentAssets}
+                  exchangeRate={finance.exchangeRate}
+                  fxRatesToIdr={finance.fxRatesToIdr}
+                  exchangeRateInfo={finance.exchangeRateInfo}
+                  privacyMode={privacyMode}
+                  onRefreshExchangeRate={finance.handleRefreshExchangeRate}
+                  onAddInvestment={handleOpenAddInvestment}
+                  onSelectInvestment={handleOpenInvestmentDetail}
                 />
               </ScrollView>
             </AnimatedTabPane>
           )}
         </View>
 
-        {/* Floating Bottom Navigation Bar */}
+        {/* Floating Bottom Navigation Bar + "Transaction" Action Pill */}
         <BottomTabBar
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
-          onOpenManualTransaction={handleOpenManualTransaction}
+          onOpenTransactionSheet={handleOpenTransactionSheet}
+          hideTransactionButton={activeTab === 'tracker' && historySelectionActive}
           bottomInset={insets.bottom}
         />
       </View>
+
+      {/* Floating "Transaction" Action Sheet */}
+      <TransactionActionSheet
+        visible={transactionSheetVisible}
+        scanning={scanning}
+        onManualEntry={handleOpenManualTransaction}
+        onTransfer={handleOpenTransferModal}
+        onScanReceipt={handleScanReceipt}
+        onPickFromGallery={handlePickFromGallery}
+        onImportStatement={handlePickStatementForTab}
+        onClose={handleCloseTransactionSheet}
+      />
 
       {/* Scanning Receipt In-Progress Custom Modal */}
       <ScanningReceiptModal
@@ -2224,6 +2273,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onAdjustWalletBalance={finance.handleAdjustWalletBalance}
         onReconcileWalletBalance={finance.handleReconcileWalletBalance}
         onImportStatement={(w) => handlePickStatement(w)}
+        onOpenManualForWallet={handleOpenManualForWallet}
+        onOpenTransferFromWallet={handleOpenTransferModal}
         onRenamePocket={finance.handleRenamePocket}
         onOpenAddPocket={modals.openAddPocketForWallet}
         onAdjustPocket={modals.openAdjustPocketFromDetail}
@@ -2235,10 +2286,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }}
         onDeletePocket={finance.handleDeletePocket}
         onSelectTransaction={(tx) => modals.setSelectedTx(tx)}
+        onOpenInTracker={handleOpenAccountInTracker}
         onDeleteWallet={(w) => finance.handleDeleteAccount(w, () => modals.closeAccountDetail())}
         getCategoryIconName={finance.getCategoryIconName}
-        getPocketName={finance.getPocketName}
         onClose={modals.closeAccountDetail}
+      />
+
+      {/* Modal 8b: Investment & Foreign Currency Holding Detail (Detail-First) */}
+      <InvestmentDetailModal
+        asset={currentViewingInvestment}
+        allAssets={finance.investmentAssets}
+        transactions={finance.transactions}
+        wallets={finance.wallets}
+        exchangeRate={finance.exchangeRate}
+        fxRatesToIdr={finance.fxRatesToIdr}
+        exchangeRateInfo={finance.exchangeRateInfo}
+        privacyMode={privacyMode}
+        getCategoryIconName={finance.getCategoryIconName}
+        onOpenTrade={handleOpenInvestmentTrade}
+        onEdit={handleOpenEditInvestment}
+        onSelectTransaction={(tx) => modals.setSelectedTx(tx)}
+        onRefreshExchangeRate={finance.handleRefreshExchangeRate}
+        onClose={handleCloseInvestmentDetail}
       />
 
       {/* Modal 5: Transaction Detail */}
@@ -2284,6 +2353,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onRefreshExchangeRate={finance.handleRefreshExchangeRate}
         onOpenAddAccount={handleOpenAddAccount}
         editingTransfer={modals.editingTransfer}
+        initialFromWalletId={modals.transferInitialFromWalletId}
         onExecuteTransfer={finance.handleExecuteTransfer}
         onUpdateTransfer={finance.handleUpdateTransfer}
         onClose={handleCloseTransferModal}
@@ -2385,11 +2455,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         accountNumber={modals.newAccNumber}
         cardSkin={modals.newAccCardSkin}
         privacyMode={privacyMode}
-        lockCurrency={modals.returnModal === 'manual' && Boolean(modals.editingTransaction)}
-        exchangeRate={finance.exchangeRate}
         onChangeName={modals.setNewAccName}
         onChangeType={modals.setNewAccType}
-        onChangeCurrency={modals.setNewAccCurrency}
         onChangeBalance={modals.setNewAccBalance}
         onChangeAccountNumber={modals.setNewAccNumber}
         onChangeCardSkin={modals.setNewAccCardSkin}
@@ -2538,27 +2605,35 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       />
 
       {/* Modal 7: Adjust Pocket Funds */}
-      <AdjustPocketModal
-        pocket={modals.adjustPocketTarget}
-        wallets={finance.wallets}
-        pockets={finance.pockets}
-        activeCurrency={finance.activeCurrency}
-        privacyMode={privacyMode}
-        mode={modals.adjustPocketMode}
-        amount={modals.adjustPocketAmount}
-        onChangeMode={modals.setAdjustPocketMode}
-        onChangeAmount={modals.setAdjustPocketAmount}
-        onConfirm={async () => {
-          if (!modals.adjustPocketTarget) return;
-          const applied = await finance.handleAdjustPocket(
-            modals.adjustPocketTarget,
-            modals.adjustPocketMode,
-            modals.adjustPocketAmount
-          );
-          if (applied) modals.closeAdjustPocketModal();
-        }}
-        onClose={modals.closeAdjustPocketModal}
-      />
+      {(() => {
+        const liveAdjustPocket = modals.adjustPocketTarget
+          ? finance.pockets.find((p) => p.id === modals.adjustPocketTarget?.id) ||
+            modals.adjustPocketTarget
+          : null;
+        return (
+          <AdjustPocketModal
+            pocket={liveAdjustPocket}
+            wallets={finance.wallets}
+            pockets={finance.pockets}
+            activeCurrency={finance.activeCurrency}
+            privacyMode={privacyMode}
+            mode={modals.adjustPocketMode}
+            amount={modals.adjustPocketAmount}
+            onChangeMode={modals.setAdjustPocketMode}
+            onChangeAmount={modals.setAdjustPocketAmount}
+            onConfirm={async () => {
+              if (!liveAdjustPocket) return;
+              const applied = await finance.handleAdjustPocket(
+                liveAdjustPocket,
+                modals.adjustPocketMode,
+                modals.adjustPocketAmount
+              );
+              if (applied) modals.closeAdjustPocketModal();
+            }}
+            onClose={modals.closeAdjustPocketModal}
+          />
+        );
+      })()}
 
       {/* Modal 10: Settings & Data Management */}
       <SettingsModal
@@ -2595,7 +2670,6 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         isLockEnabled={finance.lockSettings.isLockEnabled}
         isBiometricsEnabled={finance.lockSettings.isBiometricsEnabled}
         biometricType={finance.biometricCaps.biometricType}
-        hasPin={finance.lockSettings.hasPin}
         onToggleLock={handleToggleLock}
         onChangePin={handleChangePin}
         onToggleBiometrics={handleToggleBiometricsGuarded}
@@ -2603,6 +2677,52 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onChangeBillingCycle={finance.handleSaveBillingCycle}
         appVersion={APP_VERSION}
         onClose={handleCloseSettingsModal}
+      />
+
+      {/* Modal 10b: Add / Edit Investment or Foreign Currency Asset */}
+      <InvestmentModal
+        visible={investmentModalVisible}
+        asset={editingInvestment}
+        initialType={investmentInitialType}
+        initialFxCode={investmentInitialFxCode}
+        wallets={finance.wallets}
+        pockets={finance.pockets}
+        getUnallocated={finance.getUnallocated}
+        initialExchangeRate={finance.exchangeRate}
+        fxRatesToIdr={finance.fxRatesToIdr}
+        onRefreshExchangeRate={finance.handleRefreshExchangeRate}
+        activeCurrency={finance.activeCurrency}
+        privacyMode={privacyMode}
+        onSave={finance.handleSaveInvestmentAsset}
+        onCreateAndBuy={finance.handleCreateAndBuyInvestment}
+        onDelete={async (id) => {
+          const ok = await finance.handleDeleteInvestmentAsset(id);
+          if (ok && viewingInvestmentId === id) {
+            setViewingInvestmentId(null);
+          }
+          return ok;
+        }}
+        onClose={handleCloseInvestmentModal}
+      />
+
+      {/* Modal 10c: Buy / Sell Investment or Foreign Currency Asset */}
+      <InvestmentTradeModal
+        visible={tradeModalVisible}
+        asset={
+          tradeAsset
+            ? finance.investmentAssets.find((a) => a.id === tradeAsset.id) || tradeAsset
+            : null
+        }
+        initialAction={tradeAction}
+        wallets={finance.wallets}
+        pockets={finance.pockets}
+        getUnallocated={finance.getUnallocated}
+        initialExchangeRate={finance.exchangeRate}
+        fxRatesToIdr={finance.fxRatesToIdr}
+        onRefreshExchangeRate={finance.handleRefreshExchangeRate}
+        privacyMode={privacyMode}
+        onExecute={finance.handleExecuteInvestmentTrade}
+        onClose={handleCloseInvestmentTrade}
       />
 
       {/* Modal 11: Month / Calendar Picker */}
@@ -2613,13 +2733,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         currentPeriodKey={finance.currentPeriodKey}
         showAllOption={true}
         onSelectMonth={(monthKey) => {
-          if (modals.monthPickerTarget === 'history') {
-            setHistoryMonth(monthKey);
-            setHistoryDateFrom('');
-            setHistoryDateTo('');
-          } else {
-            finance.setSelectedMonth(monthKey);
-          }
+          handleSelectTrackerPeriod(monthKey);
         }}
         onClose={modals.closeMonthPicker}
       />
@@ -2665,10 +2779,9 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       {/* Modal 13: Allocation Strategy & Plans */}
       <AllocationPlanModal
         visible={modals.allocationPlanModalVisible}
-        activeCurrency={finance.activeCurrency}
+        activeCurrency="IDR"
         plan={modals.selectedAllocationPlan}
         privacyMode={privacyMode}
-        exchangeRate={finance.exchangeRate}
         onSave={async (plan) => {
           const ok = await finance.handleSaveAllocationPlan(plan);
           if (ok) modals.closeAllocationPlan();

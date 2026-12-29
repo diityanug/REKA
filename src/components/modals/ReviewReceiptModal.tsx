@@ -26,6 +26,8 @@ import {
   AlertTriangle,
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
+import { resolveCardSkin } from '../../constants/cardSkins';
+import { AnchoredDropdown, AnchoredDropdownOption } from '../AnchoredDropdown';
 import { Palette, Typography } from '../../theme/tokens';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
@@ -189,6 +191,50 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
   const itemCount = currentData.items ? currentData.items.length : 0;
   const canConfirm = hasWalletForCurrency && !!selectedDisplayWallet && finalAmount > 0 && !saving;
 
+  const showPocketDropdown =
+    Boolean(selectedDisplayWallet) && (walletPockets.length > 0 || Boolean(selectedPocketId));
+
+  const accountDropdownOptions: AnchoredDropdownOption[] = displayWallets.map((w) => {
+    const AccIcon = getAccountTypeIcon(w.type);
+    const skin = resolveCardSkin(w);
+    const iconBg = skin.gradient[0] || w.color || Palette.primary;
+    const iconFg = skin.isDarkBackground ? Palette.white : skin.primaryText;
+    const accDisplayName = w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
+    return {
+      value: w.id,
+      label: accDisplayName,
+      subtitle: w.currency === 'USD' ? `${w.type || 'Account'} · USD` : w.type || 'Account',
+      rightText: formatCurrency(w.balance, w.currency, privacyMode),
+      icon: <AccIcon size={14} color={iconFg} />,
+      iconBg,
+    };
+  });
+
+  const pocketDropdownOptions: AnchoredDropdownOption[] = selectedDisplayWallet
+    ? (() => {
+        const allocatedSum = walletPockets.reduce((sum, p) => sum + p.balance, 0);
+        const mainBal = Math.max(selectedDisplayWallet.balance - allocatedSum, 0);
+        return [
+          {
+            value: '',
+            label: 'Main Balance',
+            subtitle: 'Unallocated balance',
+            rightText: formatCurrency(mainBal, selectedDisplayWallet.currency, privacyMode),
+            icon: <Layers size={14} color={Palette.primary} />,
+            iconBg: Palette.tintExpense,
+          },
+          ...walletPockets.map((p) => ({
+            value: p.id,
+            label: p.name,
+            subtitle: 'Pocket',
+            rightText: formatCurrency(p.balance, selectedDisplayWallet.currency, privacyMode),
+            icon: <CategoryIcon name={p.icon || 'Briefcase'} size={14} color={p.color || Palette.accentTeal} />,
+            iconBg: Palette.surfaceSoft,
+          })),
+        ];
+      })()
+    : [];
+
   const handleConfirm = async () => {
     if (saving || submittingRef.current) return;
     if (!hasWalletForCurrency || !selectedDisplayWallet) {
@@ -307,17 +353,17 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                 <View style={styles.foreignCurrencyBanner} accessibilityRole="text">
                   <AlertTriangle size={15} color="#B45309" />
                   <Text style={styles.foreignCurrencyBannerText}>
-                    Detected {currentData.detectedForeignCurrency} on this receipt — amounts kept as read without FX conversion.
+                    Foreign currency ({currentData.detectedForeignCurrency}) · No FX conversion
                   </Text>
                 </View>
               ) : null}
 
               <View style={styles.summaryCard}>
                 <View style={styles.amountLabelRow}>
-                  <Text style={styles.summaryLabel}>Nominal Amount</Text>
-                  <View style={styles.currencyTag}>
+                  <Text style={styles.summaryLabel}>Amount</Text>
+                  {receiptCurrency !== 'IDR' ? (
                     <Text style={styles.currencyTagText}>{receiptCurrency}</Text>
-                  </View>
+                  ) : null}
                 </View>
 
                 <TouchableOpacity
@@ -543,102 +589,37 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                 </Text>
                 {hasWalletForCurrency ? (
                   <TouchableOpacity
-                    style={styles.sectionHeaderAction}
+                    style={styles.headerTextAction}
                     onPress={() => {
                       AppHaptics.light();
                       onOpenAddAccount();
                     }}
                     activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
                     accessibilityRole="button"
                     accessibilityLabel="New account"
                   >
-                    <Plus size={12} color={Palette.primary} strokeWidth={2.4} />
-                    <Text style={styles.sectionHeaderActionText}>New</Text>
+                    <Text style={styles.headerTextActionLabel}>+ New</Text>
                   </TouchableOpacity>
                 ) : null}
               </View>
 
               {hasWalletForCurrency ? (
-                <View style={[styles.selectorListCard, { marginBottom: 14 }]}>
-                  {displayWallets.map((w, idx) => {
-                    const isSelected = selectedWalletId === w.id;
-                    const isLast = idx === displayWallets.length - 1;
-                    const AccIcon = getAccountTypeIcon(w.type);
-                    const accDisplayName =
-                      w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
-                    return (
-                      <TouchableOpacity
-                        key={w.id}
-                        style={[
-                          styles.selectorListRow,
-                          !isLast && styles.selectorListRowBorder,
-                          isSelected && styles.selectorListRowActive,
-                        ]}
-                        onPress={() => {
-                          AppHaptics.selection();
-                          if (w.id !== selectedWalletId) {
-                            onSelectWallet(w.id);
-                            onSelectPocket('');
-                          }
-                        }}
-                        activeOpacity={0.78}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${accDisplayName}, ${w.currency} account`}
-                        accessibilityState={{ selected: isSelected }}
-                      >
-                        <View
-                          style={[
-                            styles.selectorRowIconBox,
-                            isSelected && styles.selectorRowIconBoxActive,
-                          ]}
-                        >
-                          <AccIcon
-                            size={16}
-                            color={isSelected ? Palette.white : Palette.primary}
-                          />
-                        </View>
-                        <View style={styles.selectorRowCenter}>
-                          <Text
-                            style={[
-                              styles.selectorRowName,
-                              isSelected && styles.selectorRowNameActive,
-                            ]}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.84}
-                          >
-                            {accDisplayName}
-                          </Text>
-                          <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                            {w.type ? `${w.type} · ${w.currency}` : w.currency}
-                          </Text>
-                        </View>
-                        <View style={styles.selectorRowRight}>
-                          <Text
-                            style={[
-                              styles.selectorRowBalance,
-                              isSelected && styles.selectorRowBalanceActive,
-                            ]}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.8}
-                          >
-                            {formatCurrency(w.balance, w.currency, privacyMode)}
-                          </Text>
-                        </View>
-                        <View
-                          style={[
-                            styles.selectorRowRadio,
-                            isSelected && styles.selectorRowRadioActive,
-                          ]}
-                        >
-                          {isSelected ? (
-                            <Check size={10} color={Palette.white} strokeWidth={3} />
-                          ) : null}
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
+                <View style={styles.dropdownWrap}>
+                  <AnchoredDropdown
+                    value={selectedWalletId}
+                    options={accountDropdownOptions}
+                    onSelect={(nextWalletId) => {
+                      if (nextWalletId !== selectedWalletId) {
+                        onSelectWallet(nextWalletId);
+                        onSelectPocket('');
+                      }
+                    }}
+                    placeholder="Select account"
+                    accessibilityLabel="Select account"
+                    triggerStyle={styles.dropdownTrigger}
+                    showSelectedRightText
+                  />
                 </View>
               ) : (
                 <View style={styles.noWalletNotice}>
@@ -663,136 +644,37 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
                 </View>
               )}
 
-              {selectedDisplayWallet ? (() => {
-                const allocatedSum = walletPockets.reduce((sum, p) => sum + p.balance, 0);
-                const mainBal = Math.max(selectedDisplayWallet.balance - allocatedSum, 0);
-                const pocketChoices = [
-                  {
-                    id: '',
-                    name: 'Main Balance',
-                    balance: mainBal,
-                    icon: 'Wallet',
-                    color: Palette.primary,
-                    isMain: true,
-                  },
-                  ...walletPockets.map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                    balance: p.balance,
-                    icon: p.icon || 'Briefcase',
-                    color: p.color || Palette.accentTeal,
-                    isMain: false,
-                  })),
-                ];
-                return (
-                  <>
-                    <View style={styles.sectionHeaderRow}>
-                      <Text style={styles.sectionHeaderLabel}>Pocket</Text>
-                      <TouchableOpacity
-                        style={styles.sectionHeaderAction}
-                        onPress={() => {
-                          AppHaptics.light();
-                          onOpenAddPocket();
-                        }}
-                        activeOpacity={0.7}
-                        accessibilityRole="button"
-                        accessibilityLabel="New pocket"
-                      >
-                        <Plus size={12} color={Palette.primary} strokeWidth={2.4} />
-                        <Text style={styles.sectionHeaderActionText}>New</Text>
-                      </TouchableOpacity>
-                    </View>
-                    <View style={[styles.selectorListCard, { marginBottom: 14 }]}>
-                      {pocketChoices.map((choice, idx) => {
-                        const isSelected = selectedPocketId === choice.id;
-                        const isLast = idx === pocketChoices.length - 1;
-                        const accentColor = choice.isMain ? Palette.primary : choice.color;
-                        return (
-                          <TouchableOpacity
-                            key={choice.id || 'main-balance'}
-                            style={[
-                              styles.selectorListRow,
-                              !isLast && styles.selectorListRowBorder,
-                              isSelected && styles.selectorListRowActive,
-                            ]}
-                            onPress={() => {
-                              AppHaptics.selection();
-                              onSelectPocket(choice.id);
-                            }}
-                            activeOpacity={0.78}
-                            accessibilityRole="button"
-                            accessibilityLabel={`${choice.name} pocket`}
-                            accessibilityState={{ selected: isSelected }}
-                          >
-                            <View
-                              style={[
-                                styles.selectorRowIconBox,
-                                {
-                                  backgroundColor: isSelected
-                                    ? accentColor
-                                    : Palette.surfaceSoft,
-                                },
-                              ]}
-                            >
-                              {choice.isMain ? (
-                                <Layers
-                                  size={15}
-                                  color={isSelected ? Palette.white : Palette.primary}
-                                />
-                              ) : (
-                                <CategoryIcon
-                                  name={choice.icon}
-                                  size={15}
-                                  color={isSelected ? Palette.white : accentColor}
-                                />
-                              )}
-                            </View>
-                            <View style={styles.selectorRowCenter}>
-                              <Text
-                                style={[
-                                  styles.selectorRowName,
-                                  isSelected && styles.selectorRowNameActive,
-                                ]}
-                                numberOfLines={1}
-                                adjustsFontSizeToFit
-                                minimumFontScale={0.84}
-                              >
-                                {choice.name}
-                              </Text>
-                              <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                                {choice.isMain ? 'Unallocated balance' : 'Pocket'}
-                              </Text>
-                            </View>
-                            <View style={styles.selectorRowRight}>
-                              <Text
-                                style={[
-                                  styles.selectorRowBalance,
-                                  isSelected && styles.selectorRowBalanceActive,
-                                ]}
-                                numberOfLines={1}
-                                adjustsFontSizeToFit
-                                minimumFontScale={0.8}
-                              >
-                                {formatCurrency(choice.balance, selectedDisplayWallet.currency, privacyMode)}
-                              </Text>
-                            </View>
-                            <View
-                              style={[
-                                styles.selectorRowRadio,
-                                isSelected && styles.selectorRowRadioActive,
-                              ]}
-                            >
-                              {isSelected ? (
-                                <Check size={10} color={Palette.white} strokeWidth={3} />
-                              ) : null}
-                            </View>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </>
-                );
-              })() : null}
+              {showPocketDropdown ? (
+                <>
+                  <View style={styles.sectionHeaderRow}>
+                    <Text style={styles.sectionHeaderLabel}>Pocket</Text>
+                    <TouchableOpacity
+                      style={styles.headerTextAction}
+                      onPress={() => {
+                        AppHaptics.light();
+                        onOpenAddPocket();
+                      }}
+                      activeOpacity={0.7}
+                      hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="New pocket"
+                    >
+                      <Text style={styles.headerTextActionLabel}>+ New</Text>
+                    </TouchableOpacity>
+                  </View>
+                  <View style={styles.dropdownWrap}>
+                    <AnchoredDropdown
+                      value={selectedPocketId}
+                      options={pocketDropdownOptions}
+                      onSelect={(nextPocketId) => onSelectPocket(nextPocketId)}
+                      placeholder="Main Balance"
+                      accessibilityLabel="Select pocket"
+                      triggerStyle={styles.dropdownTrigger}
+                      showSelectedRightText
+                    />
+                  </View>
+                </>
+              ) : null}
 
               <Text style={styles.sectionTitle}>Notes</Text>
               <StableTextInput
@@ -853,6 +735,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
         title="Edit Amount"
         subtitle={`Receipt total in ${receiptCurrency}`}
         initialAmount={formatCurrencyInput(String(finalAmount), receiptCurrency)}
+        privacyMode={privacyMode}
         currency={receiptCurrency}
         allowZero={false}
         onConfirm={(_formatted, numericVal) => {
@@ -948,12 +831,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  currencyTag: {
-    backgroundColor: Palette.surfaceCard,
-    borderRadius: 6,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
   },
   currencyTagText: {
     ...Typography.caption,
@@ -1094,34 +971,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 6,
-    marginBottom: 8,
+    marginBottom: 6,
   },
   sectionHeaderLabel: {
     ...Typography.label,
     color: Palette.muted,
   },
-  sectionHeaderAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: Palette.tintExpense,
-    borderWidth: 1,
-    borderColor: Palette.tintExpenseBorder,
+  headerTextAction: {
+    paddingVertical: 2,
+    paddingHorizontal: 2,
   },
-  sectionHeaderActionText: {
+  headerTextActionLabel: {
     ...Typography.caption,
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: '600',
     color: Palette.primary,
   },
-  gridBlock: {
-    gap: 8,
+  dropdownWrap: {
+    marginBottom: 14,
   },
-  gridRow2Col: {
-    flexDirection: 'row',
+  dropdownTrigger: {
+    backgroundColor: Palette.white,
+  },
+  gridBlock: {
     gap: 8,
   },
   gridRow3Col: {
@@ -1137,96 +1009,6 @@ const styles = StyleSheet.create({
     flex: 1,
     flexBasis: 0,
     minWidth: 0,
-  },
-  selectorListCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  selectorListRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 58,
-    paddingHorizontal: 13,
-    gap: 10,
-    backgroundColor: Palette.white,
-  },
-  selectorListRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  selectorListRowActive: {
-    backgroundColor: Palette.tintExpense,
-  },
-  selectorRowIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowIconBoxActive: {
-    backgroundColor: Palette.primary,
-  },
-  selectorRowCenter: {
-    flex: 1,
-    minWidth: 0,
-    justifyContent: 'center',
-  },
-  selectorRowName: {
-    ...Typography.body,
-    fontSize: 13.5,
-    lineHeight: 17,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  selectorRowNameActive: {
-    color: Palette.primary,
-    fontWeight: '700',
-  },
-  selectorRowMeta: {
-    ...Typography.caption,
-    fontSize: 11,
-    lineHeight: 14,
-    color: Palette.muted,
-    marginTop: 1,
-  },
-  selectorRowRight: {
-    maxWidth: '42%',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowBalance: {
-    ...Typography.mono,
-    fontSize: 12.5,
-    lineHeight: 16,
-    fontWeight: '600',
-    color: Palette.bodyStrong,
-    textAlign: 'right',
-  },
-  selectorRowBalanceActive: {
-    color: Palette.primaryActive,
-    fontWeight: '700',
-  },
-  selectorRowRadio: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: Palette.hairline,
-    backgroundColor: Palette.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowRadioActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
   },
   categorySquareTile: {
     flex: 1,
@@ -1268,12 +1050,6 @@ const styles = StyleSheet.create({
     color: Palette.primary,
     fontWeight: '700',
   },
-  chipRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginBottom: 16,
-  },
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
@@ -1294,23 +1070,6 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: Palette.white,
-  },
-  addChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    borderStyle: 'dashed',
-  },
-  addChipText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '500',
-    color: Palette.primary,
   },
   itemCard: {
     flexDirection: 'row',

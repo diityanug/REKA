@@ -387,21 +387,23 @@ async function main() {
     assert(settings.includes('handleOpenSupportEmail'));
     assert(settings.includes('mailto:'));
 
-    const analytics = readRepo('src/components/tabs/AnalyticsTab.tsx');
-    assert(analytics.includes("privacyMode ? '••%'"));
-    assert(analytics.includes("privacyMode ? 'Hidden'"));
-    assert(analytics.includes("statusLabel = 'Private'"));
-    assert(analytics.includes('privacyMode={privacyMode}'));
-    assert(analytics.includes("'••% of total'"));
-    assert(!analytics.includes("tx.category === 'Transfer'"));
+    const tracker = readRepo('src/components/tabs/TrackerTab.tsx');
+    assert(tracker.includes("privacyMode ? '••%'"));
+    assert(tracker.includes('privacyMode={privacyMode}'));
+    assert(tracker.includes("'•• categories'"));
+    assert(tracker.includes("'•• tx'"));
+    assert(!tracker.includes("tx.category === 'Transfer'"));
 
-    const accCard = readRepo('src/components/AccountCardItem.tsx');
-    assert(accCard.includes("privacyMode ? '••••' : w.accountNumber") || accCard.includes('? \'••••\''));
+    const cardVisual = readRepo('src/components/WalletCardVisual.tsx');
+    assert(cardVisual.includes("? '•••• ••••'"));
+    assert(!cardVisual.includes('renderEmvChip'), 'Dead landscape EMV chip branch must stay removed');
     const overview = readRepo('src/components/tabs/OverviewTab.tsx');
     assert(overview.includes('!privacyMode && currentMonthlyStats.totalVolume > 0'));
-    assert(overview.includes("'Ratio hidden'"));
+    assert(/privacyMode\s*\?\s*'••••••'/.test(overview));
+    assert(overview.includes("formatCurrency(activeTotalBalance, 'IDR', privacyMode)"));
     const history = readRepo('src/components/tabs/HistoryTab.tsx');
-    assert(history.includes('!privacyMode && hasAnyHistoryFlow'));
+    assert(history.includes("primaryTotalLabel = '••••••'"));
+    assert(history.includes('formatCurrency(outstandingLentTotal, activeCurrency, privacyMode)'));
     const trend = readRepo('src/components/TrendChart.tsx');
     assert(trend.includes('const cy = privacyMode ? midY :'));
     assert(trend.includes('fill={privacyMode ? Palette.surfaceCreamStrong :'));
@@ -426,7 +428,7 @@ async function main() {
     };
 
     const tokens = loadTsModule('src/theme/tokens.ts');
-    for (const key of ['primary', 'accentTeal', 'accentAmber', 'success', 'error', 'muted', 'mutedSoft']) {
+    for (const key of ['primary', 'accentTeal', 'accentBlue', 'accentAmber', 'success', 'error', 'muted', 'mutedSoft']) {
       const hex = tokens.Palette[key];
       for (const bg of ['#FFFFFF', '#FAF9F5', '#F5F0E8']) {
         assert(contrastRatio(hex, bg) >= 4.5, `${key} (${hex}) contrast on ${bg} < 4.5`);
@@ -621,12 +623,12 @@ async function main() {
       }
     }
 
-    // Verify AnalyticsTab passes all categories directly into DonutChart & keeps 5-row Show all list
-    const analyticsTabSrc = readRepo('src/components/tabs/AnalyticsTab.tsx');
-    assert(!analyticsTabSrc.includes('buildGroupedDonutSlices'));
-    assert(analyticsTabSrc.includes('data={donutSlices}'));
-    assert(analyticsTabSrc.includes('categoryBreakdown.slice(0, 5)'));
-    assert(analyticsTabSrc.includes('Show all ${categoryBreakdown.length} categories'));
+    // Verify TrackerTab passes all categories directly into DonutChart & keeps 5-row Show all list
+    const trackerTabSrc = readRepo('src/components/tabs/TrackerTab.tsx');
+    assert(!trackerTabSrc.includes('buildGroupedDonutSlices'));
+    assert(trackerTabSrc.includes('data={donutSlices}'));
+    assert(trackerTabSrc.includes('activeBreakdown.slice(0, 5)'));
+    assert(trackerTabSrc.includes('Show all (${activeBreakdown.length})'));
   });
 
   // ---------------------------------------------------------------------------
@@ -686,20 +688,20 @@ async function main() {
     assert(modalsHook.includes('options?.skipReturn'));
 
     const planDetail = readRepo('src/components/modals/AllocationPlanDetailModal.tsx');
-    assert(planDetail.includes("privacyMode\n                ? '••%'"));
+    assert(!planDetail.includes('stackedBarTrack'));
     assert(planDetail.includes('formatCurrency(item.amount, planCurrency, privacyMode)'));
     assert(planDetail.includes('formatCurrency(totalAmount, planCurrency, privacyMode)'));
 
     const applyPlan = readRepo('src/components/modals/ApplyAllocationPlanModal.tsx');
-    assert(applyPlan.includes('setAccountPickerOpen(false)'));
-    assert(applyPlan.includes('setActiveItemId(null)'));
+    assert(applyPlan.includes('AnchoredDropdown'));
+    assert(applyPlan.includes('setApplying(false)'));
     const unmaskedApply = applyPlan.match(/formatCurrency\([^,\n]+,\s*[^,\n)]+\)/g) || [];
     assert.strictEqual(unmaskedApply.length, 0, `Unmasked formatCurrency in ApplyAllocationPlanModal.tsx`);
 
     const editModal = readRepo('src/components/modals/RoutineModal.tsx');
     assert(editModal.includes('setEditingAmountOpen(false)'));
     assert(editModal.includes('setEditingItemDraft(null)'));
-    assert(editModal.includes('setActivePickerField(null)'));
+    assert(editModal.includes('AnchoredDropdown'));
     assert(editModal.includes('handleDuplicateItem'));
   });
 
@@ -768,9 +770,10 @@ async function main() {
     assert(dbSrc.includes("'accounts_view_mode'"));
 
     const visual = readRepo('src/components/WalletCardVisual.tsx');
-    assert(visual.includes("privacyMode\n    ? '••••  ••••'"));
+    assert(visual.includes("privacyMode\n    ? '•••• ••••'"));
     assert(visual.includes('formatCurrency(wallet.balance, wallet.currency, privacyMode)'));
     assert(visual.includes('CardBrandArtwork'));
+    assert(!visual.includes('compactPreview'), 'WalletCardVisual should stay portrait-only');
 
     const artworkSrc = readRepo('src/components/CardBrandArtwork.tsx');
     for (const id of [
@@ -796,26 +799,43 @@ async function main() {
     assert.strictEqual(skins.CARD_SKIN_REGISTRY.blu_debit.gradient[0], '#1E2024');
     assert.strictEqual(skins.CARD_SKIN_REGISTRY.jago_visa_yellow.gradient[0], '#FFAA00');
     assert.strictEqual(skins.CARD_SKIN_REGISTRY.pegadaian_emas.label, 'Pegadaian Gold Savings');
-    assert(visual.includes('GOLD SAVINGS'));
+    assert(visual.includes('CardBrandLogo'));
+    assert(!visual.includes('`${wallet.type} · ${wallet.currency}`'), 'Portrait cards should use authentic brand logos instead of type·currency text');
+    const brandLogoSrc = readRepo('src/components/CardBrandLogo.tsx');
+    for (const id of [
+      'pegadaian_emas',
+      'bni_tapcash',
+      'mandiri_emoney',
+      'bca_flazz_gen2',
+      'bri_brizzi',
+      'krom_visa',
+      'blu_debit',
+      'jago_visa_yellow',
+      'ewallet_gopay',
+      'cash_leather',
+    ]) {
+      assert(brandLogoSrc.includes(`case '${id}':`), `Missing authentic brand logo for ${id}`);
+    }
 
-    const stackSrc = readRepo('src/components/AppleWalletStack.tsx');
-    assert(stackSrc.includes('ScalePressable'));
-    assert(stackSrc.includes('CARD_PEEK_HEIGHT'));
-    assert(stackSrc.includes('marginTop'));
-    assert(!stackSrc.includes('translateY'));
-    assert(!stackSrc.includes('horizontalInset'));
-    assert(stackSrc.includes('width={cardWidth}'));
-    assert(stackSrc.includes('elevation: 3 + idx'));
-    assert(stackSrc.includes('isFrontCard'));
-    assert(stackSrc.includes('openPreviewDetails'));
-    assert(stackSrc.includes('onLongPress'));
-    assert(stackSrc.includes('delayLongPress={320}'));
-    assert(stackSrc.includes('OverlayPortal'));
+    const overviewSrc = readRepo('src/components/tabs/OverviewTab.tsx');
+    assert(overviewSrc.includes('<Animated.ScrollView'));
+    assert(overviewSrc.includes('useNativeDriver: true'));
+    assert(overviewSrc.includes('snapToOffsets={wallets.length > 1 ? dotAnchors : undefined}'));
+    assert(overviewSrc.includes('scrollEventThrottle={16}'));
+    assert(overviewSrc.includes('dotAnchors'));
+    assert(overviewSrc.includes('cardScrollX.interpolate('));
+    assert(!overviewSrc.includes('onMomentumScrollEnd'));
 
     const motionSrc = readRepo('src/components/MotionPrimitives.tsx');
-    assert(motionSrc.includes('needsOffscreenAlphaCompositing={isTransitioning}'));
-    assert(motionSrc.includes('renderToHardwareTextureAndroid={isTransitioning}'));
-    assert(motionSrc.includes('shouldRasterizeIOS={isTransitioning}'));
+    assert(!motionSrc.includes('needsOffscreenAlphaCompositing'));
+    assert(!motionSrc.includes('renderToHardwareTextureAndroid'));
+    assert(!motionSrc.includes('shouldRasterizeIOS'));
+    assert(motionSrc.includes('TAB_FADE_MS'));
+
+    const accountDetailSrc = readRepo('src/components/modals/AccountDetailModal.tsx');
+    assert(!accountDetailSrc.includes('maskAccountSuffix'));
+    assert(accountDetailSrc.includes('Clipboard.setStringAsync'));
+    assert(accountDetailSrc.includes('CardBrandLogo'));
 
     const financeHook = readRepo('src/hooks/useFinanceData.ts');
     assert(financeHook.includes('enqueueAllocationOp'));
@@ -926,19 +946,27 @@ async function main() {
     const historySrc = readRepo('src/components/tabs/HistoryTab.tsx');
     assert(historySrc.includes('totalIncome: g.totalIncome'));
     assert(historySrc.includes('totalUsdIncome: g.totalUsdIncome'));
-    assert(historySrc.includes('historyFlowStats.incomePct > 0'));
+    assert(historySrc.includes('section.totalIncome > 0 || section.totalExpense > 0'));
+    assert(!historySrc.includes('embeddedInTracker'));
     assert(historySrc.includes('allTransactions ?? transactions'));
     assert(historySrc.includes('styles.monthHeaderRow'));
     assert(historySrc.includes('styles.monthAmountsCol'));
-    assert(historySrc.includes('section.totalIncome + section.totalExpense'));
+    assert(historySrc.includes('section.totalIncome - section.totalExpense'));
 
-    const cardItemSrc = readRepo('src/components/AccountCardItem.tsx');
-    assert(cardItemSrc.includes('resolvedSkin.isDarkBackground ? Palette.white : resolvedSkin.primaryText'));
+    const walletCardSrc = readRepo('src/components/WalletCardVisual.tsx');
+    assert(walletCardSrc.includes('CardBrandLogo'));
+    assert(walletCardSrc.includes('resolveCardSkin'));
 
     const motionSrc = readRepo('src/components/MotionPrimitives.tsx');
-    assert(motionSrc.includes('setTransitionDir(direction)'));
-    assert(motionSrc.includes('[active, transitionDir, progress, slideOffset]'));
+    assert(motionSrc.includes('hideTimerRef'));
+    assert(motionSrc.includes('[active, progress]'));
     assert(motionSrc.includes('resetPressVisuals'));
+
+    const trackerSrc = readRepo('src/components/tabs/TrackerTab.tsx');
+    assert(!trackerSrc.includes('contentOpacity.setValue(0)'));
+    const portfolioSrc = readRepo('src/components/tabs/PortfolioTab.tsx');
+    assert(!portfolioSrc.includes('contentOpacity.setValue('));
+    assert(!portfolioSrc.includes('enterProgress.setValue(0)'));
 
     const pmIconSrc = readRepo('src/components/PaymentMethodIcon.tsx');
     assert(pmIconSrc.includes('brizzi'));
@@ -955,16 +983,17 @@ async function main() {
     assert.strictEqual(formatters.parseAmount('Rp 250.000,00-', 'IDR'), -250000);
     assert.strictEqual(formatters.parseAmount('-Rp 50.000', 'IDR'), -50000);
 
-    // FX rate wired cleanly across currency-switching modals
-    for (const file of [
-      'src/components/modals/NewAccountModal.tsx',
-      'src/components/modals/AllocationPlanModal.tsx',
-      'src/components/modals/RoutineModal.tsx',
-    ]) {
-      const src = readRepo(file);
-      assert(src.includes('convertAmountInputForCurrency('), `${file} missing convertAmountInputForCurrency`);
-      assert(src.includes('exchangeRate'), `${file} missing exchangeRate prop`);
-    }
+    // RoutineModal still converts legacy cross-currency wallets safely, while NewAccountModal & AllocationPlanModal stay IDR-clean
+    const routineModalSrc = readRepo('src/components/modals/RoutineModal.tsx');
+    assert(routineModalSrc.includes('convertAmountInputForCurrency('), 'RoutineModal missing convertAmountInputForCurrency');
+    assert(routineModalSrc.includes('exchangeRate'), 'RoutineModal missing exchangeRate prop');
+    const newAccountSrc = readRepo('src/components/modals/NewAccountModal.tsx');
+    assert(!newAccountSrc.includes('Currency USD'), 'NewAccountModal should not expose USD toggle');
+    assert(!newAccountSrc.includes("'USD Vault'"), 'NewAccountModal should not expose USD Vault preset');
+    const presetsSrc = readRepo('src/constants/presets.ts');
+    assert(!presetsSrc.includes("'USD Vault'"), 'presets.ts should not expose USD Vault');
+    const allocModalSrc = readRepo('src/components/modals/AllocationPlanModal.tsx');
+    assert(!allocModalSrc.includes('currencyToggleRow'), 'AllocationPlanModal should not expose IDR/USD toggle');
 
     // Privacy mode masks modal amounts, progress percentages, signs, counterparty & counts
     for (const file of [
@@ -987,10 +1016,14 @@ async function main() {
     assert(runRoutine.includes("privacyMode ? '' : isIncome ? '+ ' : '- '"));
     const txRow = readRepo('src/components/TransactionItemRow.tsx');
     assert(txRow.includes("privacyMode ? '' : tx.lentTo?.trim()"));
-    const analytics = readRepo('src/components/tabs/AnalyticsTab.tsx');
-    assert(analytics.includes('disabled={privacyMode}'));
-    assert(analytics.includes('!privacyMode && unbudgetedSpent > 0'));
-    assert(analytics.includes("'•• categories'"));
+    const trackerTab = readRepo('src/components/tabs/TrackerTab.tsx');
+    assert(trackerTab.includes('disabled={privacyMode}'));
+    assert(trackerTab.includes("'•• categories'"));
+    assert(trackerTab.includes('percentage={privacyMode ? 0 : budgetPct}'));
+    assert(trackerTab.includes('activeColor: Palette.accentBlue'));
+    const historyStickySrc = readRepo('src/components/tabs/HistoryTab.tsx');
+    assert(historyStickySrc.includes('stickySectionHeadersEnabled={true}'));
+    assert(historyStickySrc.includes('renderSectionFooter={renderSectionFooter}'));
 
     // Sheet maxHeight guard, TransferModal fresh reset, midnight guards & SettingsModal alert placement
     const sheetSrc = readRepo('src/components/BottomSheetModal.tsx');
@@ -1351,8 +1384,8 @@ async function main() {
     );
 
     // 5. All transaction card consumers pass merchant/notes context cleanly
+    //    (OverviewTab no longer renders Recent Transactions; full history lives in Tracker/HistoryTab)
     const historySrc = readRepo('src/components/tabs/HistoryTab.tsx');
-    const overviewSrc = readRepo('src/components/tabs/OverviewTab.tsx');
     const detailModalSrc = readRepo('src/components/modals/AccountDetailModal.tsx');
     const routineSrc = readRepo('src/components/modals/RoutineModal.tsx');
     const runRoutineSrc = readRepo('src/components/modals/RunRoutineModal.tsx');
@@ -1362,7 +1395,6 @@ async function main() {
 
     assert(hookSrc.includes('resolveContextualCategoryIcon'));
     assert(historySrc.includes('merchantName: item.merchantName'));
-    assert(overviewSrc.includes('merchantName: tx.merchantName'));
     assert(detailModalSrc.includes('merchantName: tx.merchantName'));
     assert(routineSrc.includes('merchantName: item.merchantName'));
     assert(runRoutineSrc.includes('merchantName: item.merchantName'));
@@ -1370,8 +1402,9 @@ async function main() {
     assert(appSrc.includes('merchantName: latestSelectedTx.merchantName'));
   });
 
-  await test('Dev dummy showcase includes 1:1 accounts across Bank/E-Wallet/E-Money/Investment & valid invariants', async () => {
+  await test('Dev dummy showcase covers all units (accounts, pockets, investments, FX, items, loans) & valid invariants', async () => {
     const skins = loadTsModule('src/constants/cardSkins.ts');
+    const presets = loadTsModule('src/constants/presets.ts');
     const dummyMod = loadTsModule('src/utils/devDummyData.ts', {});
     const dbMod = loadTsModule('src/services/database.ts', {
       'expo-sqlite': {},
@@ -1384,15 +1417,23 @@ async function main() {
 
     const walletIds = new Set();
     const skinIds = new Set();
+    const accountTypes = new Set();
     for (const w of parsed.wallets) {
       assert(!walletIds.has(w.id), `Duplicate dummy wallet id ${w.id}`);
       walletIds.add(w.id);
       assert(skins.CARD_SKIN_REGISTRY[w.cardSkin], `Invalid cardSkin ${w.cardSkin}`);
       skinIds.add(w.cardSkin);
+      accountTypes.add(w.type);
+      assert.strictEqual(w.currency, 'IDR', `Expected unified IDR wallet on ${w.id}`);
       assert(Number.isFinite(w.balance) && w.balance > 0, `Invalid balance on ${w.id}`);
     }
 
-    // All 5 flagship 1:1 skins + Bank, E-Wallet, E-Money, Investment & Cash must be showcased
+    // All 6 Account Types must be showcased
+    for (const accType of presets.ACCOUNT_TYPES) {
+      assert(accountTypes.has(accType), `Missing showcase account type ${accType}`);
+    }
+
+    // All flagship 1:1 skins + Credit Card & Cash must be showcased
     for (const expectedSkin of [
       'krom_visa',
       'seabank_id',
@@ -1401,6 +1442,7 @@ async function main() {
       'bni_bank',
       'bca_paspor_blue',
       'mandiri_bank',
+      'generic_credit',
       'ewallet_gopay',
       'ewallet_ovo',
       'ewallet_dana',
@@ -1428,22 +1470,90 @@ async function main() {
     }
 
     // Every transaction references an active dummy wallet or explicit archived deleted wallet
+    const txIds = new Set();
+    const usedMethods = new Set();
+    const usedExpenseCats = new Set();
+    const usedIncomeCats = new Set();
+    const lentStates = new Set();
+    let hasBorrowed = false;
     for (const tx of parsed.transactions) {
+      assert(!txIds.has(tx.id), `Duplicate tx id ${tx.id}`);
+      txIds.add(tx.id);
       assert(
         walletIds.has(tx.walletId) || String(tx.walletId).startsWith('w_dummy_deleted_'),
         `Transaction ${tx.id} references unknown walletId ${tx.walletId}`
       );
+      if (tx.paymentMethod) usedMethods.add(tx.paymentMethod);
+      if (tx.category !== 'Transfer') {
+        if (tx.type === 'expense') usedExpenseCats.add(tx.category);
+        if (tx.type === 'income') usedIncomeCats.add(tx.category);
+      }
+      if (tx.isLent) {
+        if (tx.lentStatus) lentStates.add(tx.lentStatus);
+        if (tx.type === 'income') hasBorrowed = true;
+      }
+    }
+    for (const method of presets.PAYMENT_METHODS) {
+      assert(usedMethods.has(method), `Missing dummy paymentMethod ${method}`);
+    }
+    for (const cat of parsed.categories) {
+      if (cat.type === 'expense') {
+        assert(usedExpenseCats.has(cat.name), `Unused expense category ${cat.name}`);
+      } else {
+        assert(usedIncomeCats.has(cat.name), `Unused income category ${cat.name}`);
+      }
+    }
+    for (const st of ['unsettled', 'partial', 'settled']) {
+      assert(lentStates.has(st), `Missing lentStatus ${st}`);
+    }
+    assert(hasBorrowed, 'Missing Borrowed (income isLent) test case');
+
+    // Itemized receipt line items must reference valid transactions
+    assert(Array.isArray(parsed.transactionItems) && parsed.transactionItems.length >= 4);
+    for (const it of parsed.transactionItems) {
+      assert(txIds.has(it.transactionId), `Line item ${it.id} links to missing tx ${it.transactionId}`);
     }
 
-    // Validate seeded routines via database allowlist validator
+    // Portfolio assets must cover ALL 7 investment types + multi-currency FX holdings
+    assert(Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length >= 12);
+    const invIds = new Set();
+    const invTypes = new Set();
+    const fxCodes = new Set();
+    let hasUsdStock = false;
+    let hasLossAsset = false;
+    for (const inv of parsed.investmentAssets) {
+      assert(!invIds.has(inv.id), `Duplicate investmentAsset id ${inv.id}`);
+      invIds.add(inv.id);
+      invTypes.add(inv.type);
+      if (inv.type === 'fx') fxCodes.add(inv.unitLabel);
+      if (inv.type === 'stocks' && inv.currency === 'USD') hasUsdStock = true;
+      if (inv.currentValue < inv.costBasis) hasLossAsset = true;
+    }
+    for (const t of ['gold', 'mutual_fund', 'bonds', 'stocks', 'deposit', 'crypto', 'other', 'fx']) {
+      assert(invTypes.has(t), `Missing investment asset type ${t}`);
+    }
+    for (const code of ['USD', 'SGD', 'JPY', 'EUR']) {
+      assert(fxCodes.has(code), `Missing FX currency ${code}`);
+    }
+    assert(hasUsdStock, 'Missing USD stock auto-conversion showcase');
+    assert(hasLossAsset, 'Missing unrealized loss showcase');
+
+    // Validate seeded routines & allocation plans via database allowlist validator
     const validatedRoutines = dbMod.validateImportedSettingValue(
       'daily_routines_v1',
       parsed.settings.daily_routines_v1
     );
     assert(validatedRoutines, 'daily_routines_v1 failed database import validation');
     const routines = JSON.parse(validatedRoutines);
-    assert.strictEqual(routines.length, 1);
+    assert.strictEqual(routines.length, 3);
     assert.strictEqual(routines[0].items.length, 3);
+
+    const validatedPlans = dbMod.validateImportedSettingValue(
+      'allocation_plans_IDR',
+      parsed.settings.allocation_plans_IDR
+    );
+    assert(validatedPlans, 'allocation_plans_IDR failed database import validation');
+    assert.strictEqual(JSON.parse(validatedPlans).length, 2);
   });
 
   await test('Routine item IDs never collide on duplicate/remount & legacy duplicate IDs auto-heal', () => {
@@ -1585,6 +1695,662 @@ async function main() {
     assert.strictEqual(resZero.delta, 0);
     assert.strictEqual(resZero.loggedTxId, undefined);
     assert.strictEqual(dbState.inserted.length, 2);
+  });
+
+  await test('investment_assets CRUD validates inputs, rounds currency & guards backup restore', async () => {
+    const store = new Map();
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getFirstAsync: async (sql) => {
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      getAllAsync: async (sql) => {
+        if (sql.includes('FROM investment_assets')) {
+          return Array.from(store.values());
+        }
+        return [];
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('INSERT INTO investment_assets')) {
+          store.set(args[0], {
+            id: args[0],
+            name: args[1],
+            type: args[2],
+            platform: args[3],
+            currency: args[4],
+            quantity: args[5],
+            unit_label: args[6],
+            cost_basis: args[7],
+            current_value: args[8],
+            notes: args[9],
+            updated_at: args[10],
+          });
+        } else if (sql.includes('DELETE FROM investment_assets WHERE id')) {
+          store.delete(args[0]);
+        } else if (sql.includes('DELETE FROM investment_assets')) {
+          store.clear();
+        }
+      },
+    };
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    await assert.rejects(
+      () => dbMod.saveInvestmentAsset({ name: '  ', type: 'gold', currency: 'IDR', costBasis: 0, currentValue: 1000 }),
+      /required/
+    );
+    await assert.rejects(
+      () => dbMod.saveInvestmentAsset({ name: 'Gold', type: 'gold', currency: 'IDR', costBasis: -1, currentValue: 1000 }),
+      /non-negative/
+    );
+
+    const id1 = await dbMod.saveInvestmentAsset({
+      name: 'Antam Gold',
+      type: 'gold',
+      platform: 'Pegadaian',
+      currency: 'IDR',
+      quantity: 2.5,
+      unitLabel: 'g',
+      costBasis: 3000000.4,
+      currentValue: 3500000.6,
+    });
+    const list1 = await dbMod.getInvestmentAssets();
+    assert.strictEqual(list1.length, 1);
+    assert.strictEqual(list1[0].id, id1);
+    assert.strictEqual(list1[0].costBasis, 3000000);
+    assert.strictEqual(list1[0].currentValue, 3500001);
+
+    // Unknown type normalizes to 'other'
+    const id2 = await dbMod.saveInvestmentAsset({
+      name: 'Custom Note',
+      type: 'unknown_type',
+      currency: 'USD',
+      costBasis: 100.129,
+      currentValue: 120.456,
+    });
+    const list2 = await dbMod.getInvestmentAssets();
+    const custom = list2.find((a) => a.id === id2);
+    assert.strictEqual(custom.type, 'other');
+    assert.strictEqual(custom.costBasis, 100.13);
+    assert.strictEqual(custom.currentValue, 120.46);
+
+    await dbMod.deleteInvestmentAsset(id2);
+    const listAfterDel = await dbMod.getInvestmentAssets();
+    assert.strictEqual(listAfterDel.length, 1);
+
+    // Export includes investmentAssets & import rejects duplicate IDs
+    const exported = JSON.parse(await dbMod.exportAllData());
+    assert(Array.isArray(exported.investmentAssets) && exported.investmentAssets.length === 1);
+    const dupBackup = JSON.stringify({
+      version: 1,
+      wallets: [{ id: 'w1', name: 'Main', type: 'Bank', balance: 0, currency: 'IDR' }],
+      investmentAssets: [
+        { id: 'dup', name: 'A', type: 'gold', currency: 'IDR', costBasis: 0, currentValue: 1000 },
+        { id: 'dup', name: 'B', type: 'gold', currency: 'IDR', costBasis: 0, currentValue: 2000 },
+      ],
+    });
+    await assert.rejects(() => dbMod.importAllData(dupBackup), /duplicate investment asset/i);
+  });
+
+  await test('executeInvestmentTrade & createAndBuyInvestmentAsset handle buy/sell, FX, pro-rata & balance guards', async () => {
+    const state = {
+      wallets: new Map([
+        ['w_idr', { id: 'w_idr', name: 'BCA', balance: 5000000, currency: 'IDR', is_deleted: 0 }],
+        ['w_usd', { id: 'w_usd', name: 'USD Cash', balance: 200, currency: 'USD', is_deleted: 0 }],
+      ]),
+      assets: new Map([
+        ['inv_usd', { id: 'inv_usd', name: 'AAPL', type: 'stocks', currency: 'USD', quantity: 2, unit_label: 'sh', cost_basis: 200, current_value: 240, linked_wallet_id: '' }],
+        ['inv_legacy_link', { id: 'inv_legacy_link', name: 'Pegadaian', type: 'gold', currency: 'IDR', quantity: 1, unit_label: 'g', cost_basis: 1000000, current_value: 1000000, linked_wallet_id: 'w_idr' }],
+      ]),
+      txs: [],
+    };
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getAllAsync: async () => [],
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM wallets')) return state.wallets.get(args[0]) || null;
+        if (sql.includes('FROM investment_assets')) return state.assets.get(args[0]) || null;
+        if (sql.includes('FROM pockets')) return { total: 0 };
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('UPDATE wallets SET balance')) {
+          const w = state.wallets.get(args[1]);
+          if (w) w.balance = args[0];
+        } else if (sql.includes('INSERT INTO investment_assets')) {
+          state.assets.set(args[0], {
+            id: args[0],
+            name: args[1],
+            type: args[2],
+            platform: args[3],
+            currency: args[4],
+            quantity: args[5],
+            unit_label: args[6],
+            cost_basis: args[7],
+            current_value: args[8],
+            linked_wallet_id: '',
+          });
+        } else if (sql.includes('UPDATE investment_assets') && sql.includes('SET quantity')) {
+          const a = state.assets.get(args[4]);
+          if (a) {
+            a.quantity = args[0];
+            a.cost_basis = args[1];
+            a.current_value = args[2];
+            a.linked_wallet_id = '';
+            a.updated_at = args[3];
+          }
+        } else if (sql.includes('INSERT INTO transactions')) {
+          state.txs.push({ sql, args });
+        }
+      },
+    };
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // 1. Legacy linked_wallet_id rows are no longer blocked on Buy/Sell and get unlinked
+    const legacyBuy = await dbMod.executeInvestmentTrade({
+      assetId: 'inv_legacy_link',
+      action: 'buy',
+      walletId: 'w_idr',
+      walletAmount: 500000,
+    });
+    assert.strictEqual(legacyBuy.newCostBasis, 1500000);
+    assert.strictEqual(state.assets.get('inv_legacy_link').linked_wallet_id, '');
+    assert.strictEqual(state.wallets.get('w_idr').balance, 4500000);
+
+    // 2. Atomic 1-step createAndBuyInvestmentAsset (Buy Gold Rp 2,000,000 from BCA)
+    const directBuy = await dbMod.createAndBuyInvestmentAsset({
+      name: 'Antam Gold',
+      type: 'gold',
+      currency: 'IDR',
+      unitLabel: 'g',
+      walletId: 'w_idr',
+      walletAmount: 2000000,
+      quantity: 1.2,
+    });
+    assert(directBuy.assetId.startsWith('inv_'));
+    assert.strictEqual(directBuy.assetAmount, 2000000);
+    assert.strictEqual(state.wallets.get('w_idr').balance, 2500000);
+    assert.strictEqual(state.assets.get(directBuy.assetId).cost_basis, 2000000);
+    assert.strictEqual(state.assets.get(directBuy.assetId).current_value, 2000000);
+
+    // 3. Cross-currency BUY: Rp 1,600,000 -> $100 @ 16,000 IDR/USD (+1 share)
+    const buyRes = await dbMod.executeInvestmentTrade({
+      assetId: 'inv_usd',
+      action: 'buy',
+      walletId: 'w_idr',
+      walletAmount: 1600000,
+      exchangeRate: 16000,
+      quantity: 1,
+    });
+    assert.strictEqual(buyRes.assetAmount, 100);
+    assert.strictEqual(state.wallets.get('w_idr').balance, 900000);
+    assert.strictEqual(state.assets.get('inv_usd').quantity, 3);
+    assert.strictEqual(state.assets.get('inv_usd').cost_basis, 300);
+    assert.strictEqual(state.assets.get('inv_usd').current_value, 340);
+    const fxTx = state.txs[state.txs.length - 1];
+    assert(fxTx.sql.includes("'Transfer'") && fxTx.sql.includes("'Investment'"));
+    assert.strictEqual(fxTx.args[9], 16000);
+    assert.strictEqual(fxTx.args[10], 'inv_usd');
+    assert.strictEqual(fxTx.args[11], 'buy');
+
+    // 4. Same-currency SELL: sell 1 share for $120 -> pro-rata cost sold = $100, realized P&L = +$20
+    const sellRes = await dbMod.executeInvestmentTrade({
+      assetId: 'inv_usd',
+      action: 'sell',
+      walletId: 'w_usd',
+      walletAmount: 120,
+      quantity: 1,
+    });
+    assert.strictEqual(state.wallets.get('w_usd').balance, 320);
+    assert.strictEqual(sellRes.newQuantity, 2);
+    assert.strictEqual(sellRes.newCostBasis, 200);
+    assert.strictEqual(sellRes.newCurrentValue, 220);
+    assert.strictEqual(sellRes.realizedPnl, 20);
+
+    // 5. Insufficient balance guard on Buy & createAndBuy
+    await assert.rejects(
+      () => dbMod.executeInvestmentTrade({ assetId: 'inv_usd', action: 'buy', walletId: 'w_usd', walletAmount: 9999 }),
+      /Insufficient unallocated/i
+    );
+    await assert.rejects(
+      () => dbMod.createAndBuyInvestmentAsset({ name: 'Too Big', type: 'gold', currency: 'USD', walletId: 'w_usd', walletAmount: 9999 }),
+      /Insufficient unallocated/i
+    );
+  });
+
+  await test('Foreign currency (type=fx) buy/sell, pro-rata FX P&L & multi-currency helpers', async () => {
+    const currMod = loadTsModule('src/constants/currencies.ts');
+    assert.strictEqual(currMod.normalizeFxCode('sgd'), 'SGD');
+    assert.strictEqual(currMod.normalizeFxCode('unknown'), 'USD');
+    assert.strictEqual(currMod.formatForeignAmount(500, 'USD', false), '$500');
+    assert.strictEqual(currMod.formatForeignAmount(50000, 'JPY', false), '¥50,000');
+    assert.strictEqual(currMod.formatForeignAmount(120, 'SGD', true), 'S$••••');
+    assert.strictEqual(currMod.getFxRateToIdr('SGD', { SGD: 12150 }, 16000), 12150);
+
+    const state = {
+      wallets: new Map([
+        ['w_idr', { id: 'w_idr', name: 'blu', balance: 10000000, currency: 'IDR', is_deleted: 0 }],
+      ]),
+      assets: new Map(),
+      txs: [],
+    };
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getAllAsync: async () => [],
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM wallets')) return state.wallets.get(args[0]) || null;
+        if (sql.includes('FROM investment_assets')) return state.assets.get(args[0]) || null;
+        if (sql.includes('FROM pockets')) return { total: 0 };
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('UPDATE wallets SET balance')) {
+          const w = state.wallets.get(args[1]);
+          if (w) w.balance = args[0];
+        } else if (sql.includes('INSERT INTO investment_assets')) {
+          state.assets.set(args[0], {
+            id: args[0],
+            name: args[1],
+            type: args[2],
+            platform: args[3],
+            currency: args[4],
+            quantity: args[5],
+            unit_label: args[6],
+            cost_basis: args[7],
+            current_value: args[8],
+            linked_wallet_id: '',
+          });
+        } else if (sql.includes('UPDATE investment_assets') && sql.includes('SET quantity')) {
+          const a = state.assets.get(args[4]);
+          if (a) {
+            a.quantity = args[0];
+            a.cost_basis = args[1];
+            a.current_value = args[2];
+            a.linked_wallet_id = '';
+            a.updated_at = args[3];
+          }
+        } else if (sql.includes('INSERT INTO transactions')) {
+          state.txs.push({ sql, args });
+        }
+      },
+    };
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // 1. Atomic 1-step Buy SGD 200 @ Rp 12,000 = Rp 2,400,000
+    const buyFx = await dbMod.createAndBuyInvestmentAsset({
+      name: 'Singapore Dollar',
+      type: 'fx',
+      currency: 'IDR',
+      unitLabel: 'SGD',
+      walletId: 'w_idr',
+      walletAmount: 2400000,
+      quantity: 200,
+      exchangeRate: 12000,
+    });
+    assert.strictEqual(state.wallets.get('w_idr').balance, 7600000);
+    const createdFx = state.assets.get(buyFx.assetId);
+    assert.strictEqual(createdFx.type, 'fx');
+    assert.strictEqual(createdFx.unit_label, 'SGD');
+    assert.strictEqual(createdFx.quantity, 200);
+    assert.strictEqual(createdFx.cost_basis, 2400000);
+    assert.strictEqual(state.txs[0].args[8], 12000); // exchange_rate logged
+    assert(state.txs[0].args[7].includes('200 SGD'));
+
+    // 2. Partial Sell SGD 100 @ Rp 12,500 = Rp 1,250,000 -> cost sold Rp 1,200,000 -> realized P&L +Rp 50,000
+    const sellFx = await dbMod.executeInvestmentTrade({
+      assetId: buyFx.assetId,
+      action: 'sell',
+      walletId: 'w_idr',
+      walletAmount: 1250000,
+      quantity: 100,
+      exchangeRate: 12500,
+    });
+    assert.strictEqual(state.wallets.get('w_idr').balance, 8850000);
+    assert.strictEqual(sellFx.newQuantity, 100);
+    assert.strictEqual(sellFx.newCostBasis, 1200000);
+    assert.strictEqual(sellFx.newCurrentValue, 1250000);
+    assert.strictEqual(sellFx.realizedPnl, 50000);
+    assert.strictEqual(state.txs[1].args[9], 12500);
+    assert(state.txs[1].args[8].includes('100 SGD'));
+
+    // 3. Defense-in-depth: FX (type=fx) trades must reject non-IDR wallets to prevent cross-rate corruption
+    state.wallets.set('w_usd', { id: 'w_usd', name: 'USD Legacy', balance: 500, currency: 'USD', is_deleted: 0 });
+    await assert.rejects(
+      () =>
+        dbMod.createAndBuyInvestmentAsset({
+          name: 'Japanese Yen',
+          type: 'fx',
+          currency: 'IDR',
+          unitLabel: 'JPY',
+          walletId: 'w_usd',
+          walletAmount: 100,
+          quantity: 10000,
+          exchangeRate: 108,
+        }),
+      /IDR account/i
+    );
+    await assert.rejects(
+      () =>
+        dbMod.executeInvestmentTrade({
+          assetId: buyFx.assetId,
+          action: 'buy',
+          walletId: 'w_usd',
+          walletAmount: 100,
+          quantity: 10,
+          exchangeRate: 12500,
+        }),
+      /IDR account/i
+    );
+  });
+
+  await test('QA Holistic Guardrails: investment trades, TxDetail, Tracker sync, IDR lock, dropdown & routines', () => {
+    // 1. InvestmentTradeModal: auto-filled qty reset, Sell lock, Buy<->Sell reset, FX IDR filter & qty cap
+    const tradeSrc = readRepo('src/components/modals/InvestmentTradeModal.tsx');
+    assert(tradeSrc.includes('quantityAutoFilledRef'), 'InvestmentTradeModal missing quantityAutoFilledRef');
+    assert(tradeSrc.includes('exceedsAssetQty'), 'InvestmentTradeModal missing inline exceedsAssetQty check');
+    assert(tradeSrc.includes('holdingValueInWalletCurr'), 'InvestmentTradeModal missing bidirectional holding value');
+    assert(tradeSrc.includes("aCurr === 'IDR' && wCurr === 'USD'"), 'InvestmentTradeModal missing IDR->USD conversion');
+    assert(tradeSrc.includes("wallets.filter((w) => w.currency === 'IDR')"), 'InvestmentTradeModal missing FX IDR wallet filter');
+    assert(tradeSrc.includes('disabled={isDisabled}'), 'InvestmentTradeModal must disable Sell when holding is 0');
+
+    // 2. InvestmentModal: Edit currency/FX lock, Create IDR<->USD valuation conversion & FX IDR filter
+    const invModalSrc = readRepo('src/components/modals/InvestmentModal.tsx');
+    assert(invModalSrc.includes('disabled={isEdit}'), 'InvestmentModal must lock currency/FX code in edit mode');
+    assert(invModalSrc.includes('const convertVal = (v: number)'), 'InvestmentModal must convert values on currency toggle');
+    assert(invModalSrc.includes("wallets.filter((w) => w.currency === 'IDR')"), 'InvestmentModal missing FX IDR wallet filter');
+
+    // 3. TxDetailModal: Investment Buy/Sell separated from Account Transfer
+    const txDetailSrc = readRepo('src/components/modals/TxDetailModal.tsx');
+    assert(txDetailSrc.includes('const isInvestmentTrade = Boolean(currentTx.investmentAssetId)'));
+    assert(txDetailSrc.includes('!isInvestmentTrade &&'));
+    assert(txDetailSrc.includes('!isTransfer && !isInvestmentTrade &&'));
+    assert(txDetailSrc.includes('Manage holding in Portfolio'));
+
+    // 4. Active currency stays locked to IDR when creating accounts
+    const financeHookSrc = readRepo('src/hooks/useFinanceData.ts');
+    assert(!financeHookSrc.includes('setActiveCurrency(params.currency)'), 'handleCreateAccount must not hijack activeCurrency');
+
+    // 5. App.tsx: Tracker keeps empty months & 0-tx accounts, syncs selectedMonth/historyMonth
+    const appSrc = readRepo('App.tsx');
+    assert(!appSrc.includes('!finance.availableMonths.includes(historyMonth)'), 'App.tsx must not auto-prune empty historyMonth');
+    assert(appSrc.includes('!wallets.some((w) => w.id === historyWalletId)'), 'App.tsx must validate historyWalletId against all wallets');
+    assert(appSrc.includes('onChangeMonth={handleSelectTrackerPeriod}'), 'TrackerTab onChangeMonth must stay synced with selectedMonth');
+    assert(appSrc.includes('onSelectMonth={handleSelectTrackerPeriod}'), 'OverviewTab onSelectMonth must stay synced with historyMonth');
+
+    // 6. AnchoredDropdown waits for keyboard hide & re-measures trigger on layout change
+    const dropdownSrc = readRepo('src/components/AnchoredDropdown.tsx');
+    assert(dropdownSrc.includes('Keyboard.isVisible'), 'AnchoredDropdown must check Keyboard.isVisible before measuring');
+    assert(dropdownSrc.includes("'keyboardDidHide'"), 'AnchoredDropdown must wait for keyboardDidHide when keyboard is open');
+
+    // 7. ManualTxModal auto-expands deep categories & warns on pocket-reserved main balance
+    const manualSrc = readRepo('src/components/modals/ManualTxModal.tsx');
+    assert(manualSrc.includes('useSyncOnChange([visible, selectedCategoryIdx]'), 'ManualTxModal must reveal newly selected deep categories');
+    assert(manualSrc.includes('exceedsMainUnallocated'), 'ManualTxModal must warn when exceeding unallocated main balance');
+
+    // 8. RunRoutineModal & RoutineModal split income/expense totals & pre-check pocket reserves
+    const runRoutineSrc = readRepo('src/components/modals/RunRoutineModal.tsx');
+    const routineSrc = readRepo('src/components/modals/RoutineModal.tsx');
+    assert(runRoutineSrc.includes('totalsSplit'), 'RunRoutineModal must split income & expense totals');
+    assert(routineSrc.includes('totalsSplit'), 'RoutineModal must split income & expense totals');
+    assert(runRoutineSrc.includes('Not Enough Unallocated Funds'), 'RunRoutineModal must pre-check unallocated pocket reserves');
+    assert(!runRoutineSrc.includes("targetDateLabel === 'today' || targetDateLabel === 'yesterday'"), 'RunRoutineModal dead ternary must stay removed');
+  });
+
+  await test('QA Cleanup & DB Hardening: Transfer guard, investment edit lock, balance batch & atomic settings', async () => {
+    let exclusiveTxCount = 0;
+    const settingsMap = new Map();
+    const state = {
+      wallets: new Map([
+        // Deliberate negative Main Balance: wallet.balance (500k) < sum(pockets) (800k)
+        ['w_deficit', { id: 'w_deficit', name: 'BCA Deficit', balance: 500000, currency: 'IDR', is_deleted: 0 }],
+      ]),
+      pockets: new Map([
+        ['p_save', { id: 'p_save', wallet_id: 'w_deficit', name: 'Emergency', balance: 800000 }],
+      ]),
+      assets: new Map([
+        ['inv_gold', { id: 'inv_gold', name: 'Antam Gold', type: 'gold', currency: 'IDR', quantity: 2, unit_label: 'g', cost_basis: 3000000, current_value: 3200000, linked_wallet_id: '' }],
+      ]),
+      txById: new Map([
+        [
+          'tx_inv_1',
+          {
+            id: 'tx_inv_1',
+            wallet_id: 'w_deficit',
+            pocket_id: '',
+            type: 'expense',
+            amount: 1000000,
+            currency: 'IDR',
+            transfer_pair_id: null,
+            investment_asset_id: 'inv_gold',
+            is_lent: 0,
+            lent_repaid_amount: 0,
+            lent_status: '',
+            lent_parent_tx_id: null,
+            deleted_wallet_name: null,
+            deleted_pocket_name: null,
+          },
+        ],
+      ]),
+    };
+
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => {
+        exclusiveTxCount += 1;
+        return fn();
+      },
+      withExclusiveTransactionAsync: async (fn) => {
+        exclusiveTxCount += 1;
+        return fn();
+      },
+      getAllAsync: async () => [],
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM transactions WHERE id = ?')) return state.txById.get(args[0]) || null;
+        if (sql.includes('FROM wallets')) return state.wallets.get(args[0]) || null;
+        if (sql.includes('SUM(balance)') && sql.includes('FROM pockets')) {
+          let total = 0;
+          for (const p of state.pockets.values()) {
+            if (p.wallet_id === args[0]) total += p.balance;
+          }
+          return { total };
+        }
+        if (sql.includes('FROM pockets WHERE id = ?')) {
+          const p = state.pockets.get(args[0]);
+          if (p && (!args[1] || p.wallet_id === args[1])) return p;
+          return null;
+        }
+        if (sql.includes('FROM investment_assets')) return state.assets.get(args[0]) || null;
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('INSERT OR REPLACE INTO app_settings')) {
+          settingsMap.set(args[0], args[1]);
+        }
+      },
+    };
+
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // 1. insertTransactionWithItems rejects reserved 'Transfer' category at DB layer
+    await assert.rejects(
+      () =>
+        dbMod.insertTransactionWithItems({
+          walletId: 'w_deficit',
+          pocketId: '',
+          merchantName: 'Fake Transfer',
+          category: 'Transfer',
+          type: 'expense',
+          amount: 10000,
+          currency: 'IDR',
+          timestamp: new Date().toISOString(),
+          paymentMethod: 'QRIS',
+        }),
+      /reserved for internal account transfers/i
+    );
+    await assert.rejects(
+      () =>
+        dbMod.insertTransactionWithItems({
+          walletId: 'w_deficit',
+          pocketId: '',
+          merchantName: 'Fake Transfer Trimmed',
+          category: '  transfer ',
+          type: 'income',
+          amount: 10000,
+          currency: 'IDR',
+          timestamp: new Date().toISOString(),
+          paymentMethod: 'Bank',
+        }),
+      /reserved for internal account transfers/i
+    );
+
+    // 2. updateTransaction rejects setting reserved 'Transfer' category AND editing investment trade entries
+    await assert.rejects(
+      () =>
+        dbMod.updateTransaction('tx_inv_1', {
+          walletId: 'w_deficit',
+          pocketId: '',
+          merchantName: 'Edited',
+          category: 'Transfer',
+          type: 'expense',
+          amount: 50000,
+          currency: 'IDR',
+          timestamp: new Date().toISOString(),
+          paymentMethod: 'QRIS',
+        }),
+      /reserved for internal account transfers/i
+    );
+    await assert.rejects(
+      () =>
+        dbMod.updateTransaction('tx_inv_1', {
+          walletId: 'w_deficit',
+          pocketId: '',
+          merchantName: 'Edited Gold',
+          category: 'Investment',
+          type: 'expense',
+          amount: 900000,
+          currency: 'IDR',
+          timestamp: new Date().toISOString(),
+          paymentMethod: 'Bank',
+        }),
+      /investment trade entries cannot be edited directly/i
+    );
+
+    // 3. executeInvestmentTrade (sell into pocket) enforces applyBalanceDeltasBatch negative Main Balance invariant
+    await assert.rejects(
+      () =>
+        dbMod.executeInvestmentTrade({
+          assetId: 'inv_gold',
+          action: 'sell',
+          walletId: 'w_deficit',
+          pocketId: 'p_save',
+          walletAmount: 1600000,
+          quantity: 1,
+        }),
+      /Settle the negative Main Balance/i
+    );
+
+    // 4. setCategoryBudgets & setBillingCycleConfig wrap paired app_settings writes atomically
+    const txBeforeSettings = exclusiveTxCount;
+    await dbMod.setCategoryBudgets({ Food: 500000, Transport: 250000 }, 'IDR', '2026-12');
+    assert.strictEqual(exclusiveTxCount, txBeforeSettings + 1, 'setCategoryBudgets must run in 1 atomic transaction');
+    assert.strictEqual(settingsMap.get('monthly_budget_2026-12_IDR'), '750000');
+    assert.strictEqual(JSON.parse(settingsMap.get('category_budgets_2026-12_IDR')).Food, 500000);
+
+    await dbMod.setBillingCycleConfig({ startDay: 25, adjustWeekendToFriday: false });
+    assert.strictEqual(exclusiveTxCount, txBeforeSettings + 2, 'setBillingCycleConfig must run in 1 atomic transaction');
+    assert.strictEqual(settingsMap.get('budget_cycle_day'), '25');
+    assert.strictEqual(settingsMap.get('budget_cycle_weekend_adjust'), '0');
+
+    // 5. Dead code cleanup invariants stay removed
+    const dbSrc = readRepo('src/services/database.ts');
+    assert(!dbSrc.includes('export async function setMonthlyBudget('), 'dead setMonthlyBudget must stay removed');
+    const rowSrc = readRepo('src/components/TransactionItemRow.tsx');
+    assert(!rowSrc.includes("variant = 'card'"), 'dead TransactionItemRow card branch must stay removed');
+    const historySrc = readRepo('src/components/tabs/HistoryTab.tsx');
+    assert(!historySrc.includes('historyFlowStats'), 'dead HistoryTab flow stats prop must stay removed');
+  });
+
+  await test('Calculator (Option 2) & Adjust Balance (Option A) UI invariants hold without logic drift', () => {
+    const calcSrc = readRepo('src/components/modals/AmountInputModal.tsx');
+    assert(!calcSrc.includes('displayCardFocused'), 'AmountInputModal must use frameless hero display');
+    assert(calcSrc.includes('equalActionKey'), 'AmountInputModal must keep permanent equals key (Option 2)');
+    assert(calcSrc.includes('clearActionKey'), 'AmountInputModal must keep Clear key in action bar');
+    assert(calcSrc.includes('renderLiveMeta'), 'AmountInputModal must support live meta slot');
+    assert(calcSrc.includes('renderFooterAccessory'), 'AmountInputModal must support inline footer accessory');
+    assert(calcSrc.includes('validateAmount'), 'AmountInputModal must support domain validation');
+    assert(calcSrc.includes('calculateNextExpressionWithCursor'), 'AmountInputModal cursor math logic must remain intact');
+    assert(calcSrc.includes('extractPastedSubstring'), 'AmountInputModal paste logic must remain intact');
+
+    const accDetailSrc = readRepo('src/components/modals/AccountDetailModal.tsx');
+    assert(accDetailSrc.includes('logAdjustAsTx'), 'AccountDetailModal must track inline log-as-tx toggle (Option A)');
+    assert(accDetailSrc.includes('Log difference as transaction'), 'AccountDetailModal must expose inline reconciliation toggle');
+    assert(accDetailSrc.includes('logTransaction: logAdjustAsTx'), 'AccountDetailModal must pass inline toggle state to reconcile');
+    assert(!accDetailSrc.includes('Adjust & Log Income'), 'Legacy 3-button adjust popup must stay replaced by 1-step Option A');
+    assert(accDetailSrc.includes('Below pocket reserve'), 'AccountDetailModal must validate pocket reserve inline');
+
+    const adjustPocketSrc = readRepo('src/components/modals/AdjustPocketModal.tsx');
+    assert(adjustPocketSrc.includes('Add to Pocket'), 'AdjustPocketModal must use modern Add to Pocket label');
+    assert(adjustPocketSrc.includes('Move to Main'), 'AdjustPocketModal must use modern Move to Main label');
+    assert(!adjustPocketSrc.includes('( + ) Allocate'), 'Legacy AdjustPocketModal segmented label must stay removed');
+    assert(adjustPocketSrc.includes('privacyMode && amount'), 'AdjustPocketModal must keep privacy mode masking');
+    assert(adjustPocketSrc.includes('AFTER MOVE'), 'AdjustPocketModal must display live projected balance preview');
+
+    // Cross-modal calculator consistency: custom FX prefixLabel + live pocket resolution
+    assert(calcSrc.includes('prefixLabel'), 'AmountInputModal must support custom FX/rate prefixLabel');
+    const invModalSrc = readRepo('src/components/modals/InvestmentModal.tsx');
+    const invTradeSrc = readRepo('src/components/modals/InvestmentTradeModal.tsx');
+    assert(invModalSrc.includes('prefixLabel={'), 'InvestmentModal must pass FX/rate prefixLabel to AmountInputModal');
+    assert(invTradeSrc.includes('prefixLabel={'), 'InvestmentTradeModal must pass FX/rate prefixLabel to AmountInputModal');
+    const appSrc = readRepo('App.tsx');
+    assert(appSrc.includes('liveAdjustPocket'), 'App.tsx must live-resolve AdjustPocketModal target pocket');
+
+    // Calculator responsiveness & zero cursor jitter invariants
+    assert(calcSrc.includes('rawExprRef'), 'AmountInputModal must keep synchronous rawExprRef for rapid taps');
+    assert(calcSrc.includes('keypadDock'), 'AmountInputModal keypad must live in non-ScrollView dock');
+    assert(calcSrc.includes('unstable_pressDelay={0}'), 'AmountInputModal keys must disable ScrollView press delay');
+    assert(calcSrc.includes('programmaticSelection'), 'AmountInputModal must use one-shot programmaticSelection to prevent cursor jitter');
+
+    // Redesigned NewAccountModal & NewPocketModal editorial alignment invariants
+    const newAccSrc = readRepo('src/components/modals/NewAccountModal.tsx');
+    assert(newAccSrc.includes('<AnchoredDropdown'), 'NewAccountModal must use AnchoredDropdown for Account Type');
+    assert(newAccSrc.includes('<AnimatedDisclosure'), 'NewAccountModal must use progressive disclosure for Card Design');
+    assert(!newAccSrc.includes('amountPrefixTag'), 'NewAccountModal legacy gray prefix tag must stay removed');
+    assert(!newAccSrc.includes('bentoGrid2Col'), 'NewAccountModal legacy 2x3 bento grid must stay removed');
+
+    const newPocketSrc = readRepo('src/components/modals/NewPocketModal.tsx');
+    assert(newPocketSrc.includes('<AnimatedDisclosure'), 'NewPocketModal must use progressive disclosure for Icon Picker');
+    assert(newPocketSrc.includes('export const POCKET_ICON_CATEGORIES'), 'NewPocketModal must keep POCKET_ICON_CATEGORIES export');
+    assert(!newPocketSrc.includes('amountPrefixTag'), 'NewPocketModal legacy gray prefix tag must stay removed');
+    assert(!newPocketSrc.includes('selectedIconCard'), 'NewPocketModal legacy redundant selectedIconCard must stay removed');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

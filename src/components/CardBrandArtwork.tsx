@@ -21,6 +21,7 @@ interface CardBrandArtworkProps {
   width: number;
   height: number;
   svgId: string;
+  portrait?: boolean;
 }
 
 const VB_W = 320;
@@ -53,32 +54,38 @@ function renderKromArtwork(svgId: string) {
         d="M 174 -4 L 222 -4 L 196 68 C 226 50, 256 26, 276 -4 L 324 14 C 296 54, 272 78, 248 92 C 292 110, 304 154, 286 206 L 236 206 C 254 162, 242 122, 178 108 L 132 200 L 94 172 L 174 -4 Z"
         fill={`url(#${svgId}_krom_k)`}
       />
-
-      {/* Authentic white rounded-square [k] + "krom" logo mark aligned bottom-left */}
-      <G transform="translate(18, 164)">
-        <Rect x={0} y={0} width={22} height={22} rx={4.5} fill="#FFFFFF" />
-        {/* Miniature curved italic "k" inside the white Krom emblem */}
-        <Path
-          d="M 9.2 4.2 L 12.1 4.2 L 10.6 10.3 C 12.3 9.2, 14.0 7.9, 15.2 6.0 L 17.6 7.3 C 16.0 9.4, 14.6 10.7, 13.2 11.6 C 15.7 12.8, 16.4 15.4, 15.4 18.0 L 12.6 18.0 C 13.5 15.5, 12.9 13.3, 9.5 12.5 L 7.4 17.8 L 4.9 16.3 L 9.2 4.2 Z"
-          fill="#5B12DA"
-        />
-        <SvgText
-          x={28}
-          y={16.5}
-          fontFamily={FontFamily.sans}
-          fontWeight="800"
-          fontSize={16.5}
-          letterSpacing={-0.4}
-          fill="#FFFFFF"
-        >
-          krom
-        </SvgText>
-      </G>
     </G>
   );
 }
 
-function renderSeaBankArtwork(svgId: string) {
+function renderSeaBankArtwork(svgId: string, portrait = false) {
+  if (portrait) {
+    return (
+      <G>
+        <Rect x={0} y={0} width={VB_W} height={VB_H} fill={`url(#${svgId}_sea_bg)`} />
+        {/* Subtle SeaBank ambient wave rings & floating smile accent (brand mark sits in footer slot) */}
+        <Circle cx={208} cy={128} r={44} fill="none" stroke="#FFFFFF" strokeOpacity={0.14} strokeWidth={1.6} />
+        <Circle cx={208} cy={128} r={24} fill="none" stroke="#FFFFFF" strokeOpacity={0.12} strokeWidth={1.2} />
+        <Path
+          d="M 102 146 Q 160 128 220 144"
+          fill="none"
+          stroke="#FFFFFF"
+          strokeOpacity={0.22}
+          strokeWidth={2}
+          strokeLinecap="round"
+        />
+        <Path
+          d="M 118 156 Q 168 142 214 154"
+          fill="none"
+          stroke="#FFFFFF"
+          strokeOpacity={0.14}
+          strokeWidth={1.5}
+          strokeLinecap="round"
+        />
+      </G>
+    );
+  }
+
   return (
     <G>
       <Rect x={0} y={0} width={VB_W} height={VB_H} fill={`url(#${svgId}_sea_bg)`} />
@@ -165,12 +172,9 @@ function renderSeaBankArtwork(svgId: string) {
   );
 }
 
-function renderBluArtwork(svgId: string) {
-  return (
-    <G>
-      {/* Matte charcoal base */}
-      <Rect x={0} y={0} width={VB_W} height={VB_H} fill={`url(#${svgId}_blu_matte)`} />
-
+function renderBluArtwork(svgId: string, portrait = false) {
+  const waveContent = (
+    <>
       {/* Wave 1: Back-left breaking surf curl arching up and hooking inward (lowered ~22pt) */}
       <Path
         d="M -4 143 C 34 125, 84 113, 118 116 C 136 118, 138 130, 124 143 L 124 190 L -4 190 Z"
@@ -208,6 +212,20 @@ function renderBluArtwork(svgId: string) {
         strokeOpacity={0.55}
         strokeWidth={1.3}
       />
+    </>
+  );
+
+  return (
+    <G>
+      {/* Matte charcoal base */}
+      <Rect x={0} y={0} width={VB_W} height={VB_H} fill={`url(#${svgId}_blu_matte)`} />
+      {portrait ? (
+        <G transform="translate(160, 206) scale(0.58, 0.62) translate(-160, -206)">
+          {waveContent}
+        </G>
+      ) : (
+        waveContent
+      )}
     </G>
   );
 }
@@ -460,7 +478,89 @@ function renderTapCashTile(
   }
 }
 
-function renderTapCashTheme(svgId: string) {
+function renderTapCashTheme(svgId: string, portrait = false) {
+  const logoPaths = (
+    <>
+      {/* 3 crisp tapered horizontal speed wings to the left of T */}
+      <Polygon points="0,7 66,2 64,8.5 48,8.5" fill="#F5FBFF" />
+      <Polygon points="6,16.5 46,13.5 44.5,19 6,16.5" fill="#F5FBFF" />
+      <Polygon points="14,25.5 42,23 40.5,28.5 14,25.5" fill="#F5FBFF" />
+
+      {/* T stem */}
+      <Polygon points="56,7.5 62.5,7.5 55.5,33 49,33" fill="#F5FBFF" />
+
+      {/* a (techno geometric italic) */}
+      <Path
+        d="M 70 11 L 88 11 C 91.5 11, 93 13, 92 16.5 L 87.5 33 L 66 33 C 62.5 33, 61 31, 62 27.5 L 63.5 22.5 C 64.5 19.5, 67 18.5, 70.5 18.5 L 85.5 18.5 L 86.2 16.2 L 68.5 16.2 Z M 70 23.2 L 68.6 28.2 L 83 28.2 L 84.4 23.2 Z"
+        fill="#F5FBFF"
+        fillRule="evenodd"
+      />
+
+      {/* p (techno geometric italic with crisp descender) */}
+      <Path
+        d="M 97 11 L 116 11 C 119.5 11, 121 13.2, 120 16.8 L 116.5 28.8 C 115.6 31.8, 113 33, 109.5 33 L 96.5 33 L 93.2 44 L 87 44 Z M 101.8 16.2 L 98.4 27.8 L 110.5 27.8 L 113.9 16.2 Z"
+        fill="#F5FBFF"
+        fillRule="evenodd"
+      />
+
+      {/* C (bold wide slanted techno C) */}
+      <Path
+        d="M 134 2 L 154 2 L 152.2 8 L 136 8 L 130.5 27 L 146.5 27 L 144.8 33 L 125.5 33 C 122 33, 120.5 30.8, 121.6 27 L 127.6 7 C 128.6 3.5, 131 2, 134 2 Z"
+        fill="#F5FBFF"
+      />
+
+      {/* a */}
+      <Path
+        d="M 157 11 L 175 11 C 178.5 11, 180 13, 179 16.5 L 174.5 33 L 153 33 C 149.5 33, 148 31, 149 27.5 L 150.5 22.5 C 151.5 19.5, 154 18.5, 157.5 18.5 L 172.5 18.5 L 173.2 16.2 L 155.5 16.2 Z M 157 23.2 L 155.6 28.2 L 170 28.2 L 171.4 23.2 Z"
+        fill="#F5FBFF"
+        fillRule="evenodd"
+      />
+
+      {/* s */}
+      <Path
+        d="M 186 11 L 204 11 L 202.5 16.2 L 188 16.2 L 187.1 19.3 L 198.5 19.3 C 202 19.3, 203.2 21.2, 202.2 24.5 L 200.6 29.5 C 199.7 32, 197.4 33, 194 33 L 177.5 33 L 179 27.8 L 194.2 27.8 L 195.2 24.4 L 183.5 24.4 C 180 24.4, 178.8 22.5, 179.8 19.2 L 181.2 14.5 C 182 12, 184 11, 186 11 Z"
+        fill="#F5FBFF"
+      />
+
+      {/* h */}
+      <Path
+        d="M 210 2 L 216.2 2 L 213.4 11 L 225.5 11 C 229 11, 230.2 13, 229.2 16.5 L 224.4 33 L 218.2 33 L 222.8 16.5 L 211.8 16.5 L 207 33 L 200.8 33 Z"
+        fill="#F5FBFF"
+      />
+    </>
+  );
+
+  if (portrait) {
+    return (
+      <G>
+        <Rect x={0} y={0} width={VB_W} height={VB_H} fill={`url(#${svgId}_tapcash_bg)`} />
+
+        {/* Subtle dot matrix speckles + TapCash colorful bottom mosaic strip (logo sits in footer brand slot) */}
+        <G fill="#BAE6FD" fillOpacity={0.32}>
+          {[112, 128, 144, 160, 176, 192, 208].map((dx) => (
+            <G key={dx}>
+              <Circle cx={dx} cy={98} r={1.1} />
+              <Circle cx={dx} cy={122} r={1.1} />
+            </G>
+          ))}
+        </G>
+
+        <G opacity={0.36} transform="translate(160, 176) scale(0.54) translate(-160, -180)">
+          <G transform="translate(128, 158)">
+            <Rect x={0} y={0} width={22} height={22} fill="#F2C924" />
+            <Polygon points="0,22 11,10 22,22" fill="#F7FAFC" />
+          </G>
+          {renderTapCashTile('stripesR', 150, 158)}
+          {renderTapCashTile('checkB', 172, 158)}
+          {renderTapCashTile('circleR', 194, 158)}
+          {renderTapCashTile('checkY', 106, 158)}
+          {renderTapCashTile('arcRB', 84, 158)}
+          {renderTapCashTile('leafYR', 216, 158)}
+        </G>
+      </G>
+    );
+  }
+
   return (
     <G>
       {/* Signature vibrant TapCash cyan-blue canvas (keeps top header WCAG-legible) */}
@@ -519,52 +619,7 @@ function renderTapCashTheme(svgId: string) {
 
       {/* Centerpiece: 1:1 "==TapCash" geometric speed-wing vector wordmark */}
       <G transform="translate(50, 82)">
-        {/* 3 crisp tapered horizontal speed wings to the left of T */}
-        <Polygon points="0,7 66,2 64,8.5 48,8.5" fill="#F5FBFF" />
-        <Polygon points="6,16.5 46,13.5 44.5,19 6,16.5" fill="#F5FBFF" />
-        <Polygon points="14,25.5 42,23 40.5,28.5 14,25.5" fill="#F5FBFF" />
-
-        {/* T stem */}
-        <Polygon points="56,7.5 62.5,7.5 55.5,33 49,33" fill="#F5FBFF" />
-
-        {/* a (techno geometric italic) */}
-        <Path
-          d="M 70 11 L 88 11 C 91.5 11, 93 13, 92 16.5 L 87.5 33 L 66 33 C 62.5 33, 61 31, 62 27.5 L 63.5 22.5 C 64.5 19.5, 67 18.5, 70.5 18.5 L 85.5 18.5 L 86.2 16.2 L 68.5 16.2 Z M 70 23.2 L 68.6 28.2 L 83 28.2 L 84.4 23.2 Z"
-          fill="#F5FBFF"
-          fillRule="evenodd"
-        />
-
-        {/* p (techno geometric italic with crisp descender) */}
-        <Path
-          d="M 97 11 L 116 11 C 119.5 11, 121 13.2, 120 16.8 L 116.5 28.8 C 115.6 31.8, 113 33, 109.5 33 L 96.5 33 L 93.2 44 L 87 44 Z M 101.8 16.2 L 98.4 27.8 L 110.5 27.8 L 113.9 16.2 Z"
-          fill="#F5FBFF"
-          fillRule="evenodd"
-        />
-
-        {/* C (bold wide slanted techno C) */}
-        <Path
-          d="M 134 2 L 154 2 L 152.2 8 L 136 8 L 130.5 27 L 146.5 27 L 144.8 33 L 125.5 33 C 122 33, 120.5 30.8, 121.6 27 L 127.6 7 C 128.6 3.5, 131 2, 134 2 Z"
-          fill="#F5FBFF"
-        />
-
-        {/* a */}
-        <Path
-          d="M 157 11 L 175 11 C 178.5 11, 180 13, 179 16.5 L 174.5 33 L 153 33 C 149.5 33, 148 31, 149 27.5 L 150.5 22.5 C 151.5 19.5, 154 18.5, 157.5 18.5 L 172.5 18.5 L 173.2 16.2 L 155.5 16.2 Z M 157 23.2 L 155.6 28.2 L 170 28.2 L 171.4 23.2 Z"
-          fill="#F5FBFF"
-          fillRule="evenodd"
-        />
-
-        {/* s */}
-        <Path
-          d="M 186 11 L 204 11 L 202.5 16.2 L 188 16.2 L 187.1 19.3 L 198.5 19.3 C 202 19.3, 203.2 21.2, 202.2 24.5 L 200.6 29.5 C 199.7 32, 197.4 33, 194 33 L 177.5 33 L 179 27.8 L 194.2 27.8 L 195.2 24.4 L 183.5 24.4 C 180 24.4, 178.8 22.5, 179.8 19.2 L 181.2 14.5 C 182 12, 184 11, 186 11 Z"
-          fill="#F5FBFF"
-        />
-
-        {/* h */}
-        <Path
-          d="M 210 2 L 216.2 2 L 213.4 11 L 225.5 11 C 229 11, 230.2 13, 229.2 16.5 L 224.4 33 L 218.2 33 L 222.8 16.5 L 211.8 16.5 L 207 33 L 200.8 33 Z"
-          fill="#F5FBFF"
-        />
+        {logoPaths}
       </G>
 
       {/* Bottom-left vibrant mosaic + shopping cart + minimarket storefront */}
@@ -889,15 +944,16 @@ export const CardBrandArtwork: React.FC<CardBrandArtworkProps> = ({
   width,
   height,
   svgId,
+  portrait = false,
 }) => {
   const renderThemeLayer = () => {
     switch (skin.id) {
       case 'krom_visa':
         return renderKromArtwork(svgId);
       case 'seabank_id':
-        return renderSeaBankArtwork(svgId);
+        return renderSeaBankArtwork(svgId, portrait);
       case 'blu_debit':
-        return renderBluArtwork(svgId);
+        return renderBluArtwork(svgId, portrait);
       case 'jago_visa_yellow':
       case 'jago_visa_purple':
         return renderJagoArtwork(skin);
@@ -918,7 +974,7 @@ export const CardBrandArtwork: React.FC<CardBrandArtworkProps> = ({
       case 'bca_flazz_gen2':
         return renderFlazzTheme(skin);
       case 'bni_tapcash':
-        return renderTapCashTheme(svgId);
+        return renderTapCashTheme(svgId, portrait);
       case 'dki_jakcard':
       case 'jaklingko_card':
       case 'kmt_commuter':
@@ -1013,7 +1069,7 @@ export const CardBrandArtwork: React.FC<CardBrandArtworkProps> = ({
       width={width}
       height={height}
       viewBox={`0 0 ${VB_W} ${VB_H}`}
-      preserveAspectRatio="none"
+      preserveAspectRatio={portrait ? 'xMidYMid slice' : 'none'}
       style={StyleSheet.absoluteFill}
       pointerEvents="none"
     >

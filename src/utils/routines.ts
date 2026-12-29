@@ -2,11 +2,6 @@ import type { RoutineBundle, RoutineItem, TransactionType } from '../services/da
 import { isReservedTransferCategory } from '../types';
 
 export const WEEKDAYS = [1, 2, 3, 4, 5];
-export const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
-export const WEEKENDS = [0, 6];
-
-export const DAY_LABELS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-export const DAY_LABELS_TINY = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
 
 export const ROUTINE_EXPENSE_ICONS = [
   'Bus',
@@ -138,34 +133,6 @@ export function normalizeActiveDays(days: unknown): number[] {
     }
   }
   return Array.from(unique).sort((a, b) => a - b);
-}
-
-export function formatRoutineSchedule(activeDays: number[]): string {
-  const days = normalizeActiveDays(activeDays);
-  if (days.length === 0) return 'Manual only';
-  if (days.length === 7) return 'Every day';
-  if (days.length === 5 && days.every((d, i) => d === WEEKDAYS[i])) return 'Mon–Fri';
-  if (days.length === 2 && days[0] === 0 && days[1] === 6) return 'Sat–Sun';
-  return days.map((d) => DAY_LABELS_SHORT[d]).join(', ');
-}
-
-export function getDayOfWeekFromDateStr(dateStr: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-  if (!m) return new Date().getDay();
-  const y = parseInt(m[1], 10);
-  const mo = parseInt(m[2], 10);
-  const d = parseInt(m[3], 10);
-  const dt = new Date(y, mo - 1, d);
-  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) {
-    return new Date().getDay();
-  }
-  return dt.getDay();
-}
-
-export function isRoutineActiveOnDate(routine: Pick<RoutineBundle, 'activeDays'>, dateStr: string): boolean {
-  const days = normalizeActiveDays(routine.activeDays);
-  if (days.length === 0) return false;
-  return days.includes(getDayOfWeekFromDateStr(dateStr));
 }
 
 export function isRoutineLoggedOnDate(

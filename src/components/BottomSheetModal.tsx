@@ -86,17 +86,15 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
       Keyboard.dismiss();
       Animated.timing(animValue, {
         toValue: 1,
-        duration: isPush ? 260 : isFullModal ? 220 : 250,
-        easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+        duration: isPush ? 250 : isFullModal ? 220 : 240,
+        easing: Easing.out(Easing.cubic),
         useNativeDriver: true,
       }).start();
     } else {
       Animated.timing(animValue, {
         toValue: 0,
-        duration: isPush ? 210 : isFullModal ? 175 : 200,
-        easing: isPush
-          ? Easing.bezier(0.32, 0.08, 0.24, 1)
-          : Easing.in(Easing.cubic),
+        duration: isPush ? 200 : isFullModal ? 175 : 190,
+        easing: Easing.in(Easing.quad),
         useNativeDriver: true,
       }).start(({ finished }) => {
         if (finished) {
@@ -129,11 +127,11 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     outputRange: [0, 1],
   });
 
-  // Native motion curves per presentation type
+  // Calm motion curves per presentation type
   const sheetTranslateY = animValue.interpolate({
     inputRange: [0, 1],
     outputRange: [
-      isFullModal ? Math.min(windowHeight * 0.12, 84) : windowHeight,
+      isFullModal ? Math.min(windowHeight * 0.05, 32) : windowHeight,
       0,
     ],
   });
@@ -143,10 +141,7 @@ export const BottomSheetModal: React.FC<BottomSheetModalProps> = ({
     outputRange: [windowWidth, 0],
   });
 
-  const modalFadeOpacity = animValue.interpolate({
-    inputRange: [0, 0.55, 1],
-    outputRange: [0, 0.96, 1],
-  });
+  const modalFadeOpacity = animValue;
 
   const animatedContainerStyle = isPush
     ? { transform: [{ translateX: pushTranslateX }] }

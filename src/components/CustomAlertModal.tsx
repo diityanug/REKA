@@ -58,8 +58,9 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
 }) => {
   const [mounted, setMounted] = useState<boolean>(visible);
   const [backdropAnim] = useState(() => new Animated.Value(visible ? 1 : 0));
-  const [cardScale] = useState(() => new Animated.Value(visible ? 1 : 0.92));
+  const [cardScale] = useState(() => new Animated.Value(visible ? 1 : 0.96));
   const actionPressedRef = useRef<boolean>(false);
+  const wasVisibleRef = useRef<boolean>(visible);
 
   if (visible && !mounted) {
     setMounted(true);
@@ -68,8 +69,12 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
   useEffect(() => {
     if (visible) {
       actionPressedRef.current = false;
-      backdropAnim.setValue(0);
-      cardScale.setValue(0.9);
+      const alreadyVisible = wasVisibleRef.current;
+      wasVisibleRef.current = true;
+      if (!alreadyVisible) {
+        backdropAnim.setValue(0);
+        cardScale.setValue(0.96);
+      }
       Animated.parallel([
         Animated.timing(backdropAnim, {
           toValue: 1,
@@ -77,25 +82,26 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
           easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
-        Animated.spring(cardScale, {
+        Animated.timing(cardScale, {
           toValue: 1,
-          speed: 26,
-          bounciness: 6,
+          duration: 190,
+          easing: Easing.out(Easing.cubic),
           useNativeDriver: true,
         }),
       ]).start();
     } else if (mounted) {
+      wasVisibleRef.current = false;
       Animated.parallel([
         Animated.timing(backdropAnim, {
           toValue: 0,
           duration: 140,
-          easing: Easing.in(Easing.cubic),
+          easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }),
         Animated.timing(cardScale, {
-          toValue: 0.94,
+          toValue: 0.96,
           duration: 140,
-          easing: Easing.in(Easing.cubic),
+          easing: Easing.in(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start(({ finished }) => {

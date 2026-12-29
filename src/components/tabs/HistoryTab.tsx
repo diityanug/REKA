@@ -71,14 +71,6 @@ interface HistoryTabProps {
   availableExpenseCategories?: string[];
   availableIncomeCategories?: string[];
   availableMonths: string[];
-  historyFlowStats: {
-    income: number;
-    expense: number;
-    incomePct: number;
-    expensePct: number;
-    usdIncome?: number;
-    usdExpense?: number;
-  };
   onChangeSearch: (query: string) => void;
   onClearSearch: () => void;
   onChangeFilter: (filter: FilterType) => void;
@@ -93,6 +85,9 @@ interface HistoryTabProps {
   onOpenMonthPicker: () => void;
   onResetAllFilters: () => void;
   onOpenManualModal?: () => void;
+  onSelectionModeChange?: (active: boolean) => void;
+  /** Optional header slot rendered at the top of the SectionList (used by unified TrackerTab). */
+  topHeader?: React.ReactNode;
   onSelectTransaction: (tx: Transaction) => void;
   onDeleteTransactionsBatch?: (ids: string[], onDeleted?: () => void) => void | Promise<void>;
   onBatchRenameMerchant?: (
@@ -105,7 +100,6 @@ interface HistoryTabProps {
     type?: Transaction['type'],
     context?: CategoryIconContext
   ) => string;
-  getPocketName: (pocketId?: string) => string;
 }
 
 export const HistoryTab = React.memo<HistoryTabProps>(({
@@ -135,7 +129,6 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   availableExpenseCategories = [],
   availableIncomeCategories = [],
   availableMonths,
-  historyFlowStats,
   onChangeSearch,
   onClearSearch,
   onChangeFilter,
@@ -150,11 +143,12 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   onOpenMonthPicker,
   onResetAllFilters,
   onOpenManualModal,
+  onSelectionModeChange,
+  topHeader,
   onSelectTransaction,
   onDeleteTransactionsBatch,
   onBatchRenameMerchant,
   getCategoryIconName,
-  getPocketName,
 }) => {
   const insets = useSafeAreaInsets();
   const [filterModalVisible, setFilterModalVisible] = useState<boolean>(false);
@@ -188,6 +182,10 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   const [isSelectionMode, setIsSelectionMode] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [renameModalVisible, setRenameModalVisible] = useState<boolean>(false);
+
+  useEffect(() => {
+    onSelectionModeChange?.(isSelectionMode && selectedIds.size > 0);
+  }, [isSelectionMode, selectedIds.size, onSelectionModeChange]);
 
   const walletById = useMemo(() => {
     const map = new Map<string, Wallet>();
@@ -449,7 +447,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
   }, [transactions, billingCycle]);
 
   const sections = useMemo(() => {
-    return monthGroups.map((g) => ({
+    return monthGroups.map((g, idx) => ({
       title: g.monthTitle,
       rangeBadge: g.rangeBadge,
       count: g.count,
@@ -459,131 +457,27 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
       totalUsdExpense: g.totalUsdExpense,
       hasOnlyTransfers: g.transactions.every((tx) => isTransferTransaction(tx)),
       monthKey: g.monthKey,
+      isLastSection: idx === monthGroups.length - 1,
       data: g.transactions,
     }));
   }, [monthGroups]);
 
-  const hasIdrHistoryFlow =
-    historyFlowStats.income > 0 || historyFlowStats.expense > 0;
-  const hasUsdHistoryFlow =
-    (historyFlowStats.usdIncome || 0) > 0 || (historyFlowStats.usdExpense || 0) > 0;
-  const hasAnyHistoryFlow =
-    historyFlowStats.income +
-      historyFlowStats.expense +
-      (historyFlowStats.usdIncome || 0) +
-      (historyFlowStats.usdExpense || 0) >
-    0;
-  const isUsdPrimaryFlow = activeCurrency === 'USD';
-  const primaryFlowCurrency: CurrencyType = isUsdPrimaryFlow ? 'USD' : 'IDR';
-  const secondaryFlowCurrency: CurrencyType = isUsdPrimaryFlow ? 'IDR' : 'USD';
-  const primaryFlowIn = isUsdPrimaryFlow
-    ? historyFlowStats.usdIncome || 0
-    : historyFlowStats.income;
-  const primaryFlowOut = isUsdPrimaryFlow
-    ? historyFlowStats.usdExpense || 0
-    : historyFlowStats.expense;
-  const secondaryFlowIn = isUsdPrimaryFlow
-    ? historyFlowStats.income
-    : historyFlowStats.usdIncome || 0;
-  const secondaryFlowOut = isUsdPrimaryFlow
-    ? historyFlowStats.expense
-    : historyFlowStats.usdExpense || 0;
-  const showSecondaryHistoryFlow = isUsdPrimaryFlow
-    ? hasIdrHistoryFlow
-    : hasUsdHistoryFlow;
-
   // Memoize as a React element (not a function component) so SectionList reconciles
   // the header in place instead of unmounting/remounting TextInput on each keystroke.
   const listHeader = useMemo(() => (
-    <View>
+    <View style={styles.embeddedHeaderPad}>
+      {topHeader ? topHeader : null}
+
       {/* Title */}
-      <View style={styles.bannerHeader}>
-        <Text style={styles.bannerTitle}>History</Text>
+      <View style={[styles.bannerHeader, styles.embeddedBannerHeader]}>
+        <Text style={styles.embeddedSectionTitle}>
+          Transactions
+        </Text>
         <Text style={styles.bannerSubtitle}>
           {privacyMode
             ? 'Privacy mode active'
             : `${transactions.length} record${transactions.length === 1 ? '' : 's'}`}
         </Text>
-      </View>
-
-      {/* Cash Flow Summary Bar */}
-      <View style={styles.flowSummaryCard}>
-        <View style={styles.flowMetaRow}>
-          <Text
-            style={[styles.flowMetaText, styles.flowMetaLeft, { color: Palette.success }]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.78}
-          >
-            In: {formatCurrency(primaryFlowIn, primaryFlowCurrency, privacyMode)}
-          </Text>
-          <Text
-            style={[styles.flowMetaText, styles.flowMetaRight, { color: Palette.error }]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.78}
-          >
-            Out: {formatCurrency(primaryFlowOut, primaryFlowCurrency, privacyMode)}
-          </Text>
-        </View>
-        {showSecondaryHistoryFlow ? (
-          <View style={[styles.flowMetaRow, { marginTop: 5 }]}>
-            <Text
-              style={[styles.flowMetaText, styles.flowMetaLeft, { color: Palette.success, fontSize: 11 }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.78}
-            >
-              {secondaryFlowCurrency} In: {formatCurrency(secondaryFlowIn, secondaryFlowCurrency, privacyMode)}
-            </Text>
-            <Text
-              style={[styles.flowMetaText, styles.flowMetaRight, { color: Palette.error, fontSize: 11 }]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.78}
-            >
-              {secondaryFlowCurrency} Out: {formatCurrency(secondaryFlowOut, secondaryFlowCurrency, privacyMode)}
-            </Text>
-          </View>
-        ) : null}
-        <View style={styles.dualFlowTrack}>
-          {!privacyMode && hasAnyHistoryFlow && (historyFlowStats.incomePct > 0 || historyFlowStats.expensePct > 0) ? (
-            <>
-              {historyFlowStats.incomePct > 0 ? (
-                <View
-                  style={[
-                    styles.dualFlowSegment,
-                    {
-                      flex: Math.max(historyFlowStats.incomePct, 4),
-                      backgroundColor: Palette.success,
-                    },
-                  ]}
-                />
-              ) : null}
-              {historyFlowStats.expensePct > 0 ? (
-                <View
-                  style={[
-                    styles.dualFlowSegment,
-                    {
-                      flex: Math.max(historyFlowStats.expensePct, 4),
-                      backgroundColor: Palette.error,
-                    },
-                  ]}
-                />
-              ) : null}
-            </>
-          ) : (
-            <View
-              style={[
-                styles.dualFlowSegment,
-                {
-                  flex: 1,
-                  backgroundColor: Palette.hairline,
-                },
-              ]}
-            />
-          )}
-        </View>
       </View>
 
       {/* Outstanding Lent Banner (if uncollected loans exist in active currency) */}
@@ -935,15 +829,6 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     transactions.length,
     selectableCount,
     searchQuery,
-    historyFlowStats,
-    primaryFlowCurrency,
-    secondaryFlowCurrency,
-    primaryFlowIn,
-    primaryFlowOut,
-    secondaryFlowIn,
-    secondaryFlowOut,
-    showSecondaryHistoryFlow,
-    hasAnyHistoryFlow,
     privacyMode,
     outstandingLentTotal,
     outstandingLentCount,
@@ -976,30 +861,27 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     selectedIds.size,
     handleExitSelectionMode,
     handleSelectAll,
+    topHeader,
   ]);
 
   // Two distinct empty states: filters/search hid everything vs. no records at all
   const emptyComponent = useMemo(() => {
-    if (isFilterActive) {
-      return (
-        <View style={styles.emptyCard}>
-          <Receipt size={32} color={Palette.mutedSoft} />
-          <Text style={styles.emptyTitle}>No matching transactions</Text>
-          <Text style={styles.emptyDesc}>Try adjusting search query or active filters.</Text>
-          <TouchableOpacity
-            style={styles.emptyResetBtn}
-            onPress={handleResetAll}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Clear all filters"
-          >
-            <Text style={styles.emptyResetBtnText}>Clear All Filters</Text>
-          </TouchableOpacity>
-        </View>
-      );
-    }
-
-    return (
+    const content = isFilterActive ? (
+      <View style={styles.emptyCard}>
+        <Receipt size={32} color={Palette.mutedSoft} />
+        <Text style={styles.emptyTitle}>No matching transactions</Text>
+        <Text style={styles.emptyDesc}>Try adjusting search query or active filters.</Text>
+        <TouchableOpacity
+          style={styles.emptyResetBtn}
+          onPress={handleResetAll}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          accessibilityLabel="Clear all filters"
+        >
+          <Text style={styles.emptyResetBtnText}>Clear All Filters</Text>
+        </TouchableOpacity>
+      </View>
+    ) : (
       <View style={styles.emptyCard}>
         <Receipt size={32} color={Palette.mutedSoft} />
         <Text style={styles.emptyTitle}>No transactions yet</Text>
@@ -1023,42 +905,53 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
         ) : null}
       </View>
     );
+
+    return <View style={styles.embeddedHeaderPad}>{content}</View>;
   }, [isFilterActive, handleResetAll, onOpenManualModal]);
 
   const renderSectionHeader = useCallback(({ section }: { section: any }) => {
-    const idrTotal = section.totalIncome + section.totalExpense;
-    const usdTotal = section.totalUsdIncome + section.totalUsdExpense;
-    const txCountLabel = privacyMode
-      ? '•• transactions'
-      : `${section.count} ${section.count === 1 ? 'transaction' : 'transactions'}`;
-    const subLeftLabel = section.rangeBadge
-      ? `${txCountLabel} · ${section.rangeBadge}`
-      : txCountLabel;
+    const idrNet = section.totalIncome - section.totalExpense;
+    const usdNet = section.totalUsdIncome - section.totalUsdExpense;
+    const hasIdrFlow = section.totalIncome > 0 || section.totalExpense > 0;
+    const hasUsdFlow = section.totalUsdIncome > 0 || section.totalUsdExpense > 0;
+    const formatSignedNet = (net: number, curr: CurrencyType) => {
+      if (Math.abs(net) < (curr === 'USD' ? 0.005 : 0.5)) {
+        return formatCurrency(0, curr, false);
+      }
+      return `${net > 0 ? '+' : '-'}${formatCurrency(Math.abs(net), curr, false)}`;
+    };
 
     let primaryTotalLabel = '';
     let secondaryTotalLabel = '';
+    let primaryNetPositive = false;
     if (section.hasOnlyTransfers) {
       primaryTotalLabel = 'Transfers';
     } else if (privacyMode) {
       primaryTotalLabel = '••••••';
-    } else if (idrTotal > 0 && usdTotal > 0) {
-      primaryTotalLabel = formatCurrency(idrTotal, 'IDR', false);
-      secondaryTotalLabel = formatCurrency(usdTotal, 'USD', false);
-    } else if (usdTotal > 0) {
-      primaryTotalLabel = formatCurrency(usdTotal, 'USD', false);
+    } else if (hasIdrFlow && hasUsdFlow) {
+      primaryTotalLabel = formatSignedNet(idrNet, 'IDR');
+      secondaryTotalLabel = formatSignedNet(usdNet, 'USD');
+      primaryNetPositive = idrNet > 0;
+    } else if (hasUsdFlow) {
+      primaryTotalLabel = formatSignedNet(usdNet, 'USD');
+      primaryNetPositive = usdNet > 0;
     } else {
-      primaryTotalLabel = formatCurrency(idrTotal, 'IDR', false);
+      primaryTotalLabel = formatSignedNet(idrNet, 'IDR');
+      primaryNetPositive = idrNet > 0;
     }
 
     return (
-      <View style={styles.monthHeaderBlock}>
+      <View style={styles.monthHeaderBand}>
         <View style={styles.monthHeaderRow}>
-          <Text style={styles.monthHeaderTitle} numberOfLines={1}>
+          <Text style={styles.monthHeaderBandTitle} numberOfLines={1}>
             {section.title}
           </Text>
           <View style={styles.monthAmountsCol}>
             <Text
-              style={styles.monthHeaderMeta}
+              style={[
+                styles.monthHeaderBandMeta,
+                primaryNetPositive && { color: Palette.accentTeal },
+              ]}
               numberOfLines={1}
               adjustsFontSizeToFit
               minimumFontScale={0.8}
@@ -1067,22 +960,77 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             </Text>
           </View>
         </View>
-        <View style={styles.monthSubRow}>
-          <Text style={styles.monthSubMeta} numberOfLines={1}>
-            {subLeftLabel}
-          </Text>
-          {secondaryTotalLabel ? (
-            <Text style={styles.monthSubAmount} numberOfLines={1}>
-              {secondaryTotalLabel}
+        {section.rangeBadge || secondaryTotalLabel ? (
+          <View style={styles.monthSubRow}>
+            <Text style={styles.monthSubMeta} numberOfLines={1}>
+              {section.rangeBadge || ''}
             </Text>
-          ) : null}
-        </View>
+            {secondaryTotalLabel ? (
+              <Text style={styles.monthSubAmount} numberOfLines={1}>
+                {secondaryTotalLabel}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
       </View>
     );
   }, [privacyMode]);
 
-  const renderItem = useCallback(({ item }: { item: Transaction }) => {
-    const w = item.walletId ? walletById.get(item.walletId) : undefined;
+  const renderSectionFooter = useCallback(
+    ({ section }: { section: { data: Transaction[]; isLastSection?: boolean } }) => {
+      if (section.isLastSection) return null;
+      return <View style={styles.sectionFooterSpacer} />;
+    },
+    []
+  );
+
+  const renderItem = useCallback(({
+    item,
+    index,
+    section,
+  }: {
+    item: Transaction;
+    index: number;
+    section: { data: Transaction[] };
+  }) => {
+    let displayLeg = item;
+    let transferFlow: 'neutral' | 'out' | 'in' | undefined;
+
+    if (isTransferTransaction(item) && !item.investmentAssetId) {
+      const hasScopeFilter = historyWalletId !== 'all' || historyPocketId !== 'all';
+      if (!hasScopeFilter) {
+        transferFlow = 'neutral';
+      } else {
+        const legMatchesScope = (leg: Transaction) => {
+          const walletOk = historyWalletId === 'all' || leg.walletId === historyWalletId;
+          const pocketOk =
+            historyPocketId === 'all'
+              ? true
+              : historyPocketId === '__main__'
+                ? !leg.pocketId
+                : leg.pocketId === historyPocketId;
+          return walletOk && pocketOk;
+        };
+        const paired = item.transferPairId ? txById.get(item.transferPairId) : undefined;
+        const primaryMatches = legMatchesScope(item);
+        const pairedMatches = Boolean(paired && legMatchesScope(paired));
+
+        if (primaryMatches && pairedMatches) {
+          // Same-wallet pocket transfer viewed at wallet level: net change is 0
+          transferFlow = 'neutral';
+        } else if (paired && pairedMatches && !primaryMatches) {
+          displayLeg = paired;
+          transferFlow = paired.type === 'expense' ? 'out' : 'in';
+        } else if (primaryMatches) {
+          transferFlow = item.type === 'expense' ? 'out' : 'in';
+        } else {
+          transferFlow = 'neutral';
+        }
+      }
+    }
+
+    const w = displayLeg.walletId ? walletById.get(displayLeg.walletId) : undefined;
+    const isUsingPairedLeg = displayLeg !== item;
     return (
       <TransactionItemRow
         transaction={item}
@@ -1091,19 +1039,24 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
           notes: item.notes,
         })}
         walletName={w ? w.name?.trim() || w.type : undefined}
-        walletType={w?.type}
-        pocketName={getPocketName(item.pocketId)}
         privacyMode={privacyMode}
         selectionMode={isSelectionMode}
         isSelected={selectedIds.has(item.id)}
+        isLastInSection={index === section.data.length - 1}
+        transferFlow={transferFlow}
+        displayMerchantName={isUsingPairedLeg ? displayLeg.merchantName : undefined}
+        displayAmount={isUsingPairedLeg ? displayLeg.amount : undefined}
+        displayCurrency={isUsingPairedLeg ? displayLeg.currency : undefined}
         onPress={isSelectionMode ? handleToggleSelectTransaction : onSelectTransaction}
         onLongPress={handleLongPressTransaction}
       />
     );
   }, [
     walletById,
+    txById,
+    historyWalletId,
+    historyPocketId,
     getCategoryIconName,
-    getPocketName,
     privacyMode,
     isSelectionMode,
     selectedIds,
@@ -1119,18 +1072,19 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
         renderSectionHeader={renderSectionHeader}
+        renderSectionFooter={renderSectionFooter}
         ListHeaderComponent={listHeader}
         ListEmptyComponent={emptyComponent}
         contentContainerStyle={[
-          styles.listContent,
+          styles.listContentEmbedded,
           {
             paddingBottom:
               Math.max(insets.bottom, 16) +
-              (isSelectionMode && selectedIds.size > 0 ? 168 : 96),
+              (isSelectionMode && selectedIds.size > 0 ? 168 : 148),
           },
         ]}
         showsVerticalScrollIndicator={false}
-        stickySectionHeadersEnabled={false}
+        stickySectionHeadersEnabled={true}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         initialNumToRender={15}
@@ -1232,16 +1186,25 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
   },
-  listContent: {
-    paddingHorizontal: 20,
+  listContentEmbedded: {
+    paddingHorizontal: 0,
     paddingTop: 12,
+  },
+  embeddedHeaderPad: {
+    paddingHorizontal: 20,
+    paddingBottom: 4,
   },
   bannerHeader: {
     marginBottom: 12,
   },
-  bannerTitle: {
-    ...Typography.editorialTitle,
-    fontSize: 22,
+  embeddedBannerHeader: {
+    marginTop: 2,
+    marginBottom: 10,
+  },
+  embeddedSectionTitle: {
+    ...Typography.subheading,
+    fontSize: 16,
+    fontWeight: '700',
     color: Palette.ink,
   },
   bannerSubtitle: {
@@ -1250,20 +1213,12 @@ const styles = StyleSheet.create({
     color: Palette.muted,
     marginTop: 2,
   },
-  flowSummaryCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
   lentBanner: {
     backgroundColor: Palette.white,
-    borderRadius: 14,
+    borderRadius: 18,
     paddingHorizontal: 14,
-    paddingVertical: 11,
-    minHeight: 48,
+    paddingVertical: 12,
+    minHeight: 58,
     marginBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
@@ -1275,14 +1230,14 @@ const styles = StyleSheet.create({
   lentBannerLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 10,
     flex: 1,
     minWidth: 0,
   },
   lentBannerIconBox: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     backgroundColor: Palette.tintWarning,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1291,97 +1246,79 @@ const styles = StyleSheet.create({
   lentBannerTitle: {
     ...Typography.body,
     fontSize: 13.5,
-    fontWeight: '600',
+    lineHeight: 18,
+    fontWeight: '700',
     color: Palette.ink,
     flexShrink: 1,
   },
   lentCountPill: {
     backgroundColor: Palette.tintWarning,
-    borderRadius: 999,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
+    minWidth: 22,
+    height: 22,
+    borderRadius: 11,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   lentCountPillText: {
     ...Typography.caption,
     fontSize: 11,
+    lineHeight: 13,
     fontWeight: '700',
     color: Palette.accentAmber,
+    includeFontPadding: false,
+    textAlign: 'center',
+    textAlignVertical: 'center',
   },
   lentBannerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
     flexShrink: 0,
   },
   lentBannerAmount: {
     ...Typography.mono,
-    fontSize: 13.5,
+    fontSize: 13,
+    lineHeight: 17,
     fontWeight: '700',
     color: Palette.accentAmber,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
-  },
-  flowMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 8,
-    gap: 10,
-  },
-  flowMetaText: {
-    ...Typography.mono,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  flowMetaLeft: {
-    flex: 1,
-    minWidth: 0,
-    textAlign: 'left',
-  },
-  flowMetaRight: {
-    flex: 1,
-    minWidth: 0,
-    textAlign: 'right',
-  },
-  dualFlowTrack: {
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: Palette.surfaceSoft,
-    flexDirection: 'row',
-    overflow: 'hidden',
-  },
-  dualFlowSegment: {
-    height: '100%',
+    includeFontPadding: false,
   },
   searchAndFilterRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   searchBar: {
     flex: 1,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: Palette.white,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 22,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
   searchInput: {
     flex: 1,
     ...Typography.body,
-    fontSize: 14,
+    fontSize: 13.5,
+    lineHeight: 18,
     color: Palette.ink,
     padding: 0,
+    paddingVertical: 0,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   filterToggleBtn: {
     width: 44,
     height: 44,
-    borderRadius: 12,
+    borderRadius: 22,
     backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
@@ -1395,28 +1332,32 @@ const styles = StyleSheet.create({
   },
   filterBadge: {
     position: 'absolute',
-    top: -4,
-    right: -4,
-    minWidth: 18,
-    height: 18,
-    borderRadius: 9,
+    top: -3,
+    right: -3,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: Palette.error,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
-    borderWidth: 1.5,
-    borderColor: Palette.white,
+    borderWidth: 2,
+    borderColor: Palette.canvas,
   },
   filterBadgeText: {
     ...Typography.caption,
     fontSize: 10,
+    lineHeight: 12,
     fontWeight: '700',
     color: Palette.white,
+    includeFontPadding: false,
+    textAlign: 'center',
+    textAlignVertical: 'center',
   },
   selectModeToggleBtn: {
     width: 44,
     height: 44,
-    borderRadius: 12,
+    borderRadius: 22,
     backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
@@ -1566,24 +1507,41 @@ const styles = StyleSheet.create({
     color: Palette.muted,
     fontWeight: '600',
   },
-  monthHeaderBlock: {
-    marginTop: 18,
-    marginBottom: 10,
-    paddingHorizontal: 4,
+  monthHeaderBand: {
+    paddingHorizontal: 20,
+    paddingVertical: 11,
+    backgroundColor: Palette.surfaceSoft,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: Palette.hairline,
+    zIndex: 2,
+  },
+  sectionFooterSpacer: {
+    height: 10,
+    backgroundColor: Palette.canvas,
+  },
+  monthHeaderBandTitle: {
+    ...Typography.body,
+    fontSize: 13.5,
+    lineHeight: 18,
+    fontWeight: '700',
+    color: Palette.ink,
+    flexShrink: 1,
+  },
+  monthHeaderBandMeta: {
+    ...Typography.mono,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: Palette.muted,
+    fontWeight: '600',
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   monthHeaderRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
     gap: 16,
-  },
-  monthHeaderTitle: {
-    ...Typography.subheading,
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: '700',
-    color: Palette.ink,
-    flexShrink: 1,
   },
   monthSubRow: {
     flexDirection: 'row',
@@ -1613,15 +1571,6 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     alignItems: 'flex-end',
     justifyContent: 'center',
-  },
-  monthHeaderMeta: {
-    ...Typography.mono,
-    fontSize: 14,
-    lineHeight: 20,
-    color: Palette.ink,
-    fontWeight: '600',
-    textAlign: 'right',
-    fontVariant: ['tabular-nums'],
   },
   emptyCard: {
     backgroundColor: Palette.surfaceSoft,

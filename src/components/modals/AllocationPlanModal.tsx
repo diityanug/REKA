@@ -9,7 +9,7 @@ import {
 } from 'react-native';
 import { StableTextInput } from '../StableTextInput';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Plus, Trash2, Check, Layers, Edit3, Copy } from 'lucide-react-native';
+import { Plus, Trash2, Check, X, Copy } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
@@ -21,7 +21,6 @@ import {
   parseAmount,
   formatCurrencyInput,
   formatCurrencyNumberForInput,
-  convertAmountInputForCurrency,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { ModalHeader } from '../ModalHeader';
@@ -35,7 +34,6 @@ interface AllocationPlanModalProps {
   activeCurrency: CurrencyType;
   plan: AllocationPlan | null;
   privacyMode?: boolean;
-  exchangeRate?: number;
   onSave: (plan: AllocationPlan) => void | Promise<void>;
   onDuplicate?: (plan: AllocationPlan) => void | Promise<void>;
   onDelete?: (planId: string) => void | Promise<void>;
@@ -48,23 +46,22 @@ interface DraftRow {
   amountStr: string;
 }
 
-// Percentage templates: amounts are derived from the current total when one exists.
 const TEMPLATE_50_30_20 = {
   defaultTitle: 'Monthly Salary',
   items: [
-    { label: 'Needs (50%)', pct: 50 },
-    { label: 'Wants (30%)', pct: 30 },
-    { label: 'Savings (20%)', pct: 20 },
+    { label: 'Needs', pct: 50 },
+    { label: 'Wants', pct: 30 },
+    { label: 'Savings', pct: 20 },
   ],
 };
 
 const TEMPLATE_4_BUCKETS = {
   defaultTitle: 'Side Income',
   items: [
-    { label: 'Fixed Bills (40%)', pct: 40 },
-    { label: 'Emergency Fund (30%)', pct: 30 },
-    { label: 'Investments (20%)', pct: 20 },
-    { label: 'Personal (10%)', pct: 10 },
+    { label: 'Fixed Bills', pct: 40 },
+    { label: 'Emergency Fund', pct: 30 },
+    { label: 'Investments', pct: 20 },
+    { label: 'Personal', pct: 10 },
   ],
 };
 
@@ -73,7 +70,6 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   activeCurrency,
   plan,
   privacyMode = false,
-  exchangeRate,
   onSave,
   onDuplicate,
   onDelete,
@@ -82,7 +78,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardHeight() > 0;
   const [title, setTitle] = useState<string>('');
-  const [planCurrency, setPlanCurrency] = useState<CurrencyType>(activeCurrency);
+  const [planCurrency, setPlanCurrency] = useState<CurrencyType>(activeCurrency || 'IDR');
   const [rows, setRows] = useState<DraftRow[]>([
     { id: '1', label: '', amountStr: '' },
   ]);
@@ -97,7 +93,6 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   }, [rows, activeAmountRowId]);
   const lastActiveRow = useLastDefined(activeRow);
 
-  // Sync only when modal opens (never while saving or closing)
   useSyncOnChange([visible], () => {
     if (visible) {
       setActiveAmountRowId(null);
@@ -130,28 +125,6 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
 
   const planMaxDigits = planCurrency === 'IDR' ? 13 : 9;
 
-  const handleChangePlanCurrency = (nextCurrency: CurrencyType) => {
-    if (nextCurrency === planCurrency) return;
-    AppHaptics.selection();
-    const nextMaxDigits = nextCurrency === 'IDR' ? 13 : 9;
-    setRows((prev) =>
-      prev.map((r) => {
-        if (!r.amountStr.trim()) return r;
-        return {
-          ...r,
-          amountStr: convertAmountInputForCurrency(
-            r.amountStr,
-            planCurrency,
-            nextCurrency,
-            exchangeRate,
-            nextMaxDigits
-          ),
-        };
-      })
-    );
-    setPlanCurrency(nextCurrency);
-  };
-
   const handleAddRow = () => {
     AppHaptics.selection();
     setRows((prev) => [
@@ -165,23 +138,6 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     setRows((prev) => {
       if (prev.length <= 1) return prev;
       return prev.filter((r) => r.id !== id);
-    });
-  };
-
-  const handleDuplicateRow = (id: string) => {
-    AppHaptics.selection();
-    setRows((prev) => {
-      const targetIndex = prev.findIndex((r) => r.id === id);
-      if (targetIndex === -1) return prev;
-      const targetRow = prev[targetIndex];
-      const newRow: DraftRow = {
-        id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-        label: targetRow.label,
-        amountStr: targetRow.amountStr,
-      };
-      const next = [...prev];
-      next.splice(targetIndex + 1, 0, newRow);
-      return next;
     });
   };
 
@@ -209,13 +165,17 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     });
   };
 
+  const totalAllocated = rows.reduce((sum, r) => {
+    const val = parseAmount(r.amountStr, planCurrency);
+    return sum + (isNaN(val) ? 0 : val);
+  }, 0);
+
   const applyTemplate = (
     defaultTitle: string,
     items: readonly { label: string; pct: number }[]
   ) => {
     AppHaptics.selection();
     if (!title.trim()) setTitle(defaultTitle);
-    // Fill from the total that is on screen right now, if there is one.
     const base = totalAllocated;
     setRows(
       items.map((it, idx) => ({
@@ -235,12 +195,6 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     );
   };
 
-  const totalAllocated = rows.reduce((sum, r) => {
-    const val = parseAmount(r.amountStr, planCurrency);
-    return sum + (isNaN(val) ? 0 : val);
-  }, 0);
-
-  // Blank draft rows are not part of the plan.
   const filledRows = rows.filter(
     (r) => r.label.trim().length > 0 || r.amountStr.trim().length > 0
   );
@@ -266,7 +220,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     if (hasIncompleteRow || validRows.length === 0) {
       showAlert(
         'Incomplete Allocation Row',
-        'Every filled row needs both a description and an amount greater than 0. Fill in missing fields or remove extra rows.',
+        'Fill description and amount (> 0) for each row.',
         undefined,
         'warning'
       );
@@ -361,291 +315,242 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     >
       <ModalHeader
         title={plan ? 'Edit Allocation Plan' : 'New Allocation Plan'}
-        subtitle={`(${planCurrency})`}
+        subtitle={planCurrency === 'USD' ? '(USD)' : undefined}
         onClose={onClose}
         leadingIcon="close"
+        rightAction={
+          plan && onDuplicate ? (
+            <TouchableOpacity
+              style={styles.headerCircleBtn}
+              onPress={handleDuplicateCurrentPlan}
+              disabled={duplicating || saving || deleting}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Duplicate allocation plan"
+            >
+              {duplicating ? (
+                <ActivityIndicator size="small" color={Palette.ink} />
+              ) : (
+                <Copy size={16} color={Palette.ink} strokeWidth={2} />
+              )}
+            </TouchableOpacity>
+          ) : undefined
+        }
       />
 
-          <KeyboardSafeContainer extraBottomSpace={28}>
-            {/* Plan Title */}
-            <Text style={styles.sectionTitle}>
-              Name <Text style={styles.requiredStar}>*</Text>
+      <KeyboardSafeContainer
+        extraBottomSpace={16}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* Clean Total-First Hero */}
+        <View style={styles.heroCard}>
+          <View style={styles.heroTopRow}>
+            <Text style={styles.heroEyebrow}>Total Allocation</Text>
+            <Text style={styles.heroCount}>
+              {validRows.length} {validRows.length === 1 ? 'item' : 'items'}
             </Text>
-            <View style={styles.titleInputWrap}>
-              <Layers size={17} color={Palette.primary} style={{ marginRight: 8 }} />
-              <StableTextInput
-                style={styles.titleInput}
-                placeholder="e.g. Primary Salary, Freelance Projects"
-                placeholderTextColor={Palette.muted}
-                value={title}
-                onChangeText={setTitle}
-                returnKeyType="done"
-                onSubmitEditing={Keyboard.dismiss}
-                maxLength={40}
-              />
-            </View>
+          </View>
+          <Text
+            style={styles.heroTotalValue}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.68}
+          >
+            {formatCurrency(totalAllocated, planCurrency, privacyMode)}
+          </Text>
+        </View>
 
-            {/* Currency Selector */}
-            <Text style={styles.sectionTitle}>
-              Currency <Text style={styles.requiredStar}>*</Text>
-            </Text>
-            <View style={styles.currencyToggleRow}>
-              <TouchableOpacity
-                style={[
-                  styles.currencyOptionBtn,
-                  planCurrency === 'IDR' && styles.currencyOptionBtnActive,
-                ]}
-                onPress={() => handleChangePlanCurrency('IDR')}
-                activeOpacity={0.75}
-              >
-                <Text
-                  style={[
-                    styles.currencyOptionText,
-                    planCurrency === 'IDR' && styles.currencyOptionTextActive,
-                  ]}
-                >
-                  IDR (Rp)
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.currencyOptionBtn,
-                  planCurrency === 'USD' && styles.currencyOptionBtnActive,
-                ]}
-                onPress={() => handleChangePlanCurrency('USD')}
-                activeOpacity={0.75}
-              >
-                <Text
-                  style={[
-                    styles.currencyOptionText,
-                    planCurrency === 'USD' && styles.currencyOptionTextActive,
-                  ]}
-                >
-                  USD ($)
-                </Text>
-              </TouchableOpacity>
-            </View>
+        {/* Plan Name */}
+        <View style={styles.titleCard}>
+          <Text style={styles.microLabel}>Plan Name</Text>
+          <StableTextInput
+            style={styles.titleInput}
+            value={title}
+            onChangeText={setTitle}
+            placeholder="e.g. Monthly Paycheck, Bonus Split"
+            placeholderTextColor={Palette.mutedSoft}
+            maxLength={50}
+            returnKeyType="done"
+            onSubmitEditing={Keyboard.dismiss}
+          />
+        </View>
 
-            {/* Quick Templates */}
-            <View style={styles.templateRow}>
-              <TouchableOpacity
-                style={styles.templateChip}
-                onPress={() =>
-                  applyTemplate(TEMPLATE_50_30_20.defaultTitle, TEMPLATE_50_30_20.items)
-                }
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Apply 50 30 20 percentage template"
-              >
-                <Text style={styles.templateChipText}>+ 50/30/20 Rule</Text>
-              </TouchableOpacity>
+        {/* Minimal Preset Strip (Create mode only) */}
+        {!plan ? (
+          <View style={styles.presetRow}>
+            <TouchableOpacity
+              style={styles.presetChip}
+              onPress={() => applyTemplate(TEMPLATE_50_30_20.defaultTitle, TEMPLATE_50_30_20.items)}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Apply 50 30 20 template"
+            >
+              <Text style={styles.presetChipText}>50 / 30 / 20</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.presetChip}
+              onPress={() => applyTemplate(TEMPLATE_4_BUCKETS.defaultTitle, TEMPLATE_4_BUCKETS.items)}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Apply 4-bucket split template"
+            >
+              <Text style={styles.presetChipText}>4 Buckets</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
-              <TouchableOpacity
-                style={styles.templateChip}
-                onPress={() =>
-                  applyTemplate(TEMPLATE_4_BUCKETS.defaultTitle, TEMPLATE_4_BUCKETS.items)
-                }
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityLabel="Apply 4 buckets percentage template"
-              >
-                <Text style={styles.templateChipText}>+ 4 Buckets Rule</Text>
-              </TouchableOpacity>
-            </View>
+        {/* Minimalist Open Allocation Rows */}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Allocations</Text>
+          <TouchableOpacity
+            onPress={handleAddRow}
+            activeOpacity={0.7}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel="Add allocation row"
+          >
+            <Text style={styles.headerActionLink}>+ Add Row</Text>
+          </TouchableOpacity>
+        </View>
 
-            {/* Column Headers */}
-            <View style={styles.tableHeaderRow}>
-              <Text style={[styles.colHeader, { flex: 1.1 }]}>
-                DESCRIPTION <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <Text style={[styles.colHeader, { flex: 1.1, textAlign: 'right', paddingRight: 60 }]}>
-                AMOUNT <Text style={styles.requiredStar}>*</Text>
-              </Text>
-            </View>
+        <View style={styles.rowsContainer}>
+          {rows.map((row, idx) => {
+            const isLast = idx === rows.length - 1;
 
-            {/* Dynamic Rows */}
-            {rows.map((row) => (
-              <View key={row.id} style={styles.allocationRow}>
-                <View style={styles.leftColInputWrap}>
+            return (
+              <View key={row.id}>
+                <View style={styles.allocationRow}>
                   <StableTextInput
-                    style={styles.leftInput}
-                    placeholder="e.g. Rent"
-                    maxLength={20}
-                    placeholderTextColor={Palette.muted}
+                    style={styles.rowLabelInput}
                     value={row.label}
-                    onChangeText={(t) => handleUpdateRowLabel(row.id, t)}
+                    onChangeText={(txt) => handleUpdateRowLabel(row.id, txt)}
+                    placeholder={`Item ${idx + 1}`}
+                    placeholderTextColor={Palette.mutedSoft}
+                    maxLength={40}
                     returnKeyType="done"
                     onSubmitEditing={Keyboard.dismiss}
                   />
-                </View>
 
-                <TouchableOpacity
-                  style={styles.rightColInputWrap}
-                  onPress={() => {
-                    AppHaptics.light();
-                    Keyboard.dismiss();
-                    setActiveAmountRowId(row.id);
-                  }}
-                  activeOpacity={0.75}
-                >
-                  {!(privacyMode && row.amountStr) && (
-                    <Text style={styles.currencyPrefixText}>
-                      {planCurrency === 'IDR' ? 'Rp' : '$'}
+                  <TouchableOpacity
+                    style={styles.rowAmountTap}
+                    onPress={() => {
+                      AppHaptics.light();
+                      Keyboard.dismiss();
+                      setActiveAmountRowId(row.id);
+                    }}
+                    activeOpacity={0.72}
+                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Set amount for ${row.label.trim() || `item ${idx + 1}`}`}
+                  >
+                    <Text
+                      style={[
+                        styles.rowAmountText,
+                        !row.amountStr && styles.rowAmountPlaceholder,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.72}
+                    >
+                      {privacyMode && row.amountStr
+                        ? '••••••'
+                        : row.amountStr
+                          ? `${planCurrency === 'IDR' ? 'Rp ' : '$ '}${row.amountStr}`
+                          : `${planCurrency === 'IDR' ? 'Rp ' : '$ '}0`}
                     </Text>
-                  )}
-                  <Text
-                    style={[
-                      styles.rightAmountText,
-                      !row.amountStr && styles.rightAmountPlaceholder,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {privacyMode && row.amountStr ? '••••••' : (row.amountStr || '0')}
-                  </Text>
-                  <Edit3 size={13} color={Palette.muted} style={{ marginLeft: 6 }} />
-                </TouchableOpacity>
-
-                <View style={styles.rowActions}>
-                  <TouchableOpacity
-                    style={styles.actionRowBtn}
-                    onPress={() => handleDuplicateRow(row.id)}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Duplicate row"
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                  >
-                    <Copy size={15} color={Palette.muted} />
                   </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={[
-                      styles.actionRowBtn,
-                      rows.length <= 1 && { opacity: 0.3 },
-                    ]}
-                    onPress={() => handleRemoveRow(row.id)}
-                    disabled={rows.length <= 1}
-                    activeOpacity={0.7}
-                    accessibilityRole="button"
-                    accessibilityLabel="Delete row"
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                  >
-                    <Trash2 size={15} color={rows.length > 1 ? Palette.error : Palette.muted} />
-                  </TouchableOpacity>
+                  {rows.length > 1 ? (
+                    <TouchableOpacity
+                      style={styles.removeRowBtn}
+                      onPress={() => handleRemoveRow(row.id)}
+                      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${row.label.trim() || `item ${idx + 1}`}`}
+                    >
+                      <X size={15} color={Palette.mutedSoft} />
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
+                {!isLast ? <View style={styles.rowDivider} /> : null}
               </View>
-            ))}
+            );
+          })}
 
-            {/* Add Row Button */}
-            <TouchableOpacity
-              style={styles.addRowBtn}
-              onPress={handleAddRow}
-              activeOpacity={0.8}
-            >
-              <Plus size={16} color={Palette.primary} style={{ marginRight: 6 }} />
-              <Text style={styles.addRowBtnText}>Add Allocation Row</Text>
-            </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.addRowFooterBtn}
+            onPress={handleAddRow}
+            activeOpacity={0.72}
+            accessibilityRole="button"
+            accessibilityLabel="Add another allocation row"
+          >
+            <Plus size={14} color={Palette.primary} strokeWidth={2.3} />
+            <Text style={styles.addRowFooterText}>Add Allocation</Text>
+          </TouchableOpacity>
+        </View>
 
-            {/* Total Allocated Card */}
-            <View style={styles.totalCard}>
-              <Text style={styles.totalLabel}>
-                Total Allocated ({validRows.length} {validRows.length === 1 ? 'item' : 'items'}):
-              </Text>
-              <Text style={styles.totalValue}>
-                {formatCurrency(totalAllocated, planCurrency, privacyMode)}
-              </Text>
-            </View>
-          </KeyboardSafeContainer>
+        {/* Progressive Disclosure Delete Plan */}
+        {plan && onDelete ? (
+          <TouchableOpacity
+            style={[styles.deleteInlineRow, (deleting || saving || duplicating) && { opacity: 0.55 }]}
+            onPress={handleDelete}
+            disabled={deleting || saving || duplicating}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Delete allocation plan"
+          >
+            {deleting ? (
+              <ActivityIndicator size="small" color={Palette.error} />
+            ) : (
+              <Trash2 size={15} color={Palette.error} />
+            )}
+            <Text style={styles.deleteInlineText}>
+              {deleting ? 'Deleting...' : 'Delete Plan'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+      </KeyboardSafeContainer>
 
-          {/* Sticky Action Footer */}
-          {!isKeyboardVisible && (
-            <View style={[styles.stickyFooter, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-              <TouchableOpacity
-                style={[styles.saveBtn, !canSave && { opacity: 0.5 }]}
-                onPress={handleSave}
-                disabled={!canSave}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                accessibilityLabel="Save plan"
-                accessibilityState={{ disabled: !canSave, busy: saving }}
-              >
-                {saving ? (
-                  <>
-                    <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
-                    <Text style={styles.saveBtnText}>Saving...</Text>
-                  </>
-                ) : (
-                  <>
-                    <Check size={18} color={Palette.white} style={{ marginRight: 8 }} />
-                    <Text style={styles.saveBtnText}>Save Plan</Text>
-                  </>
-                )}
-              </TouchableOpacity>
+      {!isKeyboardVisible ? (
+        <View style={[styles.stickyFooter, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+          <TouchableOpacity
+            style={[styles.saveBtn, !canSave && styles.saveBtnDisabled]}
+            onPress={handleSave}
+            disabled={!canSave}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={plan ? 'Save allocation plan' : 'Create allocation plan'}
+            accessibilityState={{ disabled: !canSave, busy: saving }}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
+            ) : (
+              <Check size={17} color={Palette.white} style={{ marginRight: 8 }} />
+            )}
+            <Text style={styles.saveBtnText}>
+              {saving ? 'Saving...' : plan ? 'Save Plan' : 'Create Plan'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
-              {plan && (onDuplicate || onDelete) && (
-                <View style={styles.secondaryFooterRow}>
-                  {onDuplicate && (
-                    <TouchableOpacity
-                      style={[styles.secondaryActionBtn, styles.duplicatePlanBtn, duplicating && { opacity: 0.6 }]}
-                      onPress={handleDuplicateCurrentPlan}
-                      disabled={duplicating || saving || deleting}
-                      activeOpacity={0.8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Duplicate this plan"
-                    >
-                      {duplicating ? (
-                        <ActivityIndicator size="small" color={Palette.ink} />
-                      ) : (
-                        <>
-                          <Copy size={15} color={Palette.ink} style={{ marginRight: 6 }} />
-                          <Text style={styles.duplicatePlanBtnText}>Duplicate Plan</Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
-                  )}
-
-                  {onDelete && (
-                    <TouchableOpacity
-                      style={[styles.secondaryActionBtn, styles.deletePlanBtn, deleting && { opacity: 0.6 }]}
-                      onPress={handleDelete}
-                      disabled={deleting || saving || duplicating}
-                      activeOpacity={0.8}
-                      accessibilityRole="button"
-                      accessibilityLabel="Delete this plan"
-                    >
-                      {deleting ? (
-                        <ActivityIndicator size="small" color={Palette.error} />
-                      ) : (
-                        <>
-                          <Trash2 size={15} color={Palette.error} style={{ marginRight: 6 }} />
-                          <Text style={styles.deletePlanBtnText}>Delete Plan</Text>
-                        </>
-                      )}
-                    </TouchableOpacity>
-                  )}
-                </View>
-              )}
-            </View>
-          )}
-
-      {/* Dedicated Numeric Keypad Modal for setting row amount (Max 9 Digits, Zero Flicker) */}
       <AmountInputModal
-        visible={!!activeAmountRowId}
-        title="Set Allocation Amount"
-        subtitle={lastActiveRow ? `For "${lastActiveRow.label || 'Allocation Item'}"` : undefined}
-        initialAmount={lastActiveRow ? lastActiveRow.amountStr : ''}
+        visible={Boolean(activeAmountRowId && activeRow)}
+        title={lastActiveRow?.label.trim() || 'Allocation Amount'}
+        subtitle={`Amount (${planCurrency})`}
+        initialAmount={lastActiveRow?.amountStr || ''}
+        privacyMode={privacyMode}
         currency={planCurrency}
         maxDigits={planMaxDigits}
-        allowZero
-        onConfirm={(formatted) => {
+        onConfirm={(formattedStr) => {
           if (activeAmountRowId) {
-            handleUpdateRowAmount(activeAmountRowId, formatted);
+            handleUpdateRowAmount(activeAmountRowId, formattedStr);
           }
           setActiveAmountRowId(null);
         }}
         onClose={() => setActiveAmountRowId(null)}
       />
 
-      {/* Custom Alert Modal for Allocation Plan */}
       <CustomAlertModal
         visible={alertConfig.visible}
         alertId={alertConfig.id}
@@ -660,214 +565,229 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  sectionTitle: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginBottom: 6,
-  },
-  requiredStar: {
-    color: Palette.primary,
-    fontWeight: '700',
-  },
-  titleInputWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
+  headerCircleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: Palette.white,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    paddingHorizontal: 12,
-    marginBottom: 12,
-  },
-  titleInput: {
-    ...Typography.body,
-    flex: 1,
-    fontSize: 15,
-    fontWeight: '600',
-    color: Palette.ink,
-    paddingVertical: 11,
-  },
-  currencyToggleRow: {
-    flexDirection: 'row',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginBottom: 12,
-  },
-  currencyOptionBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  currencyOptionBtnActive: {
-    backgroundColor: Palette.white,
-    shadowColor: Palette.ink,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 1,
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
-  currencyOptionText: {
+
+  /* ── Live Total-First Hero ─────────────────────────────────────────── */
+  heroCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 18,
+    marginBottom: 14,
+  },
+  heroTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  heroEyebrow: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
+  },
+  heroCount: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Palette.mutedSoft,
+  },
+  heroTotalValue: {
+    ...Typography.display,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    color: Palette.ink,
+    includeFontPadding: false,
+  },
+
+  /* ── Title & Presets ───────────────────────────────────────────────── */
+  titleCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    marginBottom: 14,
+  },
+  microLabel: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 2,
+  },
+  titleInput: {
+    ...Typography.subheading,
+    fontSize: 15.5,
+    fontWeight: '600',
+    color: Palette.ink,
+    paddingVertical: 3,
+    paddingHorizontal: 0,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginBottom: 18,
+  },
+  presetChip: {
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 999,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+  },
+  presetChipText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+
+  /* ── Allocation Rows ───────────────────────────────────────────────── */
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  sectionTitle: {
+    ...Typography.subheading,
+    fontSize: 15,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  headerActionLink: {
     ...Typography.caption,
     fontSize: 13,
     fontWeight: '600',
-    color: Palette.muted,
-  },
-  currencyOptionTextActive: {
-    color: Palette.ink,
-    fontWeight: '700',
-  },
-  templateRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 16,
-  },
-  templateChip: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  templateChipText: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
     color: Palette.primary,
   },
-  tableHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-    marginBottom: 8,
-  },
-  colHeader: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.muted,
-    letterSpacing: 0.4,
+  rowsContainer: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 14,
+    marginBottom: 16,
   },
   allocationRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 10,
+    minHeight: 56,
+    paddingVertical: 10,
+    gap: 10,
   },
-  leftColInputWrap: {
-    flex: 1.1,
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 10,
-  },
-  leftInput: {
-    ...Typography.body,
-    fontSize: 13,
-    color: Palette.ink,
-    paddingVertical: 9,
-  },
-  rightColInputWrap: {
-    flex: 1.1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-  },
-  currencyPrefixText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
-    color: Palette.muted,
-    marginRight: 4,
-  },
-  rightAmountText: {
-    ...Typography.body,
+  rowLabelInput: {
     flex: 1,
-    fontSize: 13,
+    minWidth: 0,
+    ...Typography.body,
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: Palette.ink,
+    paddingVertical: 6,
+    paddingHorizontal: 0,
+  },
+  rowAmountTap: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    minWidth: 88,
+    maxWidth: '42%',
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: Palette.canvas,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+  },
+  rowAmountText: {
+    ...Typography.mono,
+    fontSize: 13.5,
     fontWeight: '700',
     color: Palette.ink,
+    fontVariant: ['tabular-nums'],
     textAlign: 'right',
   },
-  rightAmountPlaceholder: {
-    color: Palette.muted,
-    fontWeight: '400',
+  rowAmountPlaceholder: {
+    color: Palette.mutedSoft,
   },
-  rowActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  actionRowBtn: {
+  removeRowBtn: {
     width: 28,
-    height: 38,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
-  addRowBtn: {
+  rowDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+  },
+  addRowFooterBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FDF0ED',
-    borderRadius: 12,
-    paddingVertical: 11,
-    borderWidth: 1,
-    borderColor: '#F9DED7',
-    borderStyle: 'dashed',
-    marginTop: 4,
-    marginBottom: 16,
+    gap: 6,
+    paddingVertical: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
   },
-  addRowBtnText: {
+  addRowFooterText: {
     ...Typography.caption,
     fontSize: 13,
     fontWeight: '600',
     color: Palette.primary,
   },
-  totalCard: {
+
+  /* ── Progressive Disclosure Delete ─────────────────────────────────── */
+  deleteInlineRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 13,
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
     borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginBottom: 10,
+    borderColor: `${Palette.error}26`,
+    backgroundColor: Palette.white,
   },
-  totalLabel: {
+  deleteInlineText: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 13.5,
     fontWeight: '600',
-    color: Palette.muted,
+    color: Palette.error,
   },
-  totalValue: {
-    ...Typography.heading,
-    fontSize: 16,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
+
+  /* ── Sticky Footer ─────────────────────────────────────────────────── */
   stickyFooter: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 14,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
-    backgroundColor: Palette.white,
-    gap: 8,
+    backgroundColor: Palette.canvas,
   },
   saveBtn: {
     flexDirection: 'row',
@@ -875,46 +795,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Palette.primary,
     borderRadius: 14,
-    paddingVertical: 13,
+    minHeight: 50,
+    paddingVertical: 14,
+  },
+  saveBtnDisabled: {
+    backgroundColor: Palette.primaryDisabled,
   },
   saveBtnText: {
     ...Typography.body,
     fontSize: 15,
     fontWeight: '700',
     color: Palette.white,
-  },
-  secondaryFooterRow: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  secondaryActionBtn: {
-    flex: 1,
-    minHeight: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 12,
-    paddingVertical: 11,
-    borderWidth: 1,
-  },
-  duplicatePlanBtn: {
-    backgroundColor: Palette.surfaceSoft,
-    borderColor: Palette.hairline,
-  },
-  duplicatePlanBtnText: {
-    ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  deletePlanBtn: {
-    backgroundColor: '#FEF8F8',
-    borderColor: '#F8D7DA',
-  },
-  deletePlanBtnText: {
-    ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.error,
   },
 });

@@ -13,7 +13,7 @@ import {
   Calendar,
   AlertCircle,
   CheckCircle2,
-  Pencil,
+  Edit3,
   X,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
@@ -32,6 +32,7 @@ import {
 } from '../../utils/routines';
 import {
   formatCurrency,
+  formatCurrencyNumberForInput,
   formatDate,
   roundCurrencyAmount,
 } from '../../utils/formatters';
@@ -43,6 +44,7 @@ import { useLocalAlert } from '../../hooks/useLocalAlert';
 import { CategoryIcon } from '../CategoryIcon';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { DatePickerModal } from './DatePickerModal';
+import { AmountInputModal } from './AmountInputModal';
 import { CustomAlertModal } from '../CustomAlertModal';
 
 interface RunRoutineModalProps {
@@ -84,6 +86,8 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   const [targetDate, setTargetDate] = useState<string>(todayStr);
   const [datePickerVisible, setDatePickerVisible] = useState<boolean>(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [amountOverrides, setAmountOverrides] = useState<Record<string, number>>({});
+  const [overrideItemId, setOverrideItemId] = useState<string | null>(null);
   const [running, setRunning] = useState<boolean>(false);
   const runningRef = useRef<boolean>(false);
 
@@ -102,12 +106,15 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   useSyncOnChange([visible, routine?.id], () => {
     if (!visible) {
       setDatePickerVisible(false);
+      setOverrideItemId(null);
       runningRef.current = false;
       setRunning(false);
       return;
     }
     setTargetDate(todayStr);
     setDatePickerVisible(false);
+    setAmountOverrides({});
+    setOverrideItemId(null);
     runningRef.current = false;
     setRunning(false);
     if (routine) {
@@ -135,15 +142,24 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
     );
   }, [currentRoutine, selectedIds, walletById]);
 
-  const totalsByCurrency = useMemo(() => {
-    const totals: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
+  const totalsSplit = useMemo(() => {
+    const income: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
+    const expense: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
     checkedItems.forEach((it) => {
       const w = walletById.get(it.walletId);
       if (!w) return;
-      totals[w.currency] = roundCurrencyAmount(totals[w.currency] + it.amount, w.currency);
+      const amt = amountOverrides[it.id] ?? it.amount;
+      const bucket = it.type === 'income' ? income : expense;
+      bucket[w.currency] = roundCurrencyAmount(bucket[w.currency] + amt, w.currency);
     });
-    return totals;
-  }, [checkedItems, walletById]);
+    return { income, expense };
+  }, [checkedItems, walletById, amountOverrides]);
+
+  const activeOverrideItem = useMemo(() => {
+    if (!overrideItemId || !currentRoutine) return null;
+    return currentRoutine.items.find((it) => it.id === overrideItemId) || null;
+  }, [overrideItemId, currentRoutine]);
+  const lastOverrideItem = useLastDefined(activeOverrideItem);
 
   if (!currentRoutine) return null;
 
@@ -183,9 +199,10 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
         const pocketStillValid =
           it.pocketId &&
           pocketById.get(it.pocketId)?.walletId === it.walletId;
+        const effectiveAmount = amountOverrides[it.id] ?? it.amount;
         return {
           merchantName: it.merchantName,
-          amount: it.amount,
+          amount: effectiveAmount,
           type: it.type,
           category: it.category,
           walletId: it.walletId,
@@ -208,19 +225,70 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
   const handlePressLog = () => {
     if (running || runningRef.current || checkedItems.length === 0) return;
 
-    // Consistent negative-balance confirmation across all touched accounts
+    // Validate pocket balances & unallocated pocket reserves upfront (matching DB applyBalanceDeltasBatch),
+    // then confirm if an unreserved account balance will go negative.
     const deltaByWallet = new Map<string, number>();
+    const deltaByPocket = new Map<string, number>();
+    const pocketDeltaByWallet = new Map<string, number>();
+
     checkedItems.forEach((it) => {
       const sign = it.type === 'expense' ? -1 : 1;
-      deltaByWallet.set(it.walletId, (deltaByWallet.get(it.walletId) || 0) + sign * it.amount);
+      const effectiveAmount = amountOverrides[it.id] ?? it.amount;
+      const signedAmt = sign * effectiveAmount;
+      deltaByWallet.set(it.walletId, (deltaByWallet.get(it.walletId) || 0) + signedAmt);
+
+      const validPocket =
+        it.pocketId && pocketById.get(it.pocketId)?.walletId === it.walletId
+          ? pocketById.get(it.pocketId)
+          : undefined;
+      if (validPocket) {
+        deltaByPocket.set(validPocket.id, (deltaByPocket.get(validPocket.id) || 0) + signedAmt);
+        pocketDeltaByWallet.set(
+          it.walletId,
+          (pocketDeltaByWallet.get(it.walletId) || 0) + signedAmt
+        );
+      }
     });
+
+    for (const [pId, pDelta] of deltaByPocket.entries()) {
+      const p = pocketById.get(pId);
+      const w = p ? walletById.get(p.walletId) : undefined;
+      if (!p || !w || pDelta >= 0) continue;
+      const projectedPocket = roundCurrencyAmount(p.balance + pDelta, w.currency);
+      if (projectedPocket < -0.005) {
+        showAlert(
+          'Not Enough Pocket Balance',
+          `"${p.name}" only has ${formatCurrency(p.balance, w.currency, privacyMode)} available.`,
+          undefined,
+          'warning'
+        );
+        return;
+      }
+    }
 
     const negativeWarnings: string[] = [];
     for (const [wId, delta] of deltaByWallet.entries()) {
       const w = walletById.get(wId);
-      if (!w || delta >= 0) continue;
+      if (!w) continue;
+      const currentAllocated = pockets
+        .filter((p) => p.walletId === wId)
+        .reduce((sum, p) => sum + p.balance, 0);
+      const projectedAllocated = roundCurrencyAmount(
+        Math.max(0, currentAllocated + (pocketDeltaByWallet.get(wId) || 0)),
+        w.currency
+      );
       const projected = roundCurrencyAmount(w.balance + delta, w.currency);
-      if (projected < -0.005) {
+      if (projectedAllocated > 0 && projected < projectedAllocated - 0.005) {
+        const unallocated = Math.max(0, roundCurrencyAmount(w.balance - currentAllocated, w.currency));
+        showAlert(
+          'Not Enough Unallocated Funds',
+          `Only ${formatCurrency(unallocated, w.currency, privacyMode)} is unallocated in "${w.name}" because ${formatCurrency(projectedAllocated, w.currency, privacyMode)} is reserved in pockets.`,
+          undefined,
+          'warning'
+        );
+        return;
+      }
+      if (delta < 0 && projected < -0.005) {
         negativeWarnings.push(
           `"${w.name}" → ${formatCurrency(projected, w.currency, privacyMode)}`
         );
@@ -254,19 +322,84 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
         ? 'yesterday'
         : formatDate(targetDate);
 
+  const fmtCurrencyPair = (vals: Record<CurrencyType, number>) => {
+    if (vals.IDR > 0 && vals.USD > 0) {
+      return `${formatCurrency(vals.IDR, 'IDR', false)} + ${formatCurrency(vals.USD, 'USD', false)}`;
+    }
+    return vals.USD > 0
+      ? formatCurrency(vals.USD, 'USD', false)
+      : formatCurrency(vals.IDR, 'IDR', false);
+  };
+  const hasIncomeTotals = totalsSplit.income.IDR > 0 || totalsSplit.income.USD > 0;
+  const hasExpenseTotals = totalsSplit.expense.IDR > 0 || totalsSplit.expense.USD > 0;
+  const isIncomeOnlySelection = hasIncomeTotals && !hasExpenseTotals;
+
+  const formattedTotal = privacyMode
+    ? '••••••'
+    : hasIncomeTotals && hasExpenseTotals
+      ? `+${fmtCurrencyPair(totalsSplit.income)} · -${fmtCurrencyPair(totalsSplit.expense)}`
+      : isIncomeOnlySelection
+        ? `+${fmtCurrencyPair(totalsSplit.income)}`
+        : fmtCurrencyPair(totalsSplit.expense);
+
+  const primaryCtaLabel = running
+    ? 'Logging...'
+    : checkedItems.length === 0
+      ? 'Select an item'
+      : privacyMode
+        ? `Log ${checkedItems.length} ${checkedItems.length === 1 ? 'Item' : 'Items'}`
+        : `Log ${checkedItems.length} ${checkedItems.length === 1 ? 'Item' : 'Items'} · ${formattedTotal}`;
+
+  const overrideWallet = lastOverrideItem ? walletById.get(lastOverrideItem.walletId) : undefined;
+  const overrideCurrency: CurrencyType = overrideWallet?.currency || 'IDR';
+
   return (
-    <BottomSheetModal visible={visible} onClose={onClose}>
-      {/* Sheet Header: Drag handle + Routine identity + Edit & Close actions */}
+    <BottomSheetModal
+      visible={visible}
+      onClose={onClose}
+      sheetStyle={styles.sheetSurface}
+    >
+      {/* Clean Total-First Editorial Header (max 2 trailing actions) */}
       <View style={styles.sheetHeader}>
-        <View style={styles.headerTopBar}>
+        <View style={styles.dragHandleWrap}>
           <View
             style={styles.dragHandle}
             accessibilityElementsHidden
             importantForAccessibility="no"
           />
+        </View>
+
+        <View style={styles.identityBar}>
+          <View style={styles.routineIconCircle}>
+            <CategoryIcon
+              name={currentRoutine.icon || 'Bus'}
+              size={19}
+              color={Palette.primary}
+            />
+          </View>
+
+          <View style={styles.identityTitleCol}>
+            <Text style={styles.routineTitle} numberOfLines={1}>
+              {currentRoutine.name}
+            </Text>
+            <View style={styles.metaInlineRow}>
+              <Text style={styles.routineMeta} numberOfLines={1}>
+                {checkedItems.length} of {currentRoutine.items.length} selected
+              </Text>
+              {alreadyLoggedOnDate ? (
+                <View style={styles.doneInline}>
+                  <CheckCircle2 size={12} color={Palette.success} strokeWidth={2.3} />
+                  <Text style={styles.doneInlineText} numberOfLines={1}>
+                    Done {targetDateLabel}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          </View>
+
           <View style={styles.headerActions}>
             <TouchableOpacity
-              style={styles.headerIconBtn}
+              style={styles.headerCircleBtn}
               onPress={() => {
                 AppHaptics.light();
                 onEditRoutine(currentRoutine);
@@ -276,10 +409,10 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
               accessibilityRole="button"
               accessibilityLabel="Edit routine"
             >
-              <Pencil size={15} color={Palette.ink} />
+              <Edit3 size={15} color={Palette.ink} strokeWidth={2} />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.headerIconBtn}
+              style={styles.headerCircleBtn}
               onPress={() => {
                 AppHaptics.light();
                 onClose();
@@ -289,248 +422,237 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
               accessibilityRole="button"
               accessibilityLabel="Close"
             >
-              <X size={16} color={Palette.muted} />
+              <X size={16} color={Palette.muted} strokeWidth={2.1} />
             </TouchableOpacity>
           </View>
         </View>
 
-        <View style={styles.routineIdentityRow}>
-          <View style={styles.routineHeroIcon}>
-            <CategoryIcon
-              name={currentRoutine.icon || 'Bus'}
-              size={20}
-              color={Palette.primary}
-            />
-          </View>
-          <View style={styles.routineIdentityText}>
-            <Text style={styles.routineTitle} numberOfLines={2}>
-              {currentRoutine.name}
+        {/* Total-First Display */}
+        <Text
+          style={[
+            styles.heroTotalAmount,
+            !privacyMode && isIncomeOnlySelection && { color: Palette.success },
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.68}
+        >
+          {formattedTotal}
+        </Text>
+
+        {/* Inline Text Date Switcher + Select All (zero boxy segmented pill clutter) */}
+        <View style={styles.controlsStrip}>
+          <View style={styles.dateInlineRow}>
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.selection();
+                setTargetDate(todayStr);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: targetDate === todayStr }}
+            >
+              <Text
+                style={[
+                  styles.dateLinkText,
+                  targetDate === todayStr && styles.dateLinkTextActive,
+                ]}
+              >
+                Today
+              </Text>
+            </TouchableOpacity>
+
+            <Text style={styles.inlineSep} accessibilityElementsHidden>
+              |
             </Text>
-            <Text style={styles.routineSubtitle} numberOfLines={1}>
-              {currentRoutine.items.length}{' '}
-              {currentRoutine.items.length === 1 ? 'item' : 'items'}
+
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.selection();
+                setTargetDate(yesterdayStr);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: targetDate === yesterdayStr }}
+            >
+              <Text
+                style={[
+                  styles.dateLinkText,
+                  targetDate === yesterdayStr && styles.dateLinkTextActive,
+                ]}
+              >
+                Yesterday
+              </Text>
+            </TouchableOpacity>
+
+            <Text style={styles.inlineSep} accessibilityElementsHidden>
+              |
             </Text>
+
+            <TouchableOpacity
+              style={styles.pickDateInlineBtn}
+              onPress={() => {
+                AppHaptics.light();
+                setDatePickerVisible(true);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isCustomDate }}
+            >
+              <Calendar
+                size={12}
+                color={isCustomDate ? Palette.primary : Palette.muted}
+                strokeWidth={2.1}
+              />
+              <Text
+                style={[
+                  styles.dateLinkText,
+                  isCustomDate && styles.dateLinkTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {isCustomDate ? formatDate(targetDate) : 'Pick Date'}
+              </Text>
+            </TouchableOpacity>
           </View>
+
+          {validItemIds.length > 1 ? (
+            <TouchableOpacity
+              onPress={handleToggleAll}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel={allValidSelected ? 'Deselect all items' : 'Select all items'}
+            >
+              <Text style={styles.toggleAllText}>
+                {allValidSelected ? 'Clear' : 'All'}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       </View>
 
+      {/* Open Editorial Checklist Rows */}
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Date Segmented Control */}
-        <View style={styles.dateSelectorCard}>
-          <TouchableOpacity
-            style={[styles.dateSegmentBtn, targetDate === todayStr && styles.dateSegmentBtnActive]}
-            onPress={() => {
-              AppHaptics.selection();
-              setTargetDate(todayStr);
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityState={{ selected: targetDate === todayStr }}
-          >
-            <Text
-              style={[
-                styles.dateSegmentText,
-                targetDate === todayStr && styles.dateSegmentTextActive,
-              ]}
-            >
-              Today
-            </Text>
-          </TouchableOpacity>
+        {currentRoutine.items.map((item, idx) => {
+          const wallet = walletById.get(item.walletId);
+          const pocket = item.pocketId ? pocketById.get(item.pocketId) : undefined;
+          const isMissingWallet = !wallet;
+          const checked = !isMissingWallet && selectedIds.has(item.id);
+          const isLast = idx === currentRoutine.items.length - 1;
+          const isIncome = item.type === 'income';
+          const effectiveAmount = amountOverrides[item.id] ?? item.amount;
+          const isOverridden =
+            amountOverrides[item.id] !== undefined && amountOverrides[item.id] !== item.amount;
 
-          <TouchableOpacity
-            style={[
-              styles.dateSegmentBtn,
-              targetDate === yesterdayStr && styles.dateSegmentBtnActive,
-            ]}
-            onPress={() => {
-              AppHaptics.selection();
-              setTargetDate(yesterdayStr);
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityState={{ selected: targetDate === yesterdayStr }}
-          >
-            <Text
-              style={[
-                styles.dateSegmentText,
-                targetDate === yesterdayStr && styles.dateSegmentTextActive,
-              ]}
-            >
-              Yesterday
-            </Text>
-          </TouchableOpacity>
+          // Keep contextual icon resolution aligned across all consumers
+          const resolvedIconName = getCategoryIconName(item.category, item.type, {
+            merchantName: item.merchantName,
+            notes: item.notes,
+          });
 
-          <TouchableOpacity
-            style={[styles.dateSegmentBtn, isCustomDate && styles.dateSegmentBtnActive]}
-            onPress={() => {
-              AppHaptics.light();
-              setDatePickerVisible(true);
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityState={{ selected: isCustomDate }}
-          >
-            <Calendar
-              size={12}
-              color={isCustomDate ? Palette.white : Palette.ink}
-              style={{ marginRight: 4 }}
-            />
-            <Text
-              style={[styles.dateSegmentText, isCustomDate && styles.dateSegmentTextActive]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.8}
-            >
-              {isCustomDate ? formatDate(targetDate) : 'Pick Date'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Concise Duplicate-Date Notice */}
-        {alreadyLoggedOnDate ? (
-          <View style={styles.alreadyDoneRow}>
-            <CheckCircle2 size={14} color={Palette.success} />
-            <Text style={styles.alreadyDoneText}>
-              Already done {targetDateLabel === 'today' || targetDateLabel === 'yesterday' ? targetDateLabel : `on ${targetDateLabel}`}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* Checklist Header */}
-        <View style={styles.checklistHeaderRow}>
-          <Text style={styles.sectionLabel}>
-            Items ({checkedItems.length}/{currentRoutine.items.length})
-          </Text>
-          {validItemIds.length > 1 ? (
-            <TouchableOpacity
-              onPress={handleToggleAll}
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
-              accessibilityRole="button"
-              accessibilityLabel={allValidSelected ? 'Deselect all items' : 'Select all items'}
-            >
-              <Text style={styles.toggleAllText}>
-                {allValidSelected ? 'Deselect all' : 'Select all'}
-              </Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-
-        {/* Clean Single-Leading-Icon Checklist Rows */}
-        <View style={styles.listCard}>
-          {currentRoutine.items.map((item, idx) => {
-            const wallet = walletById.get(item.walletId);
-            const pocket = item.pocketId ? pocketById.get(item.pocketId) : undefined;
-            const isMissingWallet = !wallet;
-            const checked = !isMissingWallet && selectedIds.has(item.id);
-            const isLast = idx === currentRoutine.items.length - 1;
-            const isIncome = item.type === 'income';
-
-            return (
-              <TouchableOpacity
-                key={item.id}
-                style={[
-                  styles.itemRow,
-                  !isLast && styles.itemRowBorder,
-                  !checked && styles.itemRowUnchecked,
-                ]}
-                onPress={() => {
-                  if (isMissingWallet) return;
-                  toggleItem(item.id);
-                }}
-                disabled={isMissingWallet}
-                activeOpacity={0.75}
-                accessibilityRole="checkbox"
-                accessibilityState={{ checked, disabled: isMissingWallet }}
-                accessibilityLabel={`${item.merchantName}, ${wallet ? formatCurrency(item.amount, wallet.currency, privacyMode) : 'account removed'}`}
-              >
-                <View
-                  style={[
-                    styles.rowIconBox,
-                    { backgroundColor: isIncome ? Palette.tintIncome : Palette.surfaceSoft },
-                  ]}
+          return (
+            <View key={item.id}>
+              <View style={[styles.itemRow, !checked && styles.itemRowUnchecked]}>
+                <TouchableOpacity
+                  style={styles.itemToggleArea}
+                  onPress={() => {
+                    if (isMissingWallet) return;
+                    toggleItem(item.id);
+                  }}
+                  disabled={isMissingWallet}
+                  activeOpacity={0.68}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked, disabled: isMissingWallet }}
+                  accessibilityLabel={`${item.merchantName}, ${wallet ? formatCurrency(effectiveAmount, wallet.currency, privacyMode) : 'account removed'}`}
                 >
-                  <CategoryIcon
-                    name={getCategoryIconName(item.category, item.type, {
-                      merchantName: item.merchantName,
-                      notes: item.notes,
-                    })}
-                    size={17}
-                    color={isIncome ? Palette.success : Palette.primary}
-                  />
-                </View>
-
-                <View style={styles.rowCenter}>
-                  <View style={styles.rowTopLine}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      {item.merchantName}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.rowAmount,
-                        { color: isIncome ? Palette.success : Palette.ink },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.75}
-                    >
-                      {privacyMode ? '' : isIncome ? '+ ' : '- '}
-                      {formatCurrency(item.amount, wallet?.currency || 'IDR', privacyMode)}
-                    </Text>
+                  <View style={[styles.checkCircle, checked && styles.checkCircleActive]}>
+                    {checked ? <Check size={12} color={Palette.white} strokeWidth={2.8} /> : null}
                   </View>
 
-                  {isMissingWallet ? (
-                    <View style={styles.missingRow}>
-                      <AlertCircle size={11} color={Palette.error} />
-                      <Text style={styles.missingText}>Account removed</Text>
+                  <View style={styles.rowCenter}>
+                    <View style={styles.rowTitleLine}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        {item.merchantName}
+                      </Text>
                     </View>
-                  ) : (
-                    <Text style={styles.rowMeta} numberOfLines={1}>
-                      {wallet.name}
-                      {pocket && pocket.walletId === wallet.id ? ` · ${pocket.name}` : ''}
-                      {' · '}
-                      {item.paymentMethod}
-                    </Text>
-                  )}
 
-                  {item.notes ? (
-                    <Text style={styles.rowNote} numberOfLines={1}>
-                      {item.notes}
-                    </Text>
+                    {isMissingWallet ? (
+                      <View style={styles.missingRow}>
+                        <AlertCircle size={11} color={Palette.error} />
+                        <Text style={styles.missingText}>Account removed</Text>
+                      </View>
+                    ) : (
+                      <View style={styles.rowMetaLine}>
+                        <CategoryIcon
+                          name={resolvedIconName}
+                          size={11}
+                          color={isIncome ? Palette.success : Palette.muted}
+                        />
+                        <Text style={styles.rowMeta} numberOfLines={1}>
+                          {wallet.name}
+                          {pocket && pocket.walletId === wallet.id ? ` · ${pocket.name}` : ''}
+                          {' · '}
+                          {item.category}
+                        </Text>
+                      </View>
+                    )}
+
+                    {item.notes ? (
+                      <Text style={styles.rowNote} numberOfLines={1}>
+                        {item.notes}
+                      </Text>
+                    ) : null}
+                  </View>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={styles.rowAmountTap}
+                  onPress={() => {
+                    if (isMissingWallet) return;
+                    AppHaptics.light();
+                    setOverrideItemId(item.id);
+                  }}
+                  disabled={isMissingWallet}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Adjust amount for ${item.merchantName}`}
+                >
+                  <Text
+                    style={[
+                      styles.rowAmount,
+                      { color: isIncome ? Palette.success : Palette.ink },
+                      isOverridden && styles.rowAmountOverridden,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.75}
+                  >
+                    {privacyMode ? '' : isIncome ? '+ ' : '- '}
+                    {formatCurrency(effectiveAmount, wallet?.currency || 'IDR', privacyMode)}
+                  </Text>
+                  {isOverridden ? (
+                    <Text style={styles.overrideTag}>edited</Text>
                   ) : null}
-                </View>
+                </TouchableOpacity>
+              </View>
 
-                <View style={[styles.checkCircle, checked && styles.checkCircleActive]}>
-                  {checked ? <Check size={12} color={Palette.white} strokeWidth={3} /> : null}
-                </View>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+              {!isLast ? <View style={styles.insetDivider} /> : null}
+            </View>
+          );
+        })}
       </ScrollView>
 
-      {/* Footer CTA */}
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
-        <View style={styles.footerTotalRow}>
-          <Text style={styles.footerTotalLabel}>Total</Text>
-          <Text
-            style={styles.footerTotalValue}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.7}
-          >
-            {totalsByCurrency.IDR > 0 && totalsByCurrency.USD > 0
-              ? `${formatCurrency(totalsByCurrency.IDR, 'IDR', privacyMode)} + ${formatCurrency(totalsByCurrency.USD, 'USD', privacyMode)}`
-              : totalsByCurrency.USD > 0
-                ? formatCurrency(totalsByCurrency.USD, 'USD', privacyMode)
-                : formatCurrency(totalsByCurrency.IDR, 'IDR', privacyMode)}
-          </Text>
-        </View>
-
+      {/* Compact Sticky Primary CTA */}
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         <TouchableOpacity
           style={[
             styles.logBtn,
@@ -546,12 +668,8 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
           {running ? (
             <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
           ) : null}
-          <Text style={styles.logBtnText}>
-            {running
-              ? 'Recording...'
-              : checkedItems.length === 0
-                ? 'Select an item'
-                : `Record ${checkedItems.length} ${checkedItems.length === 1 ? 'item' : 'items'}`}
+          <Text style={styles.logBtnText} numberOfLines={1}>
+            {primaryCtaLabel}
           </Text>
         </TouchableOpacity>
       </View>
@@ -564,6 +682,34 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
           setDatePickerVisible(false);
         }}
         onClose={() => setDatePickerVisible(false)}
+      />
+
+      <AmountInputModal
+        visible={Boolean(overrideItemId && activeOverrideItem)}
+        title={lastOverrideItem?.merchantName || 'Adjust Amount'}
+        subtitle="Applies to this log only"
+        initialAmount={
+          lastOverrideItem
+            ? formatCurrencyNumberForInput(
+                amountOverrides[lastOverrideItem.id] ?? lastOverrideItem.amount,
+                overrideCurrency
+              )
+            : ''
+        }
+        privacyMode={privacyMode}
+        currency={overrideCurrency}
+        onConfirm={(_str, num) => {
+          if (overrideItemId && num > 0) {
+            setAmountOverrides((prev) => ({ ...prev, [overrideItemId]: num }));
+            setSelectedIds((prev) => {
+              const next = new Set(prev);
+              next.add(overrideItemId);
+              return next;
+            });
+          }
+          setOverrideItemId(null);
+        }}
+        onClose={() => setOverrideItemId(null)}
       />
 
       <CustomAlertModal
@@ -580,17 +726,20 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  sheetHeader: {
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    paddingBottom: 12,
+  sheetSurface: {
+    backgroundColor: Palette.canvas,
   },
-  headerTopBar: {
-    flexDirection: 'row',
+  sheetHeader: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 14,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
+    backgroundColor: Palette.canvas,
+  },
+  dragHandleWrap: {
     alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 32,
-    marginBottom: 8,
+    marginBottom: 12,
   },
   dragHandle: {
     width: 36,
@@ -598,206 +747,140 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: Palette.hairline,
   },
-  headerActions: {
-    position: 'absolute',
-    right: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  headerIconBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  routineIdentityRow: {
+  identityBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  routineHeroIcon: {
+  routineIconCircle: {
     width: 42,
     height: 42,
-    borderRadius: 12,
-    backgroundColor: `${Palette.primary}1F`,
+    borderRadius: 21,
+    backgroundColor: Palette.tintExpense,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
   },
-  routineIdentityText: {
+  identityTitleCol: {
     flex: 1,
     minWidth: 0,
   },
   routineTitle: {
-    ...Typography.heading,
-    fontSize: 18,
-    lineHeight: 23,
+    ...Typography.editorialTitle,
+    fontSize: 18.5,
+    lineHeight: 24,
     color: Palette.ink,
   },
-  routineSubtitle: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    color: Palette.muted,
+  metaInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
     marginTop: 2,
   },
-  scroll: {
-    maxHeight: 420,
-  },
-  scrollContent: {
-    paddingHorizontal: 18,
-    paddingTop: 2,
-    paddingBottom: 14,
-  },
-  sectionLabel: {
-    ...Typography.label,
-    fontSize: 11,
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 8,
-  },
-  dateSelectorCard: {
-    flexDirection: 'row',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    padding: 4,
-    gap: 4,
-    marginBottom: 12,
-  },
-  dateSegmentBtn: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 9,
-    paddingHorizontal: 6,
-    borderRadius: 9,
-  },
-  dateSegmentBtnActive: {
-    backgroundColor: Palette.surfaceDark,
-  },
-  dateSegmentText: {
+  routineMeta: {
     ...Typography.caption,
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: Palette.ink,
+    fontSize: 12,
+    color: Palette.muted,
   },
-  dateSegmentTextActive: {
-    color: Palette.white,
-  },
-  alreadyDoneRow: {
+  doneInline: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    backgroundColor: Palette.tintIncome,
-    borderWidth: 1,
-    borderColor: Palette.tintIncomeBorder,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    marginBottom: 12,
+    gap: 4,
   },
-  alreadyDoneText: {
+  doneInlineText: {
     ...Typography.caption,
     fontSize: 12,
     fontWeight: '600',
     color: Palette.success,
   },
-  checklistHeaderRow: {
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  headerCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTotalAmount: {
+    ...Typography.display,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    color: Palette.ink,
+    marginTop: 16,
+    includeFontPadding: false,
+  },
+  controlsStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 2,
+    marginTop: 12,
+    gap: 12,
+  },
+  dateInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+  },
+  dateLinkText: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Palette.muted,
+  },
+  dateLinkTextActive: {
+    color: Palette.primary,
+    fontWeight: '700',
+  },
+  inlineSep: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.hairline,
+  },
+  pickDateInlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
   },
   toggleAllText: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
     color: Palette.primary,
-    marginBottom: 8,
   },
-  listCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
+  scroll: {
+    maxHeight: 380,
+  },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingVertical: 6,
   },
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',
     minHeight: 62,
-    paddingHorizontal: 14,
     paddingVertical: 12,
-    gap: 12,
-  },
-  itemRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
   },
   itemRowUnchecked: {
     opacity: 0.45,
   },
-  rowIconBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  rowCenter: {
+  itemToggleArea: {
     flex: 1,
-    minWidth: 0,
-  },
-  rowTopLine: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  rowTitle: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '600',
-    color: Palette.ink,
-    flex: 1,
-    minWidth: 0,
-  },
-  rowAmount: {
-    ...Typography.mono,
-    fontSize: 13.5,
-    fontWeight: '600',
-    letterSpacing: -0.2,
-    flexShrink: 0,
-  },
-  rowMeta: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
-    marginTop: 3,
-  },
-  rowNote: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.mutedSoft,
-    marginTop: 2,
-  },
-  missingRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    marginTop: 3,
-  },
-  missingText: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.error,
-    fontWeight: '600',
+    minWidth: 0,
+    paddingRight: 10,
   },
   checkCircle: {
     width: 22,
@@ -808,39 +891,95 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.white,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 14,
     flexShrink: 0,
   },
   checkCircleActive: {
     backgroundColor: Palette.primary,
     borderColor: Palette.primary,
   },
-  footer: {
-    backgroundColor: Palette.white,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
-    paddingHorizontal: 18,
-    paddingTop: 12,
+  rowCenter: {
+    flex: 1,
+    minWidth: 0,
   },
-  footerTotalRow: {
+  rowTitleLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-    gap: 8,
+    gap: 6,
   },
-  footerTotalLabel: {
-    ...Typography.caption,
-    fontSize: 12.5,
+  rowTitle: {
+    ...Typography.subheading,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '600',
-    color: Palette.muted,
-  },
-  footerTotalValue: {
-    ...Typography.mono,
-    fontSize: 15,
-    fontWeight: '700',
     color: Palette.ink,
-    flex: 1,
+  },
+  rowMetaLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+  },
+  rowMeta: {
+    ...Typography.caption,
+    fontSize: 12,
+    lineHeight: 16,
+    color: Palette.muted,
+    flexShrink: 1,
+  },
+  missingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  missingText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: Palette.error,
+  },
+  rowNote: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.mutedSoft,
+    marginTop: 2,
+  },
+  rowAmountTap: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    maxWidth: '42%',
+    flexShrink: 0,
+  },
+  rowAmount: {
+    ...Typography.mono,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
     textAlign: 'right',
+  },
+  rowAmountOverridden: {
+    color: Palette.primary,
+  },
+  overrideTag: {
+    ...Typography.caption,
+    fontSize: 10.5,
+    fontWeight: '600',
+    color: Palette.primary,
+    marginTop: 1,
+  },
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginLeft: 36,
+  },
+  footer: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+    backgroundColor: Palette.canvas,
   },
   logBtn: {
     flexDirection: 'row',
@@ -848,10 +987,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Palette.primary,
     borderRadius: 14,
+    minHeight: 50,
+    paddingHorizontal: 18,
     paddingVertical: 14,
   },
   logBtnDisabled: {
-    backgroundColor: Palette.mutedSoft,
+    backgroundColor: Palette.primaryDisabled,
   },
   logBtnText: {
     ...Typography.body,

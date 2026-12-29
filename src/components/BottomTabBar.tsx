@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, Pressable, Animated, StyleSheet } from 'react-native';
-import { Layers, CreditCard, Plus, Receipt, TrendingUp } from 'lucide-react-native';
+import { View, Text, Pressable, Animated, Easing, StyleSheet } from 'react-native';
+import { BarChart3, Home, Briefcase, ArrowLeftRight } from 'lucide-react-native';
 import { Palette, Typography } from '../theme/tokens';
 import { TabType } from '../types';
 import { AppHaptics } from '../utils/haptics';
@@ -23,10 +23,10 @@ const AnimatedNavTabItem: React.FC<NavTabItemProps> = React.memo(({
   const [activeAnim] = useState(() => new Animated.Value(active ? 1 : 0));
 
   useEffect(() => {
-    Animated.spring(activeAnim, {
+    Animated.timing(activeAnim, {
       toValue: active ? 1 : 0,
-      speed: 22,
-      bounciness: active ? 9 : 0,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
   }, [active, activeAnim]);
@@ -40,30 +40,30 @@ const AnimatedNavTabItem: React.FC<NavTabItemProps> = React.memo(({
 
   const iconScale = activeAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.08],
+    outputRange: [1, 1.03],
   });
 
   const pillScale = activeAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.65, 1],
+    outputRange: [0.9, 1],
   });
 
   return (
     <Pressable
       style={styles.navTabItem}
       onPressIn={() => {
-        Animated.spring(pressScale, {
-          toValue: 0.9,
-          speed: 40,
-          bounciness: 0,
+        Animated.timing(pressScale, {
+          toValue: 0.95,
+          duration: 90,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }).start();
       }}
       onPressOut={() => {
-        Animated.spring(pressScale, {
+        Animated.timing(pressScale, {
           toValue: 1,
-          speed: 24,
-          bounciness: 8,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }).start();
       }}
@@ -113,131 +113,103 @@ AnimatedNavTabItem.displayName = 'AnimatedNavTabItem';
 interface BottomTabBarProps {
   activeTab: TabType;
   onSelectTab: (tab: TabType) => void;
-  onOpenManualTransaction: () => void;
+  onOpenTransactionSheet: () => void;
+  hideTransactionButton?: boolean;
   bottomInset: number;
 }
 
 export const BottomTabBar = React.memo<BottomTabBarProps>(({
   activeTab,
   onSelectTab,
-  onOpenManualTransaction,
+  onOpenTransactionSheet,
+  hideTransactionButton = false,
   bottomInset,
 }) => {
   const keyboardHeight = useKeyboardHeight();
   const [fabScale] = useState(() => new Animated.Value(1));
-  const [fabRotate] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     return () => {
       fabScale.stopAnimation();
-      fabRotate.stopAnimation();
     };
-  }, [fabScale, fabRotate]);
+  }, [fabScale]);
 
-  // Prevent Android adjustResize from pushing the floating nav bar up over search results
+  // Prevent Android adjustResize from pushing the floating nav bar up over inputs/results
   if (keyboardHeight > 0) return null;
-
-  const fabSpin = fabRotate.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '18deg'],
-  });
 
   return (
     <View
       pointerEvents="box-none"
       style={[styles.navBarWrapper, { paddingBottom: Math.max(bottomInset, 16) }]}
     >
+      {/* Floating Transaction Action Button (icon-only, REKA terracotta accent) */}
+      {!hideTransactionButton ? (
+        <View pointerEvents="box-none" style={styles.floatingActionRow}>
+          <Pressable
+            onPressIn={() => {
+              Animated.timing(fabScale, {
+                toValue: 0.95,
+                duration: 90,
+                easing: Easing.out(Easing.quad),
+                useNativeDriver: true,
+              }).start();
+            }}
+            onPressOut={() => {
+              Animated.timing(fabScale, {
+                toValue: 1,
+                duration: 130,
+                easing: Easing.out(Easing.quad),
+                useNativeDriver: true,
+              }).start();
+            }}
+            onPress={() => {
+              AppHaptics.light();
+              onOpenTransactionSheet();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="New transaction"
+          >
+            <Animated.View
+              style={[
+                styles.transactionFab,
+                { transform: [{ scale: fabScale }] },
+              ]}
+            >
+              <ArrowLeftRight size={22} color={Palette.white} strokeWidth={2.3} />
+            </Animated.View>
+          </Pressable>
+        </View>
+      ) : null}
+
       <View style={styles.navBar}>
         <AnimatedNavTabItem
-          label="Overview"
-          active={activeTab === 'overview'}
+          label="Tracker"
+          active={activeTab === 'tracker'}
           onPress={() => {
             AppHaptics.selection();
-            onSelectTab('overview');
+            onSelectTab('tracker');
           }}
-          renderIcon={(color) => <Layers size={20} color={color} />}
+          renderIcon={(color) => <BarChart3 size={21} color={color} />}
         />
 
         <AnimatedNavTabItem
-          label="Accounts"
-          active={activeTab === 'accounts'}
+          label="Home"
+          active={activeTab === 'home'}
           onPress={() => {
             AppHaptics.selection();
-            onSelectTab('accounts');
+            onSelectTab('home');
           }}
-          renderIcon={(color) => <CreditCard size={20} color={color} />}
-        />
-
-        {/* Center Primary Action: Tactile Spring FAB */}
-        <Pressable
-          onPressIn={() => {
-            Animated.parallel([
-              Animated.spring(fabScale, {
-                toValue: 0.89,
-                speed: 40,
-                bounciness: 0,
-                useNativeDriver: true,
-              }),
-              Animated.timing(fabRotate, {
-                toValue: 1,
-                duration: 110,
-                useNativeDriver: true,
-              }),
-            ]).start();
-          }}
-          onPressOut={() => {
-            Animated.parallel([
-              Animated.spring(fabScale, {
-                toValue: 1,
-                speed: 22,
-                bounciness: 10,
-                useNativeDriver: true,
-              }),
-              Animated.spring(fabRotate, {
-                toValue: 0,
-                speed: 22,
-                bounciness: 6,
-                useNativeDriver: true,
-              }),
-            ]).start();
-          }}
-          onPress={() => {
-            AppHaptics.light();
-            onOpenManualTransaction();
-          }}
-          accessibilityRole="button"
-          accessibilityLabel="Add transaction"
-        >
-          <Animated.View
-            style={[
-              styles.centerActionBtn,
-              { transform: [{ scale: fabScale }] },
-            ]}
-          >
-            <Animated.View style={{ transform: [{ rotate: fabSpin }] }}>
-              <Plus size={24} color={Palette.white} strokeWidth={2.5} />
-            </Animated.View>
-          </Animated.View>
-        </Pressable>
-
-        <AnimatedNavTabItem
-          label="History"
-          active={activeTab === 'history'}
-          onPress={() => {
-            AppHaptics.selection();
-            onSelectTab('history');
-          }}
-          renderIcon={(color) => <Receipt size={20} color={color} />}
+          renderIcon={(color) => <Home size={21} color={color} />}
         />
 
         <AnimatedNavTabItem
-          label="Analytics"
-          active={activeTab === 'analytics'}
+          label="Portfolio"
+          active={activeTab === 'portfolio'}
           onPress={() => {
             AppHaptics.selection();
-            onSelectTab('analytics');
+            onSelectTab('portfolio');
           }}
-          renderIcon={(color) => <TrendingUp size={20} color={color} />}
+          renderIcon={(color) => <Briefcase size={21} color={color} />}
         />
       </View>
     </View>
@@ -256,13 +228,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     backgroundColor: 'transparent',
   },
+  floatingActionRow: {
+    alignItems: 'flex-end',
+    marginBottom: 12,
+  },
+  transactionFab: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Palette.primary,
+    shadowColor: Palette.primary,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    elevation: 6,
+  },
   navBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'space-around',
     backgroundColor: Palette.white,
     borderRadius: 28,
-    paddingHorizontal: 8,
+    paddingHorizontal: 10,
     paddingVertical: 8,
     borderWidth: 1,
     borderColor: Palette.hairline,
@@ -283,7 +272,7 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
   },
   iconHolder: {
-    width: 40,
+    width: 48,
     height: 28,
     alignItems: 'center',
     justifyContent: 'center',
@@ -291,14 +280,14 @@ const styles = StyleSheet.create({
   },
   activeIconPill: {
     position: 'absolute',
-    width: 40,
+    width: 48,
     height: 28,
     borderRadius: 14,
     backgroundColor: Palette.tintExpense,
   },
   navTabLabel: {
     ...Typography.caption,
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '500',
     color: Palette.muted,
     marginTop: 2,
@@ -306,19 +295,5 @@ const styles = StyleSheet.create({
   navTabLabelActive: {
     color: Palette.primary,
     fontWeight: '700',
-  },
-  centerActionBtn: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: Palette.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: 4,
-    shadowColor: Palette.primary,
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 5,
   },
 });

@@ -4,6 +4,8 @@ import {
   AccountType,
   Wallet,
   Pocket,
+  InvestmentAssetType,
+  InvestmentAsset,
   Category,
   Transaction,
   TransactionItem,
@@ -22,7 +24,7 @@ import { ExtractedReceiptData } from '../services/receiptScanner';
 import { BillingCycleConfig } from '../utils/billingCycle';
 import { CategoryIconContext } from '../utils/categoryIconMatch';
 
-export type TabType = 'overview' | 'accounts' | 'history' | 'analytics';
+export type TabType = 'tracker' | 'home' | 'portfolio';
 export type FilterType = 'all' | 'expense' | 'income';
 export type ReturnModalType = 'none' | 'manual' | 'review' | 'statement' | 'accountDetail';
 
@@ -32,6 +34,8 @@ export {
   AccountType,
   Wallet,
   Pocket,
+  InvestmentAssetType,
+  InvestmentAsset,
   Category,
   Transaction,
   TransactionItem,

@@ -1,16 +1,16 @@
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
 import { Layers, ChevronRight } from 'lucide-react-native';
 import { Palette, Typography } from '../theme/tokens';
 import { AllocationPlan, CurrencyType } from '../types';
 import { formatCurrency } from '../utils/formatters';
 import { AppHaptics } from '../utils/haptics';
-import { ScalePressable } from './MotionPrimitives';
 
 interface AllocationPlanCardProps {
   plan: AllocationPlan;
   activeCurrency: CurrencyType;
   privacyMode: boolean;
+  isLast?: boolean;
   onPress: (plan: AllocationPlan) => void;
   onEdit?: (plan: AllocationPlan) => void;
 }
@@ -19,128 +19,102 @@ export const AllocationPlanCard = React.memo<AllocationPlanCardProps>(({
   plan,
   activeCurrency,
   privacyMode,
+  isLast = false,
   onPress,
   onEdit,
 }) => {
   const planCurrency = plan.currency || activeCurrency;
   const items = plan.items || [];
   const totalAmount = items.reduce((sum, it) => sum + (it.amount || 0), 0);
-  const itemCountLabel = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+  const bucketCountLabel = `${items.length} ${items.length === 1 ? 'bucket' : 'buckets'}`;
+  const subLabel = planCurrency === 'USD' ? `${bucketCountLabel} · USD` : bucketCountLabel;
 
   return (
-    <ScalePressable
-      style={styles.cardOuter}
-      contentStyle={styles.card}
-      scaleTo={0.975}
-      activeOpacity={0.94}
-      onPress={() => {
-        AppHaptics.light();
-        onPress(plan);
-      }}
-      onLongPress={
-        onEdit
-          ? () => {
-              AppHaptics.medium();
-              onEdit(plan);
-            }
-          : undefined
-      }
-      accessibilityRole="button"
-      accessibilityLabel={`${plan.title}, ${planCurrency}, ${itemCountLabel}`}
-      accessibilityHint={onEdit ? 'Tap to view breakdown, long press to edit' : 'Tap to view breakdown'}
-    >
-      {/* Tier 1: Icon + Title/Count (left) | Currency Pill + Chevron (right) */}
-      <View style={styles.topRow}>
-        <View style={styles.leftCol}>
-          <View style={styles.iconBox}>
-            <Layers size={19} color={Palette.white} />
-          </View>
-          <View style={styles.textCol}>
-            <Text style={styles.planTitle} numberOfLines={2}>
-              {plan.title}
-            </Text>
-            <Text style={styles.planSubtitle} numberOfLines={1}>
-              {itemCountLabel}
-            </Text>
-          </View>
+    <View>
+      <TouchableOpacity
+        style={styles.row}
+        activeOpacity={0.62}
+        onPress={() => {
+          AppHaptics.light();
+          onPress(plan);
+        }}
+        onLongPress={
+          onEdit
+            ? () => {
+                AppHaptics.medium();
+                onEdit(plan);
+              }
+            : undefined
+        }
+        accessibilityRole="button"
+        accessibilityLabel={`${plan.title}, ${bucketCountLabel}`}
+        accessibilityHint={onEdit ? 'Tap to view breakdown, long press to edit' : 'Tap to view breakdown'}
+      >
+        <View style={styles.iconCircle}>
+          <Layers size={18} color={Palette.primary} />
+        </View>
+
+        <View style={styles.textCol}>
+          <Text style={styles.title} numberOfLines={1}>
+            {plan.title}
+          </Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {subLabel}
+          </Text>
         </View>
 
         <View style={styles.rightCol}>
-          <View style={styles.currencyPill}>
-            <Text style={styles.currencyPillText}>{planCurrency}</Text>
-          </View>
-          <ChevronRight size={16} color={Palette.mutedSoft} />
+          <Text
+            style={styles.amount}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.78}
+          >
+            {formatCurrency(totalAmount, planCurrency, privacyMode)}
+          </Text>
+          <ChevronRight size={15} color={Palette.mutedSoft} style={styles.chevron} />
         </View>
-      </View>
-
-      {/* Tier 2: Total Allocated */}
-      <View style={styles.bottomRow}>
-        <Text style={styles.totalCaption}>Total</Text>
-        <Text
-          style={styles.totalAmount}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.75}
-        >
-          {formatCurrency(totalAmount, planCurrency, privacyMode)}
-        </Text>
-      </View>
-    </ScalePressable>
+      </TouchableOpacity>
+      {!isLast ? <View style={styles.insetDivider} /> : null}
+    </View>
   );
 });
 
 AllocationPlanCard.displayName = 'AllocationPlanCard';
 
 const styles = StyleSheet.create({
-  cardOuter: {
-    marginBottom: 12,
-  },
-  card: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    paddingHorizontal: 18,
-    paddingVertical: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  topRow: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    marginBottom: 16,
+    paddingVertical: 15,
+    minHeight: 68,
   },
-  leftCol: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    minWidth: 0,
-  },
-  iconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: Palette.primary,
+  iconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: Palette.tintExpense,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    marginRight: 14,
     flexShrink: 0,
   },
   textCol: {
     flex: 1,
     minWidth: 0,
+    paddingRight: 12,
     justifyContent: 'center',
   },
-  planTitle: {
+  title: {
     ...Typography.subheading,
-    fontSize: 15.5,
-    lineHeight: 21,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '600',
     color: Palette.ink,
   },
-  planSubtitle: {
+  subtitle: {
     ...Typography.caption,
-    fontSize: 12.5,
+    fontSize: 12,
     lineHeight: 16,
     fontWeight: '500',
     color: Palette.muted,
@@ -149,49 +123,27 @@ const styles = StyleSheet.create({
   rightCol: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    justifyContent: 'flex-end',
     flexShrink: 0,
+    maxWidth: '45%',
   },
-  currencyPill: {
-    height: 24,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-    backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  currencyPillText: {
-    ...Typography.code,
-    fontSize: 10.5,
-    lineHeight: 12,
-    fontWeight: '600',
-    color: Palette.bodyStrong,
-    includeFontPadding: false,
-  },
-  bottomRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-    paddingTop: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
-  },
-  totalCaption: {
-    ...Typography.label,
-    fontSize: 10.5,
-    color: Palette.muted,
-    flexShrink: 0,
-  },
-  totalAmount: {
+  amount: {
     ...Typography.mono,
-    fontSize: 17,
+    fontSize: 14,
+    lineHeight: 19,
     fontWeight: '700',
     color: Palette.ink,
-    flex: 1,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  chevron: {
+    marginLeft: 6,
+    flexShrink: 0,
+  },
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginLeft: 54,
   },
 });

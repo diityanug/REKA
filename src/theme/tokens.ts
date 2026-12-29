@@ -7,6 +7,7 @@ export const Palette = {
   primaryActive: '#913A21',
   primaryDisabled: '#E6DFD8',
   accentTeal: '#0F766E',       // Deep Sage / Balance / Income
+  accentBlue: '#1D4ED8',       // Deep Cobalt / Cashflow / Info
   accentAmber: '#9A4409',      // Deep Ochre / Warning / Pending
   success: '#167A37',          // Positive cashflow
   error: '#B91C1C',            // Expense alert
@@ -44,17 +45,6 @@ export const Palette = {
   tintWarningBorder: '#FCE8B2',
   tintInfo: '#EDF5FF',
   tintInfoBorder: '#D0E4FF',
-};
-
-// Spacing scale (4pt grid) — keeps padding consistent across screens
-export const Spacing = {
-  xs: 4,
-  sm: 8,
-  md: 12,
-  lg: 16,
-  xl: 20,
-  xxl: 24,
-  xxxl: 32,
 };
 
 // Editorial 3-Voice Typography Families (loaded via expo-font multi-face in App.tsx)

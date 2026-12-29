@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Wallet,
   Pocket,
+  InvestmentAsset,
   Transaction,
   Category,
   AllocationPlan,
@@ -40,7 +41,6 @@ import {
   updateTransactionsMerchantBatch,
   updateTransactionImageUri,
   recordLentRepayment,
-  getLentRepayments,
   RecordLentRepaymentParams,
   transferFunds,
   updateTransferFunds,
@@ -55,6 +55,16 @@ import {
   saveAllocationPlans,
   getDailyRoutines,
   saveDailyRoutines,
+  getInvestmentAssets,
+  saveInvestmentAsset,
+  deleteInvestmentAsset,
+  executeInvestmentTrade,
+  createAndBuyInvestmentAsset,
+  SaveInvestmentAssetInput,
+  ExecuteInvestmentTradeParams,
+  ExecuteInvestmentTradeResult,
+  CreateAndBuyInvestmentParams,
+  CreateAndBuyInvestmentResult,
   runRoutineBundle,
   RunRoutineItemInput,
   exportAllData,
@@ -81,6 +91,7 @@ import {
   shiftPeriodKey,
 } from '../utils/billingCycle';
 import { getLiveExchangeRate, ExchangeRateResult } from '../services/currencyService';
+import { DEFAULT_FX_RATES_TO_IDR } from '../constants/currencies';
 import {
   getLockSettings,
   checkBiometricCapabilities,
@@ -289,6 +300,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     USD: [],
   });
   const [dailyRoutines, setDailyRoutines] = useState<RoutineBundle[]>([]);
+  const [investmentAssets, setInvestmentAssets] = useState<InvestmentAsset[]>([]);
   const [monthlyBudgetsMap, setMonthlyBudgetsMap] = useState<Record<CurrencyType, number>>({
     IDR: 0,
     USD: 0,
@@ -302,7 +314,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   const [billingCycle, setBillingCycle] = useState<BillingCycleConfig>(DEFAULT_BILLING_CYCLE);
   const [loading, setLoading] = useState<boolean>(true);
   const [initialAppReady, setInitialAppReady] = useState<boolean>(false);
-  const [activeCurrency, setActiveCurrency] = useState<CurrencyType>('IDR');
+  const [activeCurrency] = useState<CurrencyType>('IDR');
 
   // Unified Period State across Overview & Analytics (respects Payday Cycle & live date rollover)
   const { todayStr } = useCurrentDate();
@@ -361,14 +373,16 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     [selectedMonth, currentPeriodKey]
   );
 
-  // Live exchange rate & status info for cross-currency transfers & analytics
+  // Live exchange rate & status info for cross-currency transfers, US investments & FX holdings
   const [exchangeRate, setExchangeRate] = useState<number>(16000);
   const [exchangeRateInfo, setExchangeRateInfo] = useState<ExchangeRateResult>({
     rate: 16000,
+    ratesToIdr: { ...DEFAULT_FX_RATES_TO_IDR },
     lastUpdated: '',
     isLive: false,
     fromCache: true,
   });
+  const fxRatesToIdr = exchangeRateInfo.ratesToIdr;
 
   // App Lock & Biometrics security settings
   const [lockSettingsLoaded, setLockSettingsLoaded] = useState<boolean>(false);
@@ -455,6 +469,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         idrPlans,
         usdPlans,
         fetchedRoutines,
+        fetchedInvestments,
       ] = await Promise.all([
         getWallets(),
         getPockets(),
@@ -467,6 +482,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         getAllocationPlans('IDR'),
         getAllocationPlans('USD'),
         getDailyRoutines(),
+        getInvestmentAssets(),
       ]);
       if (reqSeq !== loadSeqRef.current) return;
       setWallets(wList);
@@ -483,6 +499,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       dailyRoutinesRef.current = cleanRoutines;
       setAllocationPlansMap(nextPlansMap);
       setDailyRoutines(cleanRoutines);
+      setInvestmentAssets(fetchedInvestments);
 
       // Load cached exchange rate first for instant render, then refresh in background
       const rateResult = await getLiveExchangeRate(false);
@@ -532,36 +549,28 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     };
   }, [budgetMonthKey, loadData]);
 
-  // Active currency wallets & total balance
-  const currencyWallets = useMemo(() => {
-    return wallets.filter((w) => w.currency === activeCurrency);
-  }, [wallets, activeCurrency]);
-
-  const totalBalance = useMemo(() => {
-    const sum = currencyWallets.reduce((acc, w) => acc + w.balance, 0);
-    return roundCurrencyAmount(sum, activeCurrency);
-  }, [currencyWallets, activeCurrency]);
-
-  // Outstanding lent money summary (unsettled or partial receivables across all dates)
+  // Outstanding lent money summary (unsettled or partial receivables unified in IDR)
   const outstandingLentSummary = useMemo(() => {
+    const safeRate = Number.isFinite(exchangeRate) && exchangeRate > 0 ? exchangeRate : 16000;
     const lentTxs = transactions.filter(
       (tx) =>
         tx.isLent &&
         tx.type === 'expense' &&
-        tx.currency === activeCurrency &&
         tx.lentStatus !== 'settled'
     );
     const rawOutstanding = lentTxs.reduce((acc, tx) => {
       const repaid = tx.lentRepaidAmount || 0;
-      return acc + Math.max(0, tx.amount - repaid);
+      const remaining = Math.max(0, tx.amount - repaid);
+      const txRate = tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : safeRate;
+      return acc + (tx.currency === 'USD' ? remaining * txRate : remaining);
     }, 0);
-    const totalOutstanding = roundCurrencyAmount(rawOutstanding, activeCurrency);
+    const totalOutstanding = roundCurrencyAmount(rawOutstanding, 'IDR');
     return {
       count: lentTxs.length,
       totalOutstanding,
       transactions: lentTxs,
     };
-  }, [transactions, activeCurrency]);
+  }, [transactions, exchangeRate]);
 
   // Funds in an account that have not been assigned to a pocket yet
   const getUnallocated = useCallback(
@@ -717,12 +726,13 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     if (!Number.isFinite(rate) || rate <= 5000 || rate >= 100000) return;
     const roundedRate = Math.round(rate);
     setExchangeRate(roundedRate);
-    setExchangeRateInfo({
+    setExchangeRateInfo((prev) => ({
       rate: roundedRate,
+      ratesToIdr: { ...prev.ratesToIdr, USD: roundedRate },
       lastUpdated: '',
       isLive: false,
       fromCache: true,
-    });
+    }));
     try {
       await setSetting('usd_idr_rate', String(roundedRate));
       // Clear cached live timestamp so manual overrides are never misreported as live API rates
@@ -774,7 +784,6 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
           accountNumber: params.accountNumber.trim(),
           cardSkin: (params.cardSkin || '').trim(),
         });
-        setActiveCurrency(params.currency);
         await loadData();
         AppHaptics.success();
         return createdId;
@@ -1350,15 +1359,23 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
 
   const handleDeleteTransaction = useCallback(
     (tx: Transaction, onDeleted?: () => void) => {
+      const isInvestmentTrade = Boolean(tx.investmentAssetId);
       const isTransfer =
-        isReservedTransferCategory(tx.category) ||
-        tx.paymentMethod === 'Transfer' ||
-        Boolean(tx.transferPairId);
+        !isInvestmentTrade &&
+        (isReservedTransferCategory(tx.category) ||
+          tx.paymentMethod === 'Transfer' ||
+          Boolean(tx.transferPairId));
 
-      const alertTitle = isTransfer ? 'Delete Transfer' : 'Delete Transaction';
-      const alertMessage = isTransfer
-        ? `Delete this transfer record? The amount will be reversed for both source and destination accounts.`
-        : `Delete transaction from "${tx.merchantName}"? The amount will be reverted to your balance.`;
+      const alertTitle = isInvestmentTrade
+        ? 'Delete Investment Entry'
+        : isTransfer
+          ? 'Delete Transfer'
+          : 'Delete Transaction';
+      const alertMessage = isInvestmentTrade
+        ? `Delete "${tx.merchantName}"? Your wallet balance will be reverted, but the investment asset's cost basis, quantity, and current value will NOT automatically roll back.`
+        : isTransfer
+          ? `Delete this transfer record? The amount will be reversed for both source and destination accounts.`
+          : `Delete transaction from "${tx.merchantName}"? The amount will be reverted to your balance.`;
 
       showAlert(
         alertTitle,
@@ -1380,7 +1397,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
             },
           },
         ],
-        'confirm'
+        isInvestmentTrade ? 'warning' : 'confirm'
       );
     },
     [showAlert, loadData]
@@ -1389,9 +1406,15 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   const handleDeleteTransactionsBatch = useCallback(
     (ids: string[], onDeleted?: () => void) => {
       if (!ids || ids.length === 0) return;
+      const idSet = new Set(ids);
+      const hasInvestmentTrade = transactions.some(
+        (tx) => idSet.has(tx.id) && Boolean(tx.investmentAssetId)
+      );
       showAlert(
         `Delete ${ids.length} Transaction${ids.length > 1 ? 's' : ''}?`,
-        'This will restore all corresponding account balances and cannot be undone.',
+        hasInvestmentTrade
+          ? 'Account balances will be restored. Some selected entries are investment trades — their asset cost basis, quantity, and value will NOT automatically roll back.'
+          : 'This will restore all corresponding account balances and cannot be undone.',
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -1426,10 +1449,10 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
             },
           },
         ],
-        'confirm'
+        hasInvestmentTrade ? 'warning' : 'confirm'
       );
     },
-    [showAlert, loadData]
+    [showAlert, loadData, transactions]
   );
 
   const handleBatchRenameMerchant = useCallback(
@@ -1481,25 +1504,6 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       }
     },
     [showAlert, loadData]
-  );
-
-  const getLentAuditTrail = useCallback(async (parentTxId: string): Promise<Transaction[]> => {
-    return await getLentRepayments(parentTxId);
-  }, []);
-
-  const handleSaveBudget = useCallback(
-    async (amount: number) => {
-      try {
-        AppHaptics.heavy();
-        await clearAndSetMonthlyBudget(amount, activeCurrency, budgetMonthKey);
-        setCategoryBudgetsMap((prev) => ({ ...prev, [activeCurrency]: {} }));
-        setMonthlyBudgetsMap((prev) => ({ ...prev, [activeCurrency]: amount }));
-        AppHaptics.success();
-      } catch (err: any) {
-        showAlert('Error', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
-      }
-    },
-    [activeCurrency, budgetMonthKey, showAlert]
   );
 
   const handleSaveCategoryBudgets = useCallback(
@@ -1858,6 +1862,88 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     [handleReloadLockSettings, showAlert]
   );
 
+  const handleSaveInvestmentAsset = useCallback(
+    async (input: SaveInvestmentAssetInput): Promise<boolean> => {
+      try {
+        await saveInvestmentAsset(input);
+        await loadData();
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        return false;
+      }
+    },
+    [loadData, showAlert]
+  );
+
+  const handleDeleteInvestmentAsset = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        await deleteInvestmentAsset(id);
+        await loadData();
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        return false;
+      }
+    },
+    [loadData, showAlert]
+  );
+
+  const handleExecuteInvestmentTrade = useCallback(
+    async (params: ExecuteInvestmentTradeParams): Promise<ExecuteInvestmentTradeResult | null> => {
+      try {
+        const result = await executeInvestmentTrade(params);
+        await loadData();
+        AppHaptics.success();
+        return result;
+      } catch (err: any) {
+        if (err instanceof InsufficientFundsError) {
+          const w = wallets.find((item) => item.id === params.walletId);
+          const curr = w?.currency || activeCurrency;
+          showAlert(
+            'Not Enough Funds',
+            `Only ${formatCurrency(err.available, curr, privacyMode)} is available in this account.`,
+            undefined,
+            'warning'
+          );
+        } else {
+          showAlert('Trade Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        }
+        return null;
+      }
+    },
+    [loadData, showAlert, wallets, activeCurrency, privacyMode]
+  );
+
+  const handleCreateAndBuyInvestment = useCallback(
+    async (params: CreateAndBuyInvestmentParams): Promise<CreateAndBuyInvestmentResult | null> => {
+      try {
+        const result = await createAndBuyInvestmentAsset(params);
+        await loadData();
+        AppHaptics.success();
+        return result;
+      } catch (err: any) {
+        if (err instanceof InsufficientFundsError) {
+          const w = wallets.find((item) => item.id === params.walletId);
+          const curr = w?.currency || activeCurrency;
+          showAlert(
+            'Not Enough Funds',
+            `Only ${formatCurrency(err.available, curr, privacyMode)} is available in this account.`,
+            undefined,
+            'warning'
+          );
+        } else {
+          showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        }
+        return null;
+      }
+    },
+    [loadData, showAlert, wallets, activeCurrency, privacyMode]
+  );
+
   const handleExportStatementPdf = useCallback(
     async (month?: string): Promise<string> => {
       const targetMonth = month || selectedMonth;
@@ -1880,6 +1966,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     categories,
     allocationPlans,
     dailyRoutines,
+    investmentAssets,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -1887,16 +1974,15 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     loading,
     initialAppReady,
     activeCurrency,
-    setActiveCurrency,
     selectedMonth,
     setSelectedMonth,
     budgetMonthKey,
     exchangeRate,
     exchangeRateInfo,
+    fxRatesToIdr,
     lockSettingsLoaded,
     lockSettings,
     biometricCaps,
-    totalBalance,
     outstandingLentSummary,
     getUnallocated,
     availableMonths,
@@ -1926,16 +2012,12 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteTransactionsBatch,
     handleBatchRenameMerchant,
     handleRecordLentRepayment,
-    getLentAuditTrail,
-    handleSaveBudget,
     handleSaveCategoryBudgets,
     handleCopyPrevMonthBudgets,
     handleRemoveBudget,
     handleSaveBillingCycle,
     handleUpdateTransactionImage,
-    handleSaveExchangeRate,
     handleRefreshExchangeRate,
-    handleReloadLockSettings,
     handleToggleAppLock,
     handleToggleBiometrics,
     checkPreRestoreSnapshot,
@@ -1947,6 +2029,10 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleSaveRoutine,
     handleDeleteRoutine,
     handleRunRoutine,
+    handleSaveInvestmentAsset,
+    handleDeleteInvestmentAsset,
+    handleExecuteInvestmentTrade,
+    handleCreateAndBuyInvestment,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,
@@ -1959,6 +2045,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     categories,
     allocationPlans,
     dailyRoutines,
+    investmentAssets,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -1970,10 +2057,10 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     budgetMonthKey,
     exchangeRate,
     exchangeRateInfo,
+    fxRatesToIdr,
     lockSettingsLoaded,
     lockSettings,
     biometricCaps,
-    totalBalance,
     outstandingLentSummary,
     getUnallocated,
     availableMonths,
@@ -2003,16 +2090,12 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteTransactionsBatch,
     handleBatchRenameMerchant,
     handleRecordLentRepayment,
-    getLentAuditTrail,
-    handleSaveBudget,
     handleSaveCategoryBudgets,
     handleCopyPrevMonthBudgets,
     handleRemoveBudget,
     handleSaveBillingCycle,
     handleUpdateTransactionImage,
-    handleSaveExchangeRate,
     handleRefreshExchangeRate,
-    handleReloadLockSettings,
     handleToggleAppLock,
     handleToggleBiometrics,
     checkPreRestoreSnapshot,
@@ -2024,6 +2107,10 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleSaveRoutine,
     handleDeleteRoutine,
     handleRunRoutine,
+    handleSaveInvestmentAsset,
+    handleDeleteInvestmentAsset,
+    handleExecuteInvestmentTrade,
+    handleCreateAndBuyInvestment,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,

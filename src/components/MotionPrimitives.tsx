@@ -8,43 +8,29 @@ import {
   PressableProps,
   StyleProp,
   StyleSheet,
-  UIManager,
   View,
   ViewStyle,
 } from 'react-native';
+import { ChevronDown } from 'lucide-react-native';
 import { Palette } from '../theme/tokens';
 
-// Enable LayoutAnimation on Android Old Architecture (no-op on New Architecture)
-if (
-  Platform.OS === 'android' &&
-  UIManager.setLayoutAnimationEnabledExperimental &&
-  !(global as { nativeFabricUIManager?: unknown }).nativeFabricUIManager
-) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
-
 /**
- * Triggers a smooth, subtle spring layout transition for expand/collapse blocks.
+ * Triggers a gentle, non-flashing layout adjustment on iOS.
+ * On Android (New Architecture / Fabric), LayoutAnimation create/delete opacity
+ * causes sibling views and ScrollViews to blink, so it is safely bypassed there.
  */
 export function triggerSmoothLayout() {
+  if (Platform.OS !== 'ios') return;
   LayoutAnimation.configureNext({
-    duration: 220,
-    create: {
-      type: LayoutAnimation.Types.easeInEaseOut,
-      property: LayoutAnimation.Properties.opacity,
-    },
+    duration: 180,
     update: {
       type: LayoutAnimation.Types.easeInEaseOut,
-    },
-    delete: {
-      type: LayoutAnimation.Types.easeInEaseOut,
-      property: LayoutAnimation.Properties.opacity,
     },
   });
 }
 
 /**
- * Tactile native-driver spring-scale pressable for cards, tiles, and buttons.
+ * Calm, non-bouncy native-driver pressable for cards, tiles, and buttons.
  */
 interface ScalePressableProps extends Omit<PressableProps, 'style'> {
   style?: StyleProp<ViewStyle>;
@@ -58,8 +44,8 @@ interface ScalePressableProps extends Omit<PressableProps, 'style'> {
 export const ScalePressable: React.FC<ScalePressableProps> = ({
   style,
   contentStyle,
-  scaleTo = 0.975,
-  activeOpacity = 0.92,
+  scaleTo = 0.985,
+  activeOpacity = 0.94,
   pressDelay = 50,
   disabled,
   onPressIn,
@@ -82,15 +68,16 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
       scaleAnim.stopAnimation();
       opacityAnim.stopAnimation();
       Animated.parallel([
-        Animated.spring(scaleAnim, {
+        Animated.timing(scaleAnim, {
           toValue: 1,
-          speed: 26,
-          bounciness: 5,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
         Animated.timing(opacityAnim, {
           toValue: 1,
-          duration: 140,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start();
@@ -118,15 +105,16 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
     scaleAnim.stopAnimation();
     opacityAnim.stopAnimation();
     Animated.parallel([
-      Animated.spring(scaleAnim, {
+      Animated.timing(scaleAnim, {
         toValue: scaleTo,
-        speed: 44,
-        bounciness: 0,
+        duration: 90,
+        easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }),
       Animated.timing(opacityAnim, {
         toValue: activeOpacity,
-        duration: 70,
+        duration: 90,
+        easing: Easing.out(Easing.quad),
         useNativeDriver: true,
       }),
     ]).start();
@@ -154,15 +142,16 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
     if (didShrinkRef.current) {
       didShrinkRef.current = false;
       Animated.parallel([
-        Animated.spring(scaleAnim, {
+        Animated.timing(scaleAnim, {
           toValue: 1,
-          speed: 26,
-          bounciness: 5,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
         Animated.timing(opacityAnim, {
           toValue: 1,
-          duration: 140,
+          duration: 130,
+          easing: Easing.out(Easing.quad),
           useNativeDriver: true,
         }),
       ]).start();
@@ -194,130 +183,100 @@ export const ScalePressable: React.FC<ScalePressableProps> = ({
 };
 
 /**
- * Persistent tab screen container with silky native-driver cross-fade & subtle directional glide.
- * Keeps mounted tab scroll state intact while hiding inactive tabs cleanly.
+ * Persistent tab screen container with calm, zero-flash cross-dissolve.
+ * The outgoing tab stays fully opaque underneath while the incoming tab gently
+ * fades in on top, guaranteeing zero brightness dip, zero blank frame, and no
+ * Android hardware-layer allocation flicker.
  */
 interface AnimatedTabPaneProps {
   active: boolean;
-  /** +1 when navigating to a tab on the right, -1 when navigating to a tab on the left */
+  /** Retained for call-site compatibility (+1 right, -1 left, 0 initial). */
   direction: number;
   children: React.ReactNode;
 }
+
+const TAB_FADE_MS = 180;
 
 export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
   active,
   direction,
   children,
 }) => {
-  // On lazy first visit (direction !== 0), start slightly offset + transparent so first tab switch also animates smoothly
   const [progress] = useState(() => new Animated.Value(active && direction === 0 ? 1 : 0));
-  const [slideOffset] = useState(
-    () => new Animated.Value(active && direction !== 0 ? (direction > 0 ? 14 : -14) : 0)
-  );
   const [renderVisible, setRenderVisible] = useState<boolean>(active);
   const [prevActive, setPrevActive] = useState<boolean>(active);
-  const [transitionDir, setTransitionDir] = useState<number>(direction);
-  const [isTransitioning, setIsTransitioning] = useState<boolean>(active && direction !== 0);
   const wasActiveRef = useRef<boolean>(active && direction === 0);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   if (active !== prevActive) {
     setPrevActive(active);
-    setTransitionDir(direction);
-    setIsTransitioning(true);
     if (active && !renderVisible) {
       setRenderVisible(true);
     }
   }
 
   useEffect(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+
     if (active === wasActiveRef.current) return;
     wasActiveRef.current = active;
 
     progress.stopAnimation();
-    slideOffset.stopAnimation();
-
-    let cancelled = false;
-    let activeAnim: Animated.CompositeAnimation | null = null;
-    let rafId: number | null = null;
 
     if (active) {
-      slideOffset.setValue(transitionDir === 0 ? 0 : transitionDir > 0 ? 14 : -14);
-      progress.setValue(0);
-      rafId = requestAnimationFrame(() => {
-        if (cancelled || !wasActiveRef.current) return;
-        activeAnim = Animated.parallel([
-          Animated.timing(progress, {
-            toValue: 1,
-            duration: 215,
-            easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-            useNativeDriver: true,
-          }),
-          Animated.timing(slideOffset, {
-            toValue: 0,
-            duration: 235,
-            easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-            useNativeDriver: true,
-          }),
-        ]);
-        activeAnim.start(({ finished }) => {
-          if (finished && !cancelled && wasActiveRef.current) {
-            setIsTransitioning(false);
-          }
-        });
+      const enterAnim = Animated.timing(progress, {
+        toValue: 1,
+        duration: TAB_FADE_MS,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
       });
-    } else {
-      const exitTargetX = transitionDir === 0 ? 0 : transitionDir > 0 ? -10 : 10;
-      rafId = requestAnimationFrame(() => {
-        if (cancelled || wasActiveRef.current) return;
-        activeAnim = Animated.parallel([
-          Animated.timing(progress, {
-            toValue: 0,
-            duration: 160,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-          Animated.timing(slideOffset, {
-            toValue: exitTargetX,
-            duration: 170,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }),
-        ]);
-        activeAnim.start(({ finished }) => {
-          if (finished && !cancelled && !wasActiveRef.current) {
-            setIsTransitioning(false);
-            setRenderVisible(false);
-          }
-        });
-      });
+      enterAnim.start();
+      return () => {
+        enterAnim.stop();
+      };
     }
 
-    return () => {
-      cancelled = true;
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
+    // Keep the outgoing tab solid underneath while the incoming tab fades in on top,
+    // then quietly hide and reset progress to 0 offscreen.
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      if (!wasActiveRef.current) {
+        setRenderVisible(false);
+        progress.setValue(0);
       }
-      if (activeAnim) {
-        activeAnim.stop();
+    }, TAB_FADE_MS + 24);
+
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
       }
     };
-  }, [active, transitionDir, progress, slideOffset]);
+  }, [active, progress]);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimerRef.current) {
+        clearTimeout(hideTimerRef.current);
+      }
+      progress.stopAnimation();
+    };
+  }, [progress]);
 
   return (
     <Animated.View
       pointerEvents={active ? 'auto' : 'none'}
       accessibilityElementsHidden={!active}
       importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-      needsOffscreenAlphaCompositing={isTransitioning}
-      renderToHardwareTextureAndroid={isTransitioning}
-      shouldRasterizeIOS={isTransitioning}
       style={[
         styles.tabPaneBase,
         !renderVisible && styles.tabPaneHidden,
         {
           zIndex: active ? 2 : renderVisible ? 1 : 0,
           opacity: progress,
-          transform: [{ translateX: slideOffset }],
         },
       ]}
     >
@@ -327,7 +286,7 @@ export const AnimatedTabPane: React.FC<AnimatedTabPaneProps> = ({
 };
 
 /**
- * Smooth animated horizontal progress bar (0..100%) using GPU-friendly transform.
+ * Smooth animated horizontal progress bar (0..100%).
  */
 interface AnimatedProgressBarProps {
   percentage: number;
@@ -352,8 +311,8 @@ export const AnimatedProgressBar: React.FC<AnimatedProgressBarProps> = ({
   useEffect(() => {
     const animation = Animated.timing(animWidth, {
       toValue: clamped,
-      duration: 320,
-      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     });
     animation.start();
@@ -390,8 +349,7 @@ export const AnimatedProgressBar: React.FC<AnimatedProgressBarProps> = ({
 };
 
 /**
- * Subtle fade + micro-lift container triggered whenever `transitionKey` changes
- * (ideal for month switches, currency switches, and chart mode toggles).
+ * Stable zero-flash container for chart and mode switches (avoids opacity-0 blink).
  */
 interface FadeSlideSwitchProps {
   transitionKey: string | number;
@@ -402,54 +360,15 @@ interface FadeSlideSwitchProps {
 }
 
 export const FadeSlideSwitch: React.FC<FadeSlideSwitchProps> = ({
-  transitionKey,
-  offsetY = 6,
-  duration = 190,
   style,
   children,
 }) => {
-  const [anim] = useState(() => new Animated.Value(1));
-  const prevKeyRef = useRef(transitionKey);
-
-  useEffect(() => {
-    if (prevKeyRef.current === transitionKey) return;
-    prevKeyRef.current = transitionKey;
-    anim.setValue(0);
-    const animation = Animated.timing(anim, {
-      toValue: 1,
-      duration,
-      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-      useNativeDriver: true,
-    });
-    animation.start();
-    return () => {
-      animation.stop();
-    };
-  }, [transitionKey, duration, anim]);
-
-  const translateY = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [offsetY, 0],
-  });
-
-  return (
-    <Animated.View
-      style={[
-        style,
-        {
-          opacity: anim,
-          transform: [{ translateY }],
-        },
-      ]}
-    >
-      {children}
-    </Animated.View>
-  );
+  return <View style={style}>{children}</View>;
 };
 
 /**
- * Staggered entrance animation (fade + gentle upward glide) for modal sections.
- * Replays smoothly whenever `visible` flips to `true`.
+ * Calm immediate container for modal sections (avoids delayed blank-then-pop reveal
+ * inside sheets that already have their own slide entrance).
  */
 interface StaggeredRevealProps {
   visible: boolean;
@@ -463,38 +382,48 @@ interface StaggeredRevealProps {
 }
 
 export const StaggeredReveal: React.FC<StaggeredRevealProps> = ({
-  visible,
-  index = 0,
-  delayStep = 45,
-  baseDelay = 40,
-  offsetY = 14,
-  duration = 260,
+  style,
+  children,
+}) => {
+  return <View style={style}>{children}</View>;
+};
+
+/**
+ * Gentle native-driver reveal for newly mounted inline drawers and sub-panels.
+ * Starts softly visible (0.35 -> 1) without scale distortion or opacity-0 flashes.
+ */
+interface AnimatedDisclosureProps {
+  offsetY?: number;
+  duration?: number;
+  style?: StyleProp<ViewStyle>;
+  children: React.ReactNode;
+}
+
+export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
+  offsetY = -3,
+  duration = 160,
   style,
   children,
 }) => {
   const [anim] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    if (!visible) {
-      anim.stopAnimation();
-      anim.setValue(0);
-      return;
-    }
-    anim.setValue(0);
-    const delay = Math.max(0, baseDelay + index * delayStep);
     const animation = Animated.timing(anim, {
       toValue: 1,
       duration,
-      delay,
-      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
+      easing: Easing.out(Easing.quad),
       useNativeDriver: true,
     });
     animation.start();
     return () => {
       animation.stop();
     };
-  }, [visible, index, delayStep, baseDelay, duration, anim]);
+  }, [duration, anim]);
 
+  const opacity = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.35, 1],
+  });
   const translateY = anim.interpolate({
     inputRange: [0, 1],
     outputRange: [offsetY, 0],
@@ -505,7 +434,7 @@ export const StaggeredReveal: React.FC<StaggeredRevealProps> = ({
       style={[
         style,
         {
-          opacity: anim,
+          opacity,
           transform: [{ translateY }],
         },
       ]}
@@ -516,57 +445,134 @@ export const StaggeredReveal: React.FC<StaggeredRevealProps> = ({
 };
 
 /**
- * Smooth native-driver reveal for inline expanded drawers, edit cards, and sub-panels.
+ * Calm native-driver 180-degree rotating chevron for disclosures & dropdown toggles.
  */
-interface AnimatedDisclosureProps {
-  offsetY?: number;
-  duration?: number;
-  style?: StyleProp<ViewStyle>;
+interface AnimatedChevronProps {
+  open: boolean;
+  size?: number;
+  color?: string;
+  strokeWidth?: number;
+}
+
+export const AnimatedChevron: React.FC<AnimatedChevronProps> = ({
+  open,
+  size = 16,
+  color = Palette.muted,
+  strokeWidth = 2,
+}) => {
+  const [anim] = useState(() => new Animated.Value(open ? 1 : 0));
+
+  useEffect(() => {
+    anim.stopAnimation();
+    Animated.timing(anim, {
+      toValue: open ? 1 : 0,
+      duration: 190,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+    return () => {
+      anim.stopAnimation();
+    };
+  }, [open, anim]);
+
+  const rotate = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0deg', '180deg'],
+  });
+
+  return (
+    <Animated.View style={{ transform: [{ rotate }] }}>
+      <ChevronDown size={size} color={color} strokeWidth={strokeWidth} />
+    </Animated.View>
+  );
+};
+
+/**
+ * Smooth height + opacity accordion drawer for inline row expansions (e.g. Pocket actions).
+ * Glides smoothly on BOTH open and close across Android & iOS without opacity-pop or snap-unmount flashes.
+ */
+interface CollapsibleDrawerProps {
+  open: boolean;
+  estimatedHeight?: number;
+  durationOpen?: number;
+  durationClose?: number;
   children: React.ReactNode;
 }
 
-export const AnimatedDisclosure: React.FC<AnimatedDisclosureProps> = ({
-  offsetY = -8,
-  duration = 210,
-  style,
+export const CollapsibleDrawer: React.FC<CollapsibleDrawerProps> = ({
+  open,
+  estimatedHeight = 56,
+  durationOpen = 200,
+  durationClose = 165,
   children,
 }) => {
-  const [anim] = useState(() => new Animated.Value(0));
+  const [shouldRender, setShouldRender] = useState<boolean>(open);
+  const [measuredHeight, setMeasuredHeight] = useState<number>(estimatedHeight);
+  const [progress] = useState(() => new Animated.Value(open ? 1 : 0));
+  const openRef = useRef<boolean>(open);
+  const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+
+  if (open && !shouldRender) {
+    setShouldRender(true);
+  }
 
   useEffect(() => {
-    anim.setValue(0);
-    const animation = Animated.timing(anim, {
-      toValue: 1,
-      duration,
-      easing: Easing.bezier(0.2, 0.85, 0.25, 1),
-      useNativeDriver: true,
+    openRef.current = open;
+    activeAnimRef.current?.stop();
+    const anim = Animated.timing(progress, {
+      toValue: open ? 1 : 0,
+      duration: open ? durationOpen : durationClose,
+      easing: open ? Easing.out(Easing.cubic) : Easing.inOut(Easing.cubic),
+      useNativeDriver: false,
     });
-    animation.start();
+    activeAnimRef.current = anim;
+    anim.start(({ finished }) => {
+      if (activeAnimRef.current === anim) {
+        activeAnimRef.current = null;
+      }
+      if (finished && !openRef.current) {
+        setShouldRender(false);
+      }
+    });
     return () => {
-      animation.stop();
+      anim.stop();
     };
-  }, [duration, anim]);
+  }, [open, durationOpen, durationClose, progress]);
 
-  const translateY = anim.interpolate({
+  useEffect(() => {
+    return () => {
+      activeAnimRef.current?.stop();
+      progress.stopAnimation();
+    };
+  }, [progress]);
+
+  if (!shouldRender) return null;
+
+  const height = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [offsetY, 0],
+    outputRange: [0, measuredHeight],
   });
-  const scale = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0.985, 1],
+  const opacity = progress.interpolate({
+    inputRange: [0, 0.35, 1],
+    outputRange: [0, 0.72, 1],
   });
 
   return (
     <Animated.View
-      style={[
-        style,
-        {
-          opacity: anim,
-          transform: [{ translateY }, { scale }],
-        },
-      ]}
+      pointerEvents={open ? 'auto' : 'none'}
+      style={[styles.collapsibleOuter, { height, opacity }]}
     >
-      {children}
+      <View
+        style={styles.collapsibleInner}
+        onLayout={(e) => {
+          const nextH = Math.ceil(e.nativeEvent.layout.height);
+          if (nextH > 0 && Math.abs(nextH - measuredHeight) > 1) {
+            setMeasuredHeight(nextH);
+          }
+        }}
+      >
+        {children}
+      </View>
     </Animated.View>
   );
 };
@@ -589,5 +595,14 @@ const styles = StyleSheet.create({
   },
   progressFill: {
     height: '100%',
+  },
+  collapsibleOuter: {
+    overflow: 'hidden',
+  },
+  collapsibleInner: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
   },
 });

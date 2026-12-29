@@ -207,10 +207,6 @@ export const OverlayProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 };
 
-export function useIsInsideSheet(): boolean {
-  return useContext(SheetDepthContext);
-}
-
 /**
  * Registers an in-app overlay layer for deterministic LIFO z-ordering and
  * Android hardware back-button handling without stacking native `<Modal>` views.

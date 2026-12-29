@@ -311,7 +311,7 @@ export const ManageAccountOrderModal: React.FC<ManageAccountOrderModalProps> = (
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.hintText}>
-          Touch and drag the grip icon up or down to reorder. Changes are saved automatically.
+          Drag to reorder · Auto-saved
         </Text>
 
         <View style={[styles.listContainer, { height: renderIds.length * ROW_STRIDE }]}>

@@ -12,18 +12,17 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Plus,
   Check,
-  FolderTree,
   Calendar,
+  Clock,
   Building2,
   Smartphone,
   Banknote,
   TrendingUp,
   CreditCard,
   Layers,
-  ChevronDown,
-  ChevronUp,
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
+import { resolveCardSkin } from '../../constants/cardSkins';
 import { Palette, Typography } from '../../theme/tokens';
 import {
   Wallet,
@@ -40,11 +39,17 @@ import { formatCurrency, parseAmount } from '../../utils/formatters';
 import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useLastDefined } from '../../hooks/useLastDefined';
+import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { CategoryIcon } from '../CategoryIcon';
 import { PaymentMethodIcon } from '../PaymentMethodIcon';
-import { triggerSmoothLayout } from '../MotionPrimitives';
+import { AnchoredDropdown, AnchoredDropdownOption } from '../AnchoredDropdown';
+import {
+  AnimatedChevron,
+  AnimatedDisclosure,
+  triggerSmoothLayout,
+} from '../MotionPrimitives';
 import { AmountInputModal } from './AmountInputModal';
 import { DatePickerModal } from './DatePickerModal';
 import { BottomSheetModal } from '../BottomSheetModal';
@@ -57,16 +62,14 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return rows;
 }
 
-const PAYMENT_METHOD_ROWS = chunkArray(PAYMENT_METHODS, 2);
-
-function getAccountTypeIcon(rawType?: string) {
+function renderAccountTypeIcon(rawType: string | undefined, size: number, color: string) {
   const t = (rawType || '').toLowerCase();
-  if (t === 'e-wallet' || t === 'ewallet') return Smartphone;
-  if (t === 'cash') return Banknote;
-  if (t === 'investment') return TrendingUp;
-  if (t === 'credit card') return CreditCard;
-  if (t === 'e-money' || t === 'emoney') return ContactlessCardIcon;
-  return Building2;
+  if (t === 'e-wallet' || t === 'ewallet') return <Smartphone size={size} color={color} />;
+  if (t === 'cash') return <Banknote size={size} color={color} />;
+  if (t === 'investment') return <TrendingUp size={size} color={color} />;
+  if (t === 'credit card') return <CreditCard size={size} color={color} />;
+  if (t === 'e-money' || t === 'emoney') return <ContactlessCardIcon size={size} color={color} />;
+  return <Building2 size={size} color={color} />;
 }
 
 interface ManualTxModalProps {
@@ -109,6 +112,8 @@ interface ManualTxModalProps {
   onSave: () => Promise<void>;
   onClose: () => void;
 }
+
+const DEFAULT_VISIBLE_CATEGORIES = 8;
 
 export const ManualTxModal = React.memo<ManualTxModalProps>(({
   visible,
@@ -154,6 +159,7 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
   const [datePickerVisible, setDatePickerVisible] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [amountModalVisible, setAmountModalVisible] = useState<boolean>(false);
+  const [showAllCategories, setShowAllCategories] = useState<boolean>(false);
   const [showOptionalDetails, setShowOptionalDetails] = useState<boolean>(false);
   const [wasVisible, setWasVisible] = useState<boolean>(visible);
   const isKeyboardVisible = useKeyboardHeight() > 0;
@@ -163,6 +169,11 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     setDatePickerVisible(false);
     setAmountModalVisible(false);
     if (visible) {
+      const initialCats = filterSelectableCategories(categories, manType);
+      const initialIdx = initialCats.findIndex(
+        (c) => c.name.toLowerCase() === manCategory.toLowerCase()
+      );
+      setShowAllCategories(initialIdx >= DEFAULT_VISIBLE_CATEGORIES);
       setShowOptionalDetails(
         Boolean(
           manNotes.trim() ||
@@ -173,7 +184,7 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     }
   }
 
-  // Freeze wallets and pockets while saving or closing so account/pocket balances and warnings never jump
+  // Freeze wallets and pockets while saving or closing so balances/warnings never jump
   const isStable = !saving && visible;
   const stableWallets = useLastDefined(isStable ? wallets : null) ?? wallets;
   const stablePockets = useLastDefined(isStable ? pockets : null) ?? pockets;
@@ -182,7 +193,10 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     ? stableWallets.filter((w) => w.currency === manCurrency)
     : stableWallets;
   const walletPockets = stablePockets.filter((p) => p.walletId === selectedWalletId);
-  const activeCategories = filterSelectableCategories(categories, manType);
+  const activeCategories = useMemo(
+    () => filterSelectableCategories(categories, manType),
+    [categories, manType]
+  );
 
   const selectedWallet = relevantWallets.find((w) => w.id === selectedWalletId);
   const selectedPocket = walletPockets.find((p) => p.id === selectedPocketId);
@@ -190,6 +204,7 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
   const selectedWalletMainBalance = selectedWallet
     ? Math.max(selectedWallet.balance - selectedWalletAllocated, 0)
     : 0;
+
   const pocketChoices = useMemo(() => {
     const mainChoice = {
       id: '',
@@ -209,7 +224,88 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     }));
     return [mainChoice, ...subChoices];
   }, [walletPockets, selectedWalletMainBalance]);
-  const categoryRows = useMemo(() => chunkArray(activeCategories, 3), [activeCategories]);
+
+  const showPocketDropdown =
+    Boolean(selectedWalletId) && (walletPockets.length > 0 || Boolean(selectedPocketId));
+
+  const accountDropdownOptions = useMemo<AnchoredDropdownOption[]>(() => {
+    return relevantWallets.map((w) => {
+      const skin = resolveCardSkin(w);
+      const iconBg = skin.gradient[0] || w.color || Palette.primary;
+      const iconFg = skin.isDarkBackground ? Palette.white : skin.primaryText;
+      const accDisplayName =
+        w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
+      return {
+        value: w.id,
+        label: accDisplayName,
+        subtitle: w.currency === 'USD' ? `${w.type || 'Account'} · USD` : w.type || 'Account',
+        rightText: formatCurrency(w.balance, w.currency, privacyMode),
+        icon: renderAccountTypeIcon(w.type, 14, iconFg),
+        iconBg,
+      };
+    });
+  }, [relevantWallets, privacyMode]);
+
+  const pocketDropdownOptions = useMemo<AnchoredDropdownOption[]>(() => {
+    const curr = selectedWallet?.currency || manCurrency;
+    return pocketChoices.map((choice) => ({
+      value: choice.id,
+      label: choice.name,
+      subtitle: choice.isMain ? 'Unallocated balance' : 'Pocket',
+      rightText: formatCurrency(choice.balance, curr, privacyMode),
+      icon: choice.isMain ? (
+        <Layers size={14} color={Palette.primary} />
+      ) : (
+        <CategoryIcon name={choice.icon} size={14} color={choice.color} />
+      ),
+      iconBg: choice.isMain ? Palette.tintExpense : Palette.surfaceSoft,
+    }));
+  }, [pocketChoices, selectedWallet, manCurrency, privacyMode]);
+
+  const paymentMethodDropdownOptions = useMemo<AnchoredDropdownOption[]>(() => {
+    const methods =
+      manMethod && !PAYMENT_METHODS.includes(manMethod)
+        ? [manMethod, ...PAYMENT_METHODS]
+        : PAYMENT_METHODS;
+    return methods.map((method) => ({
+      value: method,
+      label: method,
+      icon: <PaymentMethodIcon method={method} size={15} color={Palette.ink} />,
+      iconBg: Palette.surfaceSoft,
+    }));
+  }, [manMethod]);
+
+  const selectedCategoryIdx = useMemo(
+    () =>
+      activeCategories.findIndex(
+        (c) => c.name.toLowerCase() === manCategory.toLowerCase()
+      ),
+    [activeCategories, manCategory]
+  );
+
+  // Reveal deep categories automatically when picked or newly created via CategoryManagerModal
+  useSyncOnChange([visible, selectedCategoryIdx], () => {
+    if (visible && selectedCategoryIdx >= DEFAULT_VISIBLE_CATEGORIES) {
+      setShowAllCategories(true);
+    }
+  });
+
+  const isCategoryExpanded =
+    showAllCategories || activeCategories.length <= DEFAULT_VISIBLE_CATEGORIES;
+
+  const displayedCategories = useMemo(
+    () =>
+      isCategoryExpanded
+        ? activeCategories
+        : activeCategories.slice(0, DEFAULT_VISIBLE_CATEGORIES),
+    [activeCategories, isCategoryExpanded]
+  );
+
+  const categoryRows = useMemo(
+    () => chunkArray(displayedCategories, 4),
+    [displayedCategories]
+  );
+
   const parsedAmount = useMemo(
     () => parseAmount(manAmount, manCurrency),
     [manAmount, manCurrency]
@@ -243,6 +339,15 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
   const effectivePocketBalance = selectedPocket
     ? selectedPocket.balance + samePocketRevert
     : 0;
+  const oldPocketRevertForAllocated =
+    isEditing &&
+    editingTransaction &&
+    editingTransaction.walletId === selectedWalletId &&
+    editingTransaction.pocketId
+      ? revertOldDelta
+      : 0;
+  const effectiveAllocated = Math.max(0, selectedWalletAllocated + oldPocketRevertForAllocated);
+  const effectiveMainBalance = Math.max(0, effectiveWalletBalance - effectiveAllocated);
 
   const eps = manCurrency === 'USD' ? 0.0001 : 0;
   const exceedsPocketBalance =
@@ -253,9 +358,13 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     manType === 'expense' &&
     !!selectedWallet &&
     parsedAmount > effectiveWalletBalance + eps;
-  const categoryMissing = !activeCategories.some(
-    (c) => c.name.toLowerCase() === manCategory.toLowerCase()
-  );
+  const exceedsMainUnallocated =
+    manType === 'expense' &&
+    !!selectedWallet &&
+    !selectedPocket &&
+    effectiveAllocated > 0 &&
+    parsedAmount > effectiveMainBalance + eps;
+  const categoryMissing = selectedCategoryIdx < 0;
 
   // Keep the last strictly valid HH:mm so an invalid blur can revert to it
   const lastValidTimeRef = useRef<string>(manTime || '00:00');
@@ -332,6 +441,18 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     return manDate;
   }, [manDate]);
 
+  const categoryTint = manType === 'expense' ? Palette.primary : Palette.accentTeal;
+  const hasPositiveAmount = Number.isFinite(parsedAmount) && parsedAmount > 0;
+  const ctaLabel = saving
+    ? 'Saving...'
+    : isEditing
+      ? 'Save Changes'
+      : hasPositiveAmount && !privacyMode
+        ? `Save ${manType === 'expense' ? 'Expense' : 'Income'} · ${formatCurrency(parsedAmount, manCurrency, false)}`
+        : manType === 'expense'
+          ? 'Save Expense'
+          : 'Save Income';
+
   return (
     <BottomSheetModal
       visible={visible}
@@ -341,836 +462,607 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
     >
       <ModalHeader
         title={isEditing ? 'Edit Transaction' : 'New Transaction'}
-        subtitle={isEditing ? 'Update transaction details' : 'Manual entry'}
         onClose={onClose}
         leadingIcon="close"
       />
 
-          <KeyboardSafeContainer extraBottomSpace={48}>
-              {/* Type Switcher */}
-              <View style={styles.segmentedControl}>
-                <TouchableOpacity
-                  style={[
-                    styles.segmentBtn,
-                    manType === 'expense' && styles.segmentBtnActiveExpense,
-                    loanTypeLocked && manType !== 'expense' && { opacity: 0.45 },
-                  ]}
-                  disabled={loanTypeLocked}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    onChangeType('expense');
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.segmentBtnText,
-                      manType === 'expense' && styles.segmentBtnTextActive,
-                    ]}
-                  >
-                    Expense
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.segmentBtn,
-                    manType === 'income' && styles.segmentBtnActiveIncome,
-                    loanTypeLocked && manType !== 'income' && { opacity: 0.45 },
-                  ]}
-                  disabled={loanTypeLocked}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    onChangeType('income');
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.segmentBtnText,
-                      manType === 'income' && styles.segmentBtnTextActive,
-                    ]}
-                  >
-                    Income
-                  </Text>
-                </TouchableOpacity>
-              </View>
+      <KeyboardSafeContainer
+        extraBottomSpace={36}
+        contentContainerStyle={styles.scrollContent}
+      >
+        {/* 1. Clean Expense | Income Segmented Control */}
+        <View style={styles.typeSegmentTrack}>
+          <TouchableOpacity
+            style={[
+              styles.typeSegmentBtn,
+              manType === 'expense' && styles.typeSegmentBtnActive,
+              loanTypeLocked && manType !== 'expense' && { opacity: 0.45 },
+            ]}
+            disabled={loanTypeLocked}
+            onPress={() => {
+              AppHaptics.selection();
+              onChangeType('expense');
+            }}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ selected: manType === 'expense', disabled: loanTypeLocked }}
+          >
+            <Text
+              style={[
+                styles.typeSegmentText,
+                manType === 'expense' && styles.typeSegmentTextExpense,
+              ]}
+            >
+              Expense
+            </Text>
+          </TouchableOpacity>
 
-              {/* Merchant / Description */}
-              <Text style={styles.inputLabel}>
-                Merchant / Recipient <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <StableTextInput
-                style={styles.textInputBox}
-                placeholder="e.g. Supermarket, Salary"
-                placeholderTextColor={Palette.mutedSoft}
-                value={manMerchant}
-                onChangeText={onChangeMerchant}
-                maxLength={50}
-                returnKeyType="done"
-                onSubmitEditing={Keyboard.dismiss}
-              />
+          <TouchableOpacity
+            style={[
+              styles.typeSegmentBtn,
+              manType === 'income' && styles.typeSegmentBtnActive,
+              loanTypeLocked && manType !== 'income' && { opacity: 0.45 },
+            ]}
+            disabled={loanTypeLocked}
+            onPress={() => {
+              AppHaptics.selection();
+              onChangeType('income');
+            }}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityState={{ selected: manType === 'income', disabled: loanTypeLocked }}
+          >
+            <Text
+              style={[
+                styles.typeSegmentText,
+                manType === 'income' && styles.typeSegmentTextIncome,
+              ]}
+            >
+              Income
+            </Text>
+          </TouchableOpacity>
+        </View>
 
-              {/* Amount Input with Calculator Modal (Currency follows selected Account) */}
-              <View style={styles.amountHeaderRow}>
-                <Text style={styles.sectionHeaderLabel}>
-                  Amount <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                <View style={styles.amountCurrencyChip}>
-                  <Text style={styles.amountCurrencyChipText} numberOfLines={1} ellipsizeMode="tail">
-                    {selectedWallet
-                      ? `${manCurrency} · ${selectedWallet.name?.trim() || selectedWallet.type}`
-                      : manCurrency}
-                  </Text>
-                </View>
-              </View>
-              <TouchableOpacity
-                style={styles.amountInputContainer}
-                onPress={() => {
-                  AppHaptics.light();
-                  Keyboard.dismiss();
-                  setAmountModalVisible(true);
-                }}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  privacyMode
-                    ? 'Transaction amount, hidden in privacy mode'
-                    : `Transaction amount, ${manAmount || '0'} ${manCurrency}`
-                }
-              >
-                <View style={styles.currencyPrefixBadge}>
-                  <Text style={styles.currencyPrefixText}>
-                    {manCurrency === 'IDR' ? 'Rp' : '$'}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    styles.amountDisplayText,
-                    !manAmount && styles.amountPlaceholderText,
-                  ]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.62}
-                >
-                  {privacyMode && manAmount ? '••••••' : (manAmount || '0')}
-                </Text>
-              </TouchableOpacity>
-              {/* Dedicated fixed-height warning slot so layout never shifts/janks */}
-              <View style={styles.balanceWarningSlot}>
-                {exceedsPocketBalance ? (
-                  <Text style={styles.balanceWarning}>
-                    This expense exceeds the selected pocket balance.
-                  </Text>
-                ) : exceedsBalance ? (
-                  <Text style={styles.balanceWarning}>
-                    This expense is larger than the account balance.
-                  </Text>
-                ) : null}
-              </View>
+        {/* 2. Amount-First Centered Hero (matches TransferModal & RoutineModal) */}
+        <TouchableOpacity
+          style={styles.amountHeroTap}
+          onPress={() => {
+            AppHaptics.light();
+            Keyboard.dismiss();
+            setAmountModalVisible(true);
+          }}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={
+            privacyMode
+              ? 'Transaction amount, hidden in privacy mode'
+              : `Transaction amount, ${manAmount || '0'} ${manCurrency}`
+          }
+        >
+          <Text style={styles.amountHeroCurrency}>
+            {manCurrency === 'IDR' ? 'Rp' : '$'}
+          </Text>
+          <Text
+            style={[
+              styles.amountHeroValue,
+              !manAmount && styles.amountHeroPlaceholder,
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.58}
+          >
+            {privacyMode && manAmount ? '••••••' : (manAmount || '0')}
+          </Text>
+        </TouchableOpacity>
 
-              {/* Transaction Date & Time — Full-width date bar + inline time pill in header */}
-              <View style={styles.dateHeaderRow}>
-                <Text style={styles.sectionHeaderLabel}>
-                  Date & Time <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                <View style={styles.timeBox}>
-                  <Text style={styles.timeLabel}>Time</Text>
-                  <StableTextInput
-                    style={styles.timeInput}
-                    value={manTime}
-                    onChangeText={onChangeTime}
-                    onBlur={handleTimeBlur}
-                    placeholder="HH:mm"
-                    placeholderTextColor={Palette.mutedSoft}
-                    maxLength={5}
-                    keyboardType="numbers-and-punctuation"
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
-                </View>
-              </View>
-              <View style={styles.dateSelectorCard}>
-                <TouchableOpacity
-                  style={[
-                    styles.dateSegmentBtn,
-                    manDate === todayStr && styles.dateSegmentBtnActive,
-                  ]}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    onChangeDate(todayStr);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Text
-                    style={[
-                      styles.dateSegmentText,
-                      manDate === todayStr && styles.dateSegmentTextActive,
-                    ]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.85}
-                  >
-                    Today
-                  </Text>
-                </TouchableOpacity>
+        {/* Dedicated fixed-height warning slot so layout never shifts */}
+        <View style={styles.balanceWarningSlot}>
+          {exceedsPocketBalance ? (
+            <Text style={styles.balanceWarning}>
+              Exceeds selected pocket balance
+            </Text>
+          ) : exceedsBalance ? (
+            <Text style={styles.balanceWarning}>
+              Exceeds selected account balance
+            </Text>
+          ) : exceedsMainUnallocated ? (
+            <Text style={styles.balanceWarning}>
+              Exceeds available main balance (funds reserved in pockets)
+            </Text>
+          ) : null}
+        </View>
 
-                <TouchableOpacity
-                  style={[
-                    styles.dateSegmentBtn,
-                    manDate === yesterdayStr && styles.dateSegmentBtnActive,
-                  ]}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    onChangeDate(yesterdayStr);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Text
-                    style={[
-                      styles.dateSegmentText,
-                      manDate === yesterdayStr && styles.dateSegmentTextActive,
-                    ]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.85}
-                  >
-                    Yesterday
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.dateSegmentBtn,
-                    isCustomDate && styles.dateSegmentBtnActive,
-                  ]}
-                  onPress={() => {
-                    AppHaptics.light();
-                    setDatePickerVisible(true);
-                  }}
-                  activeOpacity={0.7}
-                >
-                  <Calendar
-                    size={12}
-                    color={isCustomDate ? Palette.white : Palette.ink}
-                    style={styles.dateSegmentIcon}
-                  />
-                  <Text
-                    style={[
-                      styles.dateSegmentText,
-                      isCustomDate && styles.dateSegmentTextActive,
-                    ]}
-                    numberOfLines={1}
-                    adjustsFontSizeToFit
-                    minimumFontScale={0.85}
-                  >
-                    {isCustomDate ? dateFormattedLabel : 'Pick Date'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-
-              <DatePickerModal
-                visible={datePickerVisible}
-                selectedDate={manDate}
-                onSelectDate={(picked) => {
-                  onChangeDate(picked);
-                  setDatePickerVisible(false);
-                }}
-                onClose={() => setDatePickerVisible(false)}
-              />
-
-              {/* Select Account — Symmetrical 2-Column Grid */}
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeaderLabel}>
-                  Account <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                <TouchableOpacity
-                  style={styles.sectionHeaderAction}
-                  onPress={() => {
-                    AppHaptics.light();
-                    onOpenAddAccount();
-                  }}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="New Account"
-                >
-                  <Plus size={12} color={Palette.primary} strokeWidth={2.4} />
-                  <Text style={styles.sectionHeaderActionText}>New</Text>
-                </TouchableOpacity>
-              </View>
-              {relevantWallets.length === 0 ? (
-                <TouchableOpacity
-                  style={styles.emptySelectorCard}
-                  onPress={() => {
-                    AppHaptics.light();
-                    onOpenAddAccount();
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Plus size={16} color={Palette.primary} />
-                  <Text style={styles.emptySelectorText}>Add your first account</Text>
-                </TouchableOpacity>
-              ) : (
-                <View style={styles.selectorListCard}>
-                  {relevantWallets.map((w, idx) => {
-                    const isSelected = selectedWalletId === w.id;
-                    const isLast = idx === relevantWallets.length - 1;
-                    const AccIcon = getAccountTypeIcon(w.type);
-                    const accDisplayName =
-                      w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
-                    return (
-                      <TouchableOpacity
-                        key={w.id}
-                        style={[
-                          styles.selectorListRow,
-                          !isLast && styles.selectorListRowBorder,
-                          isSelected && styles.selectorListRowActive,
-                        ]}
-                        onPress={() => {
-                          AppHaptics.selection();
-                          if (w.currency !== manCurrency) {
-                            onChangeCurrency(w.currency);
-                          }
-                          if (w.id !== selectedWalletId) {
-                            onSelectWallet(w.id);
-                            onSelectPocket('');
-                          }
-                        }}
-                        activeOpacity={0.78}
-                        accessibilityRole="button"
-                        accessibilityLabel={`${accDisplayName}, balance ${formatCurrency(
-                          w.balance,
-                          w.currency,
-                          privacyMode
-                        )}`}
-                        accessibilityState={{ selected: isSelected }}
-                      >
-                        <View
-                          style={[
-                            styles.selectorRowIconBox,
-                            isSelected && styles.selectorRowIconBoxActive,
-                          ]}
-                        >
-                          <AccIcon
-                            size={16}
-                            color={isSelected ? Palette.white : Palette.primary}
-                          />
-                        </View>
-                        <View style={styles.selectorRowCenter}>
-                          <Text
-                            style={[
-                              styles.selectorRowName,
-                              isSelected && styles.selectorRowNameActive,
-                            ]}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.84}
-                          >
-                            {accDisplayName}
-                          </Text>
-                          <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                            {w.type ? `${w.type} · ${w.currency}` : w.currency}
-                          </Text>
-                        </View>
-                        <View style={styles.selectorRowRight}>
-                          <Text
-                            style={[
-                              styles.selectorRowBalance,
-                              isSelected && styles.selectorRowBalanceActive,
-                            ]}
-                            numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.8}
-                          >
-                            {formatCurrency(w.balance, w.currency, privacyMode)}
-                          </Text>
-                        </View>
-                        <View
-                          style={[
-                            styles.selectorRowRadio,
-                            isSelected && styles.selectorRowRadioActive,
-                          ]}
-                        >
-                          {isSelected ? (
-                            <Check size={10} color={Palette.white} strokeWidth={3} />
-                          ) : null}
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              )}
-
-              {/* Select Pocket — Fixed Full-Width List */}
-              {selectedWalletId ? (
-                <>
-                  <View style={styles.sectionHeaderRow}>
-                    <Text style={styles.sectionHeaderLabel}>Pocket</Text>
-                    <TouchableOpacity
-                      style={styles.sectionHeaderAction}
-                      onPress={() => {
-                        AppHaptics.light();
-                        onOpenAddPocket();
-                      }}
-                      activeOpacity={0.7}
-                      accessibilityRole="button"
-                      accessibilityLabel="New Pocket"
-                    >
-                      <Plus size={12} color={Palette.primary} strokeWidth={2.4} />
-                      <Text style={styles.sectionHeaderActionText}>New</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <View style={styles.selectorListCard}>
-                    {pocketChoices.map((choice, idx) => {
-                      const isSelected = selectedPocketId === choice.id;
-                      const isLast = idx === pocketChoices.length - 1;
-                      const accentColor = choice.isMain ? Palette.primary : choice.color;
-                      return (
-                        <TouchableOpacity
-                          key={choice.id || 'main-balance'}
-                          style={[
-                            styles.selectorListRow,
-                            !isLast && styles.selectorListRowBorder,
-                            isSelected && styles.selectorListRowActive,
-                          ]}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            onSelectPocket(choice.id);
-                          }}
-                          activeOpacity={0.78}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${choice.name}, ${formatCurrency(
-                            choice.balance,
-                            selectedWallet?.currency || manCurrency,
-                            privacyMode
-                          )}`}
-                          accessibilityState={{ selected: isSelected }}
-                        >
-                          <View
-                            style={[
-                              styles.selectorRowIconBox,
-                              {
-                                backgroundColor: isSelected
-                                  ? accentColor
-                                  : Palette.surfaceSoft,
-                              },
-                            ]}
-                          >
-                            {choice.isMain ? (
-                              <Layers
-                                size={15}
-                                color={isSelected ? Palette.white : Palette.primary}
-                              />
-                            ) : (
-                              <CategoryIcon
-                                name={choice.icon}
-                                size={15}
-                                color={isSelected ? Palette.white : accentColor}
-                              />
-                            )}
-                          </View>
-                          <View style={styles.selectorRowCenter}>
-                            <Text
-                              style={[
-                                styles.selectorRowName,
-                                isSelected && styles.selectorRowNameActive,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.84}
-                            >
-                              {choice.name}
-                            </Text>
-                            <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                              {choice.isMain ? 'Unallocated balance' : 'Pocket'}
-                            </Text>
-                          </View>
-                          <View style={styles.selectorRowRight}>
-                            <Text
-                              style={[
-                                styles.selectorRowBalance,
-                                isSelected && styles.selectorRowBalanceActive,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.8}
-                            >
-                              {formatCurrency(
-                                choice.balance,
-                                selectedWallet?.currency || manCurrency,
-                                privacyMode
-                              )}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.selectorRowRadio,
-                              isSelected && styles.selectorRowRadioActive,
-                            ]}
-                          >
-                            {isSelected ? (
-                              <Check size={10} color={Palette.white} strokeWidth={3} />
-                            ) : null}
-                          </View>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </>
-              ) : null}
-
-              {/* Compact 3-Column Square Category Selector */}
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeaderLabel}>
-                  Category <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                <TouchableOpacity
-                  style={styles.sectionHeaderAction}
-                  onPress={() => {
-                    AppHaptics.light();
-                    onOpenCategoryManager();
-                  }}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Manage Categories"
-                >
-                  <FolderTree size={12} color={Palette.primary} strokeWidth={2.2} />
-                  <Text style={styles.sectionHeaderActionText}>Manage</Text>
-                </TouchableOpacity>
-              </View>
-              {categoryMissing ? (
-                <Text
-                  style={[
-                    styles.categoryHintInline,
-                    Boolean(manCategory.trim()) && styles.categoryHintError,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {manCategory.trim()
-                    ? 'Previous category is unavailable — please pick another.'
-                    : 'Tap a category below to select.'}
-                </Text>
-              ) : null}
-              <View style={styles.gridBlock}>
-                {categoryRows.map((row, rowIdx) => {
-                  const tint = manType === 'expense' ? Palette.primary : Palette.accentTeal;
-                  const softBg =
-                    manType === 'expense' ? Palette.tintExpense : Palette.tintIncome;
-                  return (
-                    <View key={`cat-row-${rowIdx}`} style={styles.gridRow3Col}>
-                      {row.map((cat) => {
-                        const isSelected =
-                          manCategory.toLowerCase() === cat.name.toLowerCase();
-                        return (
-                          <View key={cat.id} style={styles.gridCol}>
-                            <TouchableOpacity
-                              style={[
-                                styles.categorySquareTile,
-                                isSelected && {
-                                  borderColor: tint,
-                                  backgroundColor: softBg,
-                                },
-                              ]}
-                              onPress={() => {
-                                AppHaptics.selection();
-                                onChangeCategory(cat.name);
-                              }}
-                              accessibilityRole="button"
-                              accessibilityLabel={cat.name}
-                              accessibilityState={{ selected: isSelected }}
-                              activeOpacity={0.8}
-                            >
-                              <View
-                                style={[
-                                  styles.categorySquareIconBox,
-                                  {
-                                    backgroundColor: isSelected ? tint : Palette.surfaceSoft,
-                                  },
-                                ]}
-                              >
-                                <CategoryIcon
-                                  name={cat.icon}
-                                  size={18}
-                                  color={isSelected ? Palette.white : tint}
-                                />
-                              </View>
-                              <Text
-                                style={[
-                                  styles.categorySquareLabel,
-                                  isSelected && styles.categorySquareLabelActive,
-                                ]}
-                                numberOfLines={2}
-                                adjustsFontSizeToFit
-                                minimumFontScale={0.84}
-                              >
-                                {cat.name}
-                              </Text>
-                            </TouchableOpacity>
-                          </View>
-                        );
-                      })}
-                      {row.length < 3
-                        ? Array.from({ length: 3 - row.length }).map((_, emptyIdx) => (
-                            <View
-                              key={`cat-empty-${rowIdx}-${emptyIdx}`}
-                              style={styles.gridSlotEmpty}
-                            />
-                          ))
-                        : null}
-                    </View>
-                  );
-                })}
-              </View>
-
-              {/* Payment Method — Editorial Grouped 2-Column Ledger Grid */}
-              <View style={styles.sectionHeaderRow}>
-                <Text style={styles.sectionHeaderLabel}>
-                  Payment Method <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                {manMethod ? (
-                  <Text style={styles.methodSelectedBadge} numberOfLines={1}>
-                    {manMethod}
-                  </Text>
-                ) : null}
-              </View>
-              <View style={styles.methodLedgerCard}>
-                {PAYMENT_METHOD_ROWS.map((row, rowIdx) => {
-                  const isLastRow = rowIdx === PAYMENT_METHOD_ROWS.length - 1;
-                  return (
-                    <View
-                      key={`pm-row-${rowIdx}`}
-                      style={[
-                        styles.methodLedgerRow,
-                        !isLastRow && styles.methodLedgerRowBorder,
-                      ]}
-                    >
-                      {row.map((method, colIdx) => {
-                        const isSelected = manMethod === method;
-                        return (
-                          <TouchableOpacity
-                            key={method}
-                            style={[
-                              styles.methodLedgerCell,
-                              colIdx === 0 && styles.methodLedgerCellLeft,
-                              isSelected && styles.methodLedgerCellActive,
-                            ]}
-                            onPress={() => {
-                              AppHaptics.selection();
-                              onChangeMethod(method);
-                            }}
-                            activeOpacity={0.78}
-                            accessibilityRole="button"
-                            accessibilityLabel={method}
-                            accessibilityState={{ selected: isSelected }}
-                          >
-                            <View
-                              style={[
-                                styles.methodIconWrap,
-                                isSelected && styles.methodIconWrapActive,
-                              ]}
-                            >
-                              <PaymentMethodIcon
-                                method={method}
-                                size={15}
-                                color={isSelected ? Palette.white : Palette.ink}
-                              />
-                            </View>
-                            <Text
-                              style={[
-                                styles.methodLedgerLabel,
-                                isSelected && styles.methodLedgerLabelActive,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.82}
-                            >
-                              {method}
-                            </Text>
-                            <View
-                              style={[
-                                styles.methodRadioDot,
-                                isSelected && styles.methodRadioDotActive,
-                              ]}
-                            >
-                              {isSelected ? (
-                                <Check size={9} color={Palette.white} strokeWidth={3} />
-                              ) : null}
-                            </View>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  );
-                })}
-              </View>
-
-              {/* Optional Details — Collapsible Notes & Lent/Borrowed Split */}
-              <TouchableOpacity
-                style={styles.optionalToggleRow}
-                onPress={() => {
-                  AppHaptics.selection();
-                  triggerSmoothLayout();
-                  setShowOptionalDetails((prev) => !prev);
-                }}
-                activeOpacity={0.78}
-                accessibilityRole="button"
-                accessibilityLabel="Toggle optional notes and lent split"
-                accessibilityState={{ expanded: showOptionalDetails }}
-              >
-                <View style={styles.optionalToggleLeft}>
-                  <Text style={styles.optionalToggleTitle}>Notes & Lent Split</Text>
-                  <Text style={styles.optionalToggleHint} numberOfLines={1}>
-                    {manNotes.trim() || manIsLent || isEditingRepayment
-                      ? [
-                          manNotes.trim() ? 'Note added' : '',
-                          manIsLent
-                            ? manType === 'income'
-                              ? 'Borrowed'
-                              : 'Lent'
-                            : isEditingRepayment
-                              ? 'Repayment'
-                              : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : 'Optional'}
-                  </Text>
-                </View>
-                <View style={styles.optionalChevronBox}>
-                  {showOptionalDetails ? (
-                    <ChevronUp size={15} color={Palette.muted} />
-                  ) : (
-                    <ChevronDown size={15} color={Palette.muted} />
-                  )}
-                </View>
-              </TouchableOpacity>
-
-              {showOptionalDetails ? (
-                <View style={styles.optionalContent}>
-                  {/* Notes */}
-                  <Text style={styles.inputLabel}>Notes</Text>
-                  <StableTextInput
-                    style={styles.textInputBox}
-                    placeholder="e.g. Lunch with team"
-                    placeholderTextColor={Palette.mutedSoft}
-                    value={manNotes}
-                    onChangeText={onChangeNotes}
-                    maxLength={100}
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
-
-                  {/* Lent / Borrowed Split Tagging */}
-                  <View style={styles.lentCard}>
-                    <View style={styles.lentHeaderRow}>
-                      <View style={{ flex: 1, marginRight: 10 }}>
-                        <Text style={styles.lentTitle}>
-                          {isEditingRepayment
-                            ? 'Loan Repayment Record'
-                            : manType === 'income'
-                              ? 'Borrowed Money'
-                              : 'Lent Money'}
-                        </Text>
-                        <Text style={styles.lentSubtitle}>
-                          {isEditingRepayment
-                            ? 'Linked to a parent loan — delete this entry instead of converting it'
-                            : hasRecordedRepayments
-                              ? 'Locked while repayment entries are linked to this record'
-                              : manType === 'income'
-                                ? 'Mark as money borrowed from someone else to repay later'
-                                : 'Mark as money lent to someone else for tracking'}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={[
-                          styles.lentToggleBtn,
-                          manIsLent && styles.lentToggleBtnActive,
-                          loanTypeLocked && { opacity: 0.5 },
-                        ]}
-                        disabled={loanTypeLocked}
-                        onPress={() => {
-                          AppHaptics.selection();
-                          triggerSmoothLayout();
-                          onChangeIsLent?.(!manIsLent);
-                        }}
-                        activeOpacity={0.7}
-                      >
-                        <Text
-                          style={[
-                            styles.lentToggleText,
-                            manIsLent && styles.lentToggleTextActive,
-                          ]}
-                        >
-                          {manIsLent ? (manType === 'income' ? 'Borrowed' : 'Lent') : 'Off'}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-
-                    {manIsLent ? (
-                      <View style={{ marginTop: 10 }}>
-                        <Text style={styles.lentInputLabel}>
-                          {manType === 'income' ? 'Borrowed from (Lender)' : 'Lent to (Borrower)'}
-                        </Text>
-                        <StableTextInput
-                          style={styles.lentInput}
-                          placeholder="e.g. John Doe, Sarah"
-                          placeholderTextColor={Palette.mutedSoft}
-                          value={manLentTo}
-                          onChangeText={onChangeLentTo}
-                          maxLength={50}
-                          returnKeyType="done"
-                          onSubmitEditing={Keyboard.dismiss}
-                        />
-                      </View>
-                    ) : null}
-                  </View>
-                </View>
-              ) : null}
-            </KeyboardSafeContainer>
-
-            {!isKeyboardVisible && (
-              <View
+        {/* 3. Inline Date & Time Bar (zero boxy segmented pills) */}
+        <View style={styles.dateTimeBar}>
+          <View style={styles.dateInlineGroup}>
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.selection();
+                onChangeDate(todayStr);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: manDate === todayStr }}
+            >
+              <Text
                 style={[
-                  styles.stickyFooter,
-                  {
-                    paddingBottom: Math.max(insets.bottom, 14),
-                  },
+                  styles.dateLinkText,
+                  manDate === todayStr && styles.dateLinkTextActive,
                 ]}
               >
+                Today
+              </Text>
+            </TouchableOpacity>
+
+            <Text style={styles.inlineSep} accessibilityElementsHidden>
+              |
+            </Text>
+
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.selection();
+                onChangeDate(yesterdayStr);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: manDate === yesterdayStr }}
+            >
+              <Text
+                style={[
+                  styles.dateLinkText,
+                  manDate === yesterdayStr && styles.dateLinkTextActive,
+                ]}
+              >
+                Yesterday
+              </Text>
+            </TouchableOpacity>
+
+            <Text style={styles.inlineSep} accessibilityElementsHidden>
+              |
+            </Text>
+
+            <TouchableOpacity
+              style={styles.pickDateBtn}
+              onPress={() => {
+                AppHaptics.light();
+                setDatePickerVisible(true);
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              accessibilityRole="button"
+              accessibilityState={{ selected: isCustomDate }}
+            >
+              <Calendar
+                size={12}
+                color={isCustomDate ? Palette.primary : Palette.muted}
+                strokeWidth={2.1}
+              />
+              <Text
+                style={[
+                  styles.dateLinkText,
+                  isCustomDate && styles.dateLinkTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {isCustomDate ? dateFormattedLabel : 'Pick Date'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.timeInlinePill}>
+            <Clock size={12} color={Palette.muted} strokeWidth={2} />
+            <StableTextInput
+              style={styles.timeInput}
+              value={manTime}
+              onChangeText={onChangeTime}
+              onBlur={handleTimeBlur}
+              placeholder="HH:mm"
+              placeholderTextColor={Palette.mutedSoft}
+              maxLength={5}
+              keyboardType="numbers-and-punctuation"
+              returnKeyType="done"
+              onSubmitEditing={Keyboard.dismiss}
+            />
+          </View>
+        </View>
+
+        {/* 4. Unified Warm-White Details Card */}
+        <View style={styles.detailsCard}>
+          <Text style={styles.fieldLabel}>Description</Text>
+          <StableTextInput
+            style={styles.textInput}
+            placeholder={manType === 'income' ? 'e.g. Monthly Salary, Bonus' : 'e.g. Kopi Kenangan, MRT Jakarta'}
+            placeholderTextColor={Palette.mutedSoft}
+            value={manMerchant}
+            onChangeText={onChangeMerchant}
+            maxLength={50}
+            returnKeyType="done"
+            onSubmitEditing={Keyboard.dismiss}
+          />
+
+          {/* Account */}
+          <View style={[styles.fieldHeaderRow, { marginTop: 14 }]}>
+            <Text style={styles.fieldLabelInline}>Account</Text>
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.light();
+                onOpenAddAccount();
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="New Account"
+            >
+              <Text style={styles.inlineActionLink}>+ New</Text>
+            </TouchableOpacity>
+          </View>
+          {relevantWallets.length === 0 ? (
+            <TouchableOpacity
+              style={styles.emptySelectorCard}
+              onPress={() => {
+                AppHaptics.light();
+                onOpenAddAccount();
+              }}
+              activeOpacity={0.8}
+            >
+              <Plus size={15} color={Palette.primary} />
+              <Text style={styles.emptySelectorText}>Add your first account</Text>
+            </TouchableOpacity>
+          ) : (
+            <AnchoredDropdown
+              value={selectedWalletId}
+              options={accountDropdownOptions}
+              onSelect={(nextWalletId) => {
+                const target = relevantWallets.find((w) => w.id === nextWalletId);
+                if (target && target.currency !== manCurrency) {
+                  onChangeCurrency(target.currency);
+                }
+                if (nextWalletId !== selectedWalletId) {
+                  onSelectWallet(nextWalletId);
+                  onSelectPocket('');
+                }
+              }}
+              placeholder="Select account"
+              accessibilityLabel="Select account"
+              showSelectedRightText
+            />
+          )}
+
+          {/* Pocket (only when selected account has pockets) */}
+          {showPocketDropdown ? (
+            <>
+              <View style={[styles.fieldHeaderRow, { marginTop: 14 }]}>
+                <Text style={styles.fieldLabelInline}>Pocket</Text>
                 <TouchableOpacity
-                  style={[styles.confirmBtn, !canSubmit && styles.confirmBtnDisabled]}
-                  onPress={handleSubmit}
-                  disabled={!canSubmit}
-                  activeOpacity={0.85}
+                  onPress={() => {
+                    AppHaptics.light();
+                    onOpenAddPocket();
+                  }}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
                   accessibilityRole="button"
-                  accessibilityLabel={isEditing ? 'Save changes' : 'Save transaction'}
-                  accessibilityState={{ disabled: !canSubmit, busy: saving }}
+                  accessibilityLabel="New Pocket"
                 >
-                  {saving ? (
-                    <>
-                      <ActivityIndicator
-                        size="small"
-                        color={Palette.white}
-                        style={{ marginRight: 8 }}
-                      />
-                      <Text style={styles.confirmBtnText}>Saving...</Text>
-                    </>
-                  ) : (
-                    <>
-                      <Check size={18} color={Palette.white} style={{ marginRight: 8 }} />
-                      <Text style={styles.confirmBtnText}>
-                        {isEditing ? 'Save Changes' : 'Save Transaction'}
-                      </Text>
-                    </>
-                  )}
+                  <Text style={styles.inlineActionLink}>+ New</Text>
                 </TouchableOpacity>
               </View>
+              <AnchoredDropdown
+                value={selectedPocketId}
+                options={pocketDropdownOptions}
+                onSelect={(nextPocketId) => onSelectPocket(nextPocketId)}
+                placeholder="Main Balance"
+                accessibilityLabel="Select pocket"
+                showSelectedRightText
+              />
+            </>
+          ) : null}
+
+          {/* Payment Method */}
+          <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Payment Method</Text>
+          <AnchoredDropdown
+            value={manMethod}
+            options={paymentMethodDropdownOptions}
+            onSelect={(nextMethod) => onChangeMethod(nextMethod)}
+            placeholder="Select payment method"
+            accessibilityLabel="Select payment method"
+          />
+        </View>
+
+        {/* 5. Opsi B: 1-Tap Borderless 4-Column Circular Category Grid (Top-8 + Show All) */}
+        <View style={styles.categorySection}>
+          <View style={styles.categoryHeaderRow}>
+            <Text style={styles.sectionTitle}>Category</Text>
+            <TouchableOpacity
+              onPress={() => {
+                AppHaptics.light();
+                onOpenCategoryManager();
+              }}
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 10, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Manage Categories"
+            >
+              <Text style={styles.inlineActionLink}>Manage</Text>
+            </TouchableOpacity>
+          </View>
+
+          {categoryMissing ? (
+            <Text
+              style={[
+                styles.categoryHintInline,
+                Boolean(manCategory.trim()) && styles.categoryHintError,
+              ]}
+              numberOfLines={1}
+            >
+              {manCategory.trim()
+                ? 'Previous category is unavailable — please pick another.'
+                : 'Select a category below'}
+            </Text>
+          ) : null}
+
+          <View style={styles.categoryGrid}>
+            {categoryRows.map((row, rowIdx) => (
+              <View key={`cat-row-${rowIdx}`} style={styles.categoryGridRow}>
+                {row.map((cat) => {
+                  const isSelected =
+                    manCategory.toLowerCase() === cat.name.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={cat.id}
+                      style={styles.categoryCell}
+                      onPress={() => {
+                        AppHaptics.selection();
+                        onChangeCategory(cat.name);
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel={cat.name}
+                      accessibilityState={{ selected: isSelected }}
+                    >
+                      <View
+                        style={[
+                          styles.categoryCircle,
+                          isSelected && {
+                            backgroundColor: categoryTint,
+                            borderColor: categoryTint,
+                          },
+                        ]}
+                      >
+                        <CategoryIcon
+                          name={cat.icon}
+                          size={19}
+                          color={isSelected ? Palette.white : categoryTint}
+                        />
+                      </View>
+                      <Text
+                        style={[
+                          styles.categoryLabel,
+                          isSelected && styles.categoryLabelActive,
+                        ]}
+                        numberOfLines={2}
+                      >
+                        {cat.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+                {row.length < 4
+                  ? Array.from({ length: 4 - row.length }).map((_, emptyIdx) => (
+                      <View
+                        key={`cat-empty-${rowIdx}-${emptyIdx}`}
+                        style={styles.categoryCellEmpty}
+                      />
+                    ))
+                  : null}
+              </View>
+            ))}
+          </View>
+
+          {activeCategories.length > DEFAULT_VISIBLE_CATEGORIES ? (
+            <TouchableOpacity
+              style={styles.expandCategoriesBtn}
+              onPress={() => {
+                AppHaptics.selection();
+                triggerSmoothLayout();
+                setShowAllCategories((prev) => !prev);
+              }}
+              activeOpacity={0.72}
+              accessibilityRole="button"
+              accessibilityLabel={
+                isCategoryExpanded
+                  ? 'Show fewer categories'
+                  : `Show all ${activeCategories.length} categories`
+              }
+            >
+              <Text style={styles.expandCategoriesText}>
+                {isCategoryExpanded
+                  ? 'Show fewer'
+                  : `Show all (${activeCategories.length})`}
+              </Text>
+              <AnimatedChevron
+                open={isCategoryExpanded}
+                size={14}
+                color={Palette.primary}
+              />
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        {/* 6. Progressive Disclosure: Notes & Lent / Borrowed Split */}
+        <View style={styles.optionalCard}>
+          <TouchableOpacity
+            style={styles.optionalToggleRow}
+            onPress={() => {
+              AppHaptics.selection();
+              triggerSmoothLayout();
+              setShowOptionalDetails((prev) => !prev);
+            }}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel="Toggle optional notes and lent split"
+            accessibilityState={{ expanded: showOptionalDetails }}
+          >
+            <View style={styles.optionalToggleLeft}>
+              <Text style={styles.optionalToggleTitle}>Notes & Lent Split</Text>
+              <Text style={styles.optionalToggleHint} numberOfLines={1}>
+                {manNotes.trim() || manIsLent || isEditingRepayment
+                  ? [
+                      manNotes.trim() ? 'Note added' : '',
+                      manIsLent
+                        ? manType === 'income'
+                          ? 'Borrowed'
+                          : 'Lent'
+                        : isEditingRepayment
+                          ? 'Repayment'
+                          : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : 'Optional'}
+              </Text>
+            </View>
+            <AnimatedChevron
+              open={showOptionalDetails}
+              size={16}
+              color={Palette.muted}
+            />
+          </TouchableOpacity>
+
+          {showOptionalDetails ? (
+            <AnimatedDisclosure>
+              <View style={styles.optionalBody}>
+                <Text style={styles.fieldLabel}>Notes</Text>
+                <StableTextInput
+                  style={styles.textInput}
+                  placeholder="Add a note"
+                  placeholderTextColor={Palette.mutedSoft}
+                  value={manNotes}
+                  onChangeText={onChangeNotes}
+                  maxLength={100}
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                />
+
+                <View style={styles.lentRow}>
+                  <View style={styles.lentTextCol}>
+                    <Text style={styles.lentTitle}>
+                      {isEditingRepayment
+                        ? 'Loan Repayment'
+                        : manType === 'income'
+                          ? 'Borrowed Money'
+                          : 'Lent Money'}
+                    </Text>
+                    {loanTypeLocked ? (
+                      <Text style={styles.lentLockedHint}>
+                        {isEditingRepayment ? 'Linked to parent loan' : 'Has linked repayments'}
+                      </Text>
+                    ) : null}
+                  </View>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.switchTrack,
+                      manIsLent && styles.switchTrackOn,
+                      loanTypeLocked && { opacity: 0.45 },
+                    ]}
+                    disabled={loanTypeLocked}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      triggerSmoothLayout();
+                      onChangeIsLent?.(!manIsLent);
+                    }}
+                    activeOpacity={0.8}
+                    accessibilityRole="switch"
+                    accessibilityState={{ checked: manIsLent, disabled: loanTypeLocked }}
+                    accessibilityLabel={manType === 'income' ? 'Borrowed Money' : 'Lent Money'}
+                  >
+                    <View
+                      style={[
+                        styles.switchThumb,
+                        manIsLent && styles.switchThumbOn,
+                      ]}
+                    />
+                  </TouchableOpacity>
+                </View>
+
+                {manIsLent ? (
+                  <View style={styles.lentCounterpartyWrap}>
+                    <Text style={styles.fieldLabel}>
+                      {manType === 'income' ? 'Borrowed from' : 'Lent to'}
+                    </Text>
+                    <StableTextInput
+                      style={styles.textInput}
+                      placeholder="Person's name"
+                      placeholderTextColor={Palette.mutedSoft}
+                      value={manLentTo}
+                      onChangeText={onChangeLentTo}
+                      maxLength={50}
+                      returnKeyType="done"
+                      onSubmitEditing={Keyboard.dismiss}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            </AnimatedDisclosure>
+          ) : null}
+        </View>
+      </KeyboardSafeContainer>
+
+      {!isKeyboardVisible && (
+        <View
+          style={[
+            styles.stickyFooter,
+            { paddingBottom: Math.max(insets.bottom, 16) },
+          ]}
+        >
+          <TouchableOpacity
+            style={[styles.confirmBtn, !canSubmit && styles.confirmBtnDisabled]}
+            onPress={handleSubmit}
+            disabled={!canSubmit}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={isEditing ? 'Save changes' : 'Save transaction'}
+            accessibilityState={{ disabled: !canSubmit, busy: saving }}
+          >
+            {saving ? (
+              <ActivityIndicator
+                size="small"
+                color={Palette.white}
+                style={{ marginRight: 8 }}
+              />
+            ) : (
+              <Check size={17} color={Palette.white} style={{ marginRight: 8 }} />
             )}
+            <Text style={styles.confirmBtnText} numberOfLines={1}>
+              {ctaLabel}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      <DatePickerModal
+        visible={datePickerVisible}
+        selectedDate={manDate}
+        onSelectDate={(picked) => {
+          onChangeDate(picked);
+          setDatePickerVisible(false);
+        }}
+        onClose={() => setDatePickerVisible(false)}
+      />
 
       <AmountInputModal
         visible={amountModalVisible}
         title={isEditing ? 'Edit Amount' : 'Enter Amount'}
-        subtitle={`Transaction amount in ${manCurrency}`}
+        subtitle={manMerchant.trim() ? manMerchant.trim() : undefined}
         initialAmount={manAmount}
+        privacyMode={privacyMode}
         currency={manCurrency}
-        onConfirm={(formatted) => onChangeAmount(formatted)}
+        onConfirm={(formatted) => {
+          onChangeAmount(formatted);
+          setAmountModalVisible(false);
+        }}
         onClose={() => setAmountModalVisible(false)}
       />
     </BottomSheetModal>
@@ -1180,312 +1072,200 @@ export const ManualTxModal = React.memo<ManualTxModalProps>(({
 ManualTxModal.displayName = 'ManualTxModal';
 
 const styles = StyleSheet.create({
-  segmentedControl: {
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 24,
+  },
+
+  /* ── 1. Expense | Income Segmented Control ─────────────────────────── */
+  typeSegmentTrack: {
     flexDirection: 'row',
     backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    padding: 4,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    borderRadius: 12,
+    padding: 3,
+    marginBottom: 8,
   },
-  segmentBtn: {
+  typeSegmentBtn: {
     flex: 1,
     paddingVertical: 9,
+    borderRadius: 9,
     alignItems: 'center',
-    borderRadius: 10,
+    justifyContent: 'center',
   },
-  segmentBtnActiveExpense: {
-    backgroundColor: Palette.primary,
+  typeSegmentBtnActive: {
+    backgroundColor: Palette.white,
   },
-  segmentBtnActiveIncome: {
-    backgroundColor: Palette.accentTeal,
-  },
-  segmentBtnText: {
-    ...Typography.body,
-    fontSize: 13,
+  typeSegmentText: {
+    ...Typography.caption,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.muted,
   },
-  segmentBtnTextActive: {
-    color: Palette.white,
-  },
-  inputLabel: {
-    ...Typography.label,
-    color: Palette.muted,
-    marginBottom: 6,
-  },
-  requiredStar: {
+  typeSegmentTextExpense: {
     color: Palette.primary,
     fontWeight: '700',
   },
-  textInputBox: {
-    ...Typography.body,
-    fontSize: 14,
-    backgroundColor: Palette.white,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    color: Palette.ink,
+  typeSegmentTextIncome: {
+    color: Palette.accentTeal,
+    fontWeight: '700',
   },
-  amountHeaderRow: {
+
+  /* ── 2. Amount-First Centered Hero ─────────────────────────────────── */
+  amountHeroTap: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 6,
+    paddingTop: 18,
+    paddingBottom: 8,
+  },
+  amountHeroCurrency: {
+    ...Typography.subheading,
+    fontSize: 20,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  amountHeroValue: {
+    ...Typography.display,
+    fontSize: 38,
+    lineHeight: 44,
+    fontWeight: '700',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  amountHeroPlaceholder: {
+    color: Palette.mutedSoft,
+  },
+  balanceWarningSlot: {
+    minHeight: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 10,
+  },
+  balanceWarning: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.error,
+    textAlign: 'center',
+  },
+
+  /* ── 3. Inline Date & Time Bar ─────────────────────────────────────── */
+  dateTimeBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 14,
-    marginBottom: 6,
+    gap: 10,
+    marginBottom: 14,
+    paddingHorizontal: 2,
   },
-  amountCurrencyChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 999,
-    backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    maxWidth: '62%',
+  dateInlineGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    flexShrink: 1,
   },
-  amountCurrencyChipText: {
-    ...Typography.code,
-    fontSize: 10.5,
+  dateLinkText: {
+    ...Typography.caption,
+    fontSize: 12.5,
     fontWeight: '500',
     color: Palette.muted,
   },
-  dateHeaderRow: {
+  dateLinkTextActive: {
+    color: Palette.primary,
+    fontWeight: '700',
+  },
+  inlineSep: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.hairline,
+  },
+  pickDateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 1,
+  },
+  timeInlinePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 9,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    flexShrink: 0,
+  },
+  timeInput: {
+    ...Typography.mono,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Palette.ink,
+    minWidth: 40,
+    textAlign: 'center',
+    paddingVertical: 0,
+    paddingHorizontal: 0,
+  },
+
+  /* ── 4. Grouped Details Card ───────────────────────────────────────── */
+  detailsCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 16,
+    marginBottom: 20,
+  },
+  fieldHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 8,
-    marginBottom: 8,
-    gap: 8,
+    marginBottom: 6,
   },
-  dateSelectorCard: {
-    width: '100%',
-    flexDirection: 'row',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    height: 42,
-    alignItems: 'center',
-  },
-  dateSegmentBtn: {
-    flex: 1,
-    minWidth: 0,
-    height: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: 11,
-    paddingHorizontal: 6,
-    overflow: 'hidden',
-  },
-  dateSegmentIcon: {
-    marginRight: 4,
-    flexShrink: 0,
-  },
-  dateSegmentBtnActive: {
-    backgroundColor: Palette.primary,
-    shadowColor: Palette.ink,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  dateSegmentText: {
+  fieldLabel: {
     ...Typography.caption,
     fontSize: 12,
     fontWeight: '600',
     color: Palette.muted,
-    flexShrink: 1,
-    textAlign: 'center',
+    marginBottom: 6,
   },
-  dateSegmentTextActive: {
-    color: Palette.white,
-    fontWeight: '700',
-  },
-  timeBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 30,
-    paddingHorizontal: 10,
-    borderRadius: 999,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    flexShrink: 0,
-  },
-  timeLabel: {
+  fieldLabelInline: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     color: Palette.muted,
   },
-  timeInput: {
-    ...Typography.code,
-    fontSize: 11.5,
-    fontWeight: '500',
-    color: Palette.ink,
-    width: 46,
-    textAlign: 'center',
-    padding: 0,
-    margin: 0,
-  },
-  amountInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.white,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-    height: 48,
-  },
-  currencyPrefixBadge: {
-    width: 52,
-    height: '100%',
-    backgroundColor: '#EBE5DF',
-    borderRightWidth: 1,
-    borderRightColor: Palette.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  currencyPrefixText: {
-    ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  amountDisplayText: {
-    flex: 1,
-    ...Typography.mono,
-    fontSize: 18,
-    fontWeight: '700',
-    color: Palette.ink,
-    paddingHorizontal: 14,
-  },
-  amountPlaceholderText: {
-    color: Palette.muted,
-    fontWeight: '400',
-  },
-  methodSelectedBadge: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.primary,
-  },
-  methodLedgerCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  methodLedgerRow: {
-    flexDirection: 'row',
-  },
-  methodLedgerRowBorder: {
-    borderBottomWidth: 1,
-    borderBottomColor: Palette.hairline,
-  },
-  methodLedgerCell: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    minHeight: 48,
-    paddingHorizontal: 11,
-    paddingVertical: 10,
-    backgroundColor: Palette.white,
-  },
-  methodLedgerCellLeft: {
-    borderRightWidth: 1,
-    borderRightColor: Palette.hairline,
-  },
-  methodLedgerCellActive: {
-    backgroundColor: Palette.tintExpense,
-  },
-  methodIconWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  methodIconWrapActive: {
-    backgroundColor: Palette.primary,
-  },
-  methodLedgerLabel: {
-    flex: 1,
+  inlineActionLink: {
     ...Typography.caption,
     fontSize: 12.5,
-    lineHeight: 16,
     fontWeight: '600',
-    color: Palette.ink,
-  },
-  methodLedgerLabelActive: {
     color: Palette.primary,
-    fontWeight: '700',
   },
-  methodRadioDot: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    borderWidth: 1.5,
-    borderColor: Palette.hairline,
+  textInput: {
     backgroundColor: Palette.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  methodRadioDotActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  sectionHeaderLabel: {
-    ...Typography.label,
-    color: Palette.muted,
-  },
-  sectionHeaderAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: Palette.tintExpense,
     borderWidth: 1,
-    borderColor: Palette.tintExpenseBorder,
-  },
-  sectionHeaderActionText: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.primary,
+    borderColor: Palette.hairline,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    ...Typography.body,
+    fontSize: 14.5,
+    color: Palette.ink,
   },
   emptySelectorCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 14,
-    borderRadius: 14,
-    backgroundColor: Palette.white,
+    paddingVertical: 13,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    borderStyle: 'dashed',
+    backgroundColor: Palette.canvas,
   },
   emptySelectorText: {
     ...Typography.caption,
@@ -1493,298 +1273,201 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.primary,
   },
-  gridBlock: {
-    gap: 8,
+
+  /* ── 5. Opsi B: 4-Column Open Circular Category Grid ───────────────── */
+  categorySection: {
+    marginBottom: 20,
   },
-  gridRow3Col: {
+  categoryHeaderRow: {
     flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    ...Typography.subheading,
+    fontSize: 15,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  categoryHintInline: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
+    marginBottom: 10,
+  },
+  categoryHintError: {
+    color: Palette.error,
+    fontWeight: '600',
+  },
+  categoryGrid: {
+    gap: 14,
+  },
+  categoryGridRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
     gap: 8,
   },
-  gridCol: {
+  categoryCell: {
     flex: 1,
-    flexBasis: 0,
-    minWidth: 0,
+    alignItems: 'center',
+    paddingVertical: 2,
   },
-  gridSlotEmpty: {
+  categoryCellEmpty: {
     flex: 1,
-    flexBasis: 0,
-    minWidth: 0,
   },
-  selectorListCard: {
+  categoryCircle: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 6,
+  },
+  categoryLabel: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '500',
+    color: Palette.muted,
+    textAlign: 'center',
+  },
+  categoryLabelActive: {
+    color: Palette.ink,
+    fontWeight: '700',
+  },
+  expandCategoriesBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingVertical: 11,
+    marginTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  expandCategoriesText: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: Palette.primary,
+  },
+
+  /* ── 6. Optional Notes & Lent Split ────────────────────────────────── */
+  optionalCard: {
     backgroundColor: Palette.white,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  selectorListRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 58,
-    paddingHorizontal: 13,
-    gap: 10,
-    backgroundColor: Palette.white,
-  },
-  selectorListRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  selectorListRowActive: {
-    backgroundColor: Palette.tintExpense,
-  },
-  selectorRowIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowIconBoxActive: {
-    backgroundColor: Palette.primary,
-  },
-  selectorRowCenter: {
-    flex: 1,
-    minWidth: 0,
-    justifyContent: 'center',
-  },
-  selectorRowName: {
-    ...Typography.body,
-    fontSize: 13.5,
-    lineHeight: 17,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  selectorRowNameActive: {
-    color: Palette.primary,
-    fontWeight: '700',
-  },
-  selectorRowMeta: {
-    ...Typography.caption,
-    fontSize: 11,
-    lineHeight: 14,
-    color: Palette.muted,
-    marginTop: 1,
-  },
-  selectorRowRight: {
-    maxWidth: '42%',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowBalance: {
-    ...Typography.mono,
-    fontSize: 12.5,
-    lineHeight: 16,
-    fontWeight: '600',
-    color: Palette.bodyStrong,
-    textAlign: 'right',
-  },
-  selectorRowBalanceActive: {
-    color: Palette.primaryActive,
-    fontWeight: '700',
-  },
-  selectorRowRadio: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: Palette.hairline,
-    backgroundColor: Palette.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowRadioActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
-  },
-  categoryHintInline: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.muted,
-    marginBottom: 8,
-    marginTop: -2,
-  },
-  categoryHintError: {
-    color: Palette.error,
-  },
-  categorySquareTile: {
-    flex: 1,
-    width: '100%',
-    minWidth: 0,
-    minHeight: 74,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 5,
-    paddingVertical: 8,
-    borderRadius: 13,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  categorySquareIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 5,
-  },
-  categorySquareLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    lineHeight: 13.5,
-    fontWeight: '500',
-    color: Palette.bodyStrong,
-    textAlign: 'center',
-    width: '100%',
-  },
-  categorySquareLabelActive: {
-    color: Palette.ink,
-    fontWeight: '700',
-  },
-  balanceWarningSlot: {
-    height: 20,
-    justifyContent: 'center',
-    marginTop: 4,
-  },
-  balanceWarning: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.error,
+    paddingHorizontal: 16,
   },
   optionalToggleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 14,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    paddingVertical: 14,
+    gap: 12,
   },
   optionalToggleLeft: {
     flex: 1,
     minWidth: 0,
-    marginRight: 10,
   },
   optionalToggleTitle: {
-    ...Typography.body,
-    fontSize: 13.5,
-    lineHeight: 18,
+    ...Typography.subheading,
+    fontSize: 14,
     fontWeight: '600',
     color: Palette.ink,
   },
   optionalToggleHint: {
     ...Typography.caption,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: 12,
     color: Palette.muted,
     marginTop: 1,
   },
-  optionalChevronBox: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  optionalContent: {
-    marginTop: 12,
-  },
-  lentCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    marginTop: 16,
-  },
-  lentHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  lentTitle: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  lentSubtitle: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  lentToggleBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  lentToggleBtnActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
-  },
-  lentToggleText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  lentToggleTextActive: {
-    color: Palette.white,
-  },
-  lentInputLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
-    color: Palette.muted,
-    marginBottom: 6,
-  },
-  lentInput: {
-    backgroundColor: Palette.white,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-    color: Palette.ink,
-  },
-  stickyFooter: {
-    paddingHorizontal: 20,
+  optionalBody: {
+    paddingBottom: 16,
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
+  },
+  lentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 14,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  lentTextCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  lentTitle: {
+    ...Typography.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  lentLockedHint: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+  },
+  switchTrack: {
+    width: 44,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: Palette.hairline,
+    padding: 3,
+    justifyContent: 'center',
+  },
+  switchTrackOn: {
+    backgroundColor: Palette.primary,
+  },
+  switchThumb: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     backgroundColor: Palette.white,
+  },
+  switchThumbOn: {
+    transform: [{ translateX: 18 }],
+  },
+  lentCounterpartyWrap: {
+    marginTop: 12,
+  },
+
+  /* ── Sticky Footer ─────────────────────────────────────────────────── */
+  stickyFooter: {
+    paddingHorizontal: 20,
+    paddingTop: 14,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+    backgroundColor: Palette.canvas,
   },
   confirmBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    paddingVertical: 13,
     borderRadius: 14,
+    minHeight: 50,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
   },
   confirmBtnDisabled: {
-    opacity: 0.6,
+    backgroundColor: Palette.primaryDisabled,
   },
   confirmBtnText: {
     ...Typography.body,
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '700',
     color: Palette.white,
   },
 });

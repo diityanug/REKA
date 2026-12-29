@@ -1,37 +1,36 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   TouchableOpacity,
-  ScrollView,
+  Animated,
+  useWindowDimensions,
   StyleSheet,
 } from 'react-native';
 import {
-  TrendingUp,
-  TrendingDown,
-  Edit3,
-  Camera,
-  ImageIcon,
-  ArrowLeftRight,
+  ArrowUpRight,
+  ArrowDownRight,
   Plus,
   ChevronLeft,
   ChevronRight,
-  Calendar,
-  Receipt,
-  FileText,
   Zap,
+  ArrowUpDown,
+  FileText,
+  Layers,
 } from 'lucide-react-native';
+import { WalletCardVisual, CARD_ASPECT_RATIO } from '../WalletCardVisual';
 import { Palette, Typography } from '../../theme/tokens';
 import {
   Wallet,
   Transaction,
   RoutineBundle,
+  AllocationPlan,
   CurrencyType,
   BillingCycleConfig,
-  CategoryIconContext,
   isTransferTransaction,
 } from '../../types';
 import { isRoutineLoggedOnDate } from '../../utils/routines';
+import { AllocationPlanCard } from '../AllocationPlanCard';
 import { CategoryIcon } from '../CategoryIcon';
 import { formatCurrency, formatMonthYear, getPrevMonthKey, getNextMonthKey, roundCurrencyAmount } from '../../utils/formatters';
 import {
@@ -43,104 +42,155 @@ import {
 } from '../../utils/billingCycle';
 import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { AppHaptics } from '../../utils/haptics';
-import { AccountCardItem } from '../AccountCardItem';
-import { TransactionItemRow } from '../TransactionItemRow';
 import { ScalePressable } from '../MotionPrimitives';
+
+const CARD_DOT_SIZE = 6;
+const CARD_DOT_GAP = 6;
+const CARD_ACTIVE_PILL_WIDTH = 20;
+const CARD_DOT_SLOT = CARD_DOT_SIZE + CARD_DOT_GAP;
+const CARD_DOT_SHIFT = CARD_ACTIVE_PILL_WIDTH - CARD_DOT_SIZE;
 
 interface RoutineCardProps {
   routine: RoutineBundle;
   todayStr: string;
   walletById: Map<string, Wallet>;
   privacyMode: boolean;
+  isLast?: boolean;
   onRun: (routine: RoutineBundle) => void;
   onEdit?: (routine: RoutineBundle) => void;
 }
 
 const RoutineCard = React.memo<RoutineCardProps>(
-  ({ routine, todayStr, walletById, privacyMode, onRun, onEdit }) => {
+  ({ routine, todayStr, walletById, privacyMode, isLast = false, onRun, onEdit }) => {
     const doneToday = isRoutineLoggedOnDate(routine, todayStr);
-    const iconBoxBg = doneToday ? Palette.accentTeal : Palette.primary;
+    const hasIncome = routine.items.some((it) => it.type === 'income');
+    const hasExpense = routine.items.some((it) => it.type !== 'income');
+    const isIncomeOnly = hasIncome && !hasExpense;
+    const isMixed = hasIncome && hasExpense;
+    const iconBg = doneToday
+      ? Palette.tintIncome
+      : isIncomeOnly
+        ? '#EAF8ED'
+        : Palette.tintExpense;
+    const iconColor = doneToday
+      ? Palette.accentTeal
+      : isIncomeOnly
+        ? Palette.success
+        : Palette.primary;
 
-    const totals = routine.items.reduce(
+    const breakdown = routine.items.reduce(
       (acc, it) => {
         const w = walletById.get(it.walletId);
         if (!w) return acc;
-        acc[w.currency] = roundCurrencyAmount(acc[w.currency] + it.amount, w.currency);
+        const curr = w.currency;
+        if (it.type === 'income') {
+          acc.income[curr] = roundCurrencyAmount(acc.income[curr] + it.amount, curr);
+        } else {
+          acc.expense[curr] = roundCurrencyAmount(acc.expense[curr] + it.amount, curr);
+        }
         return acc;
       },
-      { IDR: 0, USD: 0 } as Record<CurrencyType, number>
+      {
+        income: { IDR: 0, USD: 0 } as Record<CurrencyType, number>,
+        expense: { IDR: 0, USD: 0 } as Record<CurrencyType, number>,
+      }
     );
-    const totalLabel = privacyMode
+
+    const fmtPair = (vals: Record<CurrencyType, number>) => {
+      if (vals.IDR > 0 && vals.USD > 0) {
+        return `${formatCurrency(vals.IDR, 'IDR', false)} + ${formatCurrency(vals.USD, 'USD', false)}`;
+      }
+      return vals.USD > 0
+        ? formatCurrency(vals.USD, 'USD', false)
+        : formatCurrency(vals.IDR, 'IDR', false);
+    };
+
+    const singleAmountLabel = privacyMode
       ? '••••••'
-      : totals.IDR > 0 && totals.USD > 0
-        ? `${formatCurrency(totals.IDR, 'IDR', false)} + ${formatCurrency(totals.USD, 'USD', false)}`
-        : totals.USD > 0
-          ? formatCurrency(totals.USD, 'USD', false)
-          : formatCurrency(totals.IDR, 'IDR', false);
+      : isIncomeOnly
+        ? `+${fmtPair(breakdown.income)}`
+        : fmtPair(breakdown.expense);
+
+    const singleAmountColor = privacyMode
+      ? Palette.ink
+      : isIncomeOnly
+        ? Palette.success
+        : Palette.ink;
 
     const itemCountLabel = `${routine.items.length} ${routine.items.length === 1 ? 'item' : 'items'}`;
 
     return (
-      <ScalePressable
-        style={styles.routineCardOuter}
-        contentStyle={styles.routineCard}
-        scaleTo={0.975}
-        activeOpacity={0.94}
-        onPress={() => {
-          AppHaptics.light();
-          onRun(routine);
-        }}
-        onLongPress={
-          onEdit
-            ? () => {
-                AppHaptics.medium();
-                onEdit(routine);
-              }
-            : undefined
-        }
-        accessibilityRole="button"
-        accessibilityLabel={`${routine.name}, ${itemCountLabel}${doneToday ? ', done today' : ''}`}
-        accessibilityHint={onEdit ? 'Tap to open, long press to edit' : 'Tap to open'}
-      >
-        <View style={styles.routineTopRow}>
-          <View style={styles.routineLeft}>
-            <View style={[styles.routineIconBox, { backgroundColor: iconBoxBg }]}>
-              <CategoryIcon name={routine.icon || 'Bus'} size={19} color={Palette.white} />
-            </View>
-            <View style={styles.routineTextCol}>
-              <Text style={styles.routineTitle} numberOfLines={2}>
-                {routine.name}
-              </Text>
-              <Text style={styles.routineSubText} numberOfLines={1}>
-                {itemCountLabel}
-              </Text>
-            </View>
+      <View>
+        <TouchableOpacity
+          style={styles.editorialRow}
+          activeOpacity={0.62}
+          onPress={() => {
+            AppHaptics.light();
+            onRun(routine);
+          }}
+          onLongPress={
+            onEdit
+              ? () => {
+                  AppHaptics.medium();
+                  onEdit(routine);
+                }
+              : undefined
+          }
+          accessibilityRole="button"
+          accessibilityLabel={`${routine.name}, ${itemCountLabel}${doneToday ? ', done today' : ''}`}
+          accessibilityHint={onEdit ? 'Tap to open, long press to edit' : 'Tap to open'}
+        >
+          <View style={[styles.editorialIconCircle, { backgroundColor: iconBg }]}>
+            <CategoryIcon name={routine.icon || 'Bus'} size={18} color={iconColor} />
           </View>
 
-          <View style={styles.routineRight}>
-            {doneToday ? (
-              <View style={[styles.routineStateBadge, styles.routineStateBadgeDone]}>
-                <Text style={[styles.routineStateText, styles.routineStateTextDone]}>
-                  Done
+          <View style={styles.editorialTextCol}>
+            <Text style={styles.editorialTitle} numberOfLines={1}>
+              {routine.name}
+            </Text>
+            <Text style={styles.editorialSubText} numberOfLines={1}>
+              {itemCountLabel}
+              {doneToday ? (
+                <Text style={styles.editorialDoneInline}> · Done today</Text>
+              ) : null}
+            </Text>
+          </View>
+
+          <View style={styles.editorialRightCol}>
+            {isMixed && !privacyMode ? (
+              <View style={styles.editorialMixedCol}>
+                <Text
+                  style={[styles.editorialMixedVal, { color: Palette.success }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                >
+                  +{fmtPair(breakdown.income)}
+                </Text>
+                <Text
+                  style={[styles.editorialMixedVal, { color: Palette.ink }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                >
+                  -{fmtPair(breakdown.expense)}
                 </Text>
               </View>
-            ) : null}
-            <ChevronRight size={16} color={Palette.mutedSoft} />
+            ) : (
+              <Text
+                style={[styles.editorialAmount, { color: singleAmountColor }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                {singleAmountLabel}
+              </Text>
+            )}
+            <ChevronRight size={15} color={Palette.mutedSoft} style={styles.editorialChevron} />
           </View>
-        </View>
-
-        <View style={styles.routineBottomRow}>
-          <Text style={styles.routineCaption}>{doneToday ? 'Done today' : 'Total'}</Text>
-          <Text
-            style={styles.routineTotal}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.75}
-          >
-            {totalLabel}
-          </Text>
-        </View>
-      </ScalePressable>
+        </TouchableOpacity>
+        {!isLast ? <View style={styles.editorialInsetDivider} /> : null}
+      </View>
     );
   }
 );
@@ -150,88 +200,114 @@ interface OverviewTabProps {
   wallets: Wallet[];
   transactions: Transaction[];
   dailyRoutines?: RoutineBundle[];
-  activeCurrency: CurrencyType;
+  allocationPlans?: AllocationPlan[];
+  exchangeRate?: number;
   privacyMode: boolean;
   selectedMonth: string; // 'YYYY-MM' or 'all'
   billingCycle?: BillingCycleConfig;
   availableMonths?: string[];
-  scanning: boolean;
-  onNavigateToAccounts?: () => void;
-  onNavigateToHistory?: () => void;
   onSelectMonth: (month: string) => void;
   onOpenMonthPicker: () => void;
-  onOpenTransferModal: () => void;
-  onOpenManualModal: () => void;
-  onScanReceipt: () => void;
-  onPickFromGallery: () => void;
-  onImportStatement?: () => void;
   onOpenCreateRoutine?: () => void;
   onOpenEditRoutine?: (routine: RoutineBundle) => void;
   onOpenRunRoutine?: (routine: RoutineBundle) => void;
+  onCreateAllocationPlan?: () => void;
+  onSelectAllocationPlan?: (plan: AllocationPlan) => void;
+  onEditAllocationPlan?: (plan: AllocationPlan) => void;
   onOpenAccountDetail: (w: Wallet) => void;
   onOpenAddAccount: () => void;
-  onSelectTransaction: (tx: Transaction) => void;
-  onCurrencyChange?: (currency: CurrencyType) => void;
-  getCategoryIconName: (
-    category: string,
-    type?: Transaction['type'],
-    context?: CategoryIconContext
-  ) => string;
-  getPocketName: (pocketId?: string) => string;
+  onImportStatement?: () => void;
+  onOpenManageOrder?: () => void;
 }
 
 export const OverviewTab = React.memo<OverviewTabProps>(({
   wallets,
   transactions,
   dailyRoutines = [],
-  activeCurrency,
+  allocationPlans = [],
+  exchangeRate = 16000,
   privacyMode,
   selectedMonth,
   billingCycle = DEFAULT_BILLING_CYCLE,
   availableMonths = [],
-  scanning,
-  onNavigateToAccounts,
-  onNavigateToHistory,
   onSelectMonth,
   onOpenMonthPicker,
-  onOpenTransferModal,
-  onOpenManualModal,
-  onScanReceipt,
-  onPickFromGallery,
-  onImportStatement,
   onOpenCreateRoutine,
   onOpenEditRoutine,
   onOpenRunRoutine,
+  onCreateAllocationPlan,
+  onSelectAllocationPlan,
+  onEditAllocationPlan,
   onOpenAccountDetail,
   onOpenAddAccount,
-  onSelectTransaction,
-  onCurrencyChange,
-  getCategoryIconName,
-  getPocketName,
+  onImportStatement,
+  onOpenManageOrder,
 }) => {
-  const idrWallets = useMemo(
-    () => wallets.filter((w) => w.currency === 'IDR'),
-    [wallets]
+  const { width: windowWidth } = useWindowDimensions();
+  const [cardScrollX] = useState(() => new Animated.Value(0));
+  const handleCardScroll = useMemo(
+    () =>
+      Animated.event(
+        [{ nativeEvent: { contentOffset: { x: cardScrollX } } }],
+        { useNativeDriver: true }
+      ),
+    [cardScrollX]
   );
+
+  useEffect(() => {
+    if (wallets.length <= 1) {
+      cardScrollX.setValue(0);
+    }
+  }, [wallets.length, cardScrollX]);
+
+  const portraitCardWidth = Math.min(Math.max(182, Math.round(windowWidth * 0.50)), 210);
+  const portraitCardHeight = Math.round(portraitCardWidth * CARD_ASPECT_RATIO);
+  const addCardWidth = Math.round(portraitCardWidth * 0.62);
+  const CAROUSEL_GAP = 12;
+  const CAROUSEL_SIDE_PADDING = 20;
+  const cardSnapInterval = portraitCardWidth + CAROUSEL_GAP;
+  const totalCarouselWidth =
+    CAROUSEL_SIDE_PADDING * 2 +
+    wallets.length * portraitCardWidth +
+    wallets.length * CAROUSEL_GAP +
+    addCardWidth;
+  const maxCardScrollX = Math.max(0, totalCarouselWidth - windowWidth);
+
+  // Per-card scroll offset anchors so snap points and native-driver pagination dots
+  // track every card accurately (including the last card's clamped scroll end).
+  const dotAnchors = useMemo(() => {
+    const count = wallets.length;
+    if (count <= 1) return [0];
+    const penultimateSnap = (count - 2) * cardSnapInterval;
+    if (maxCardScrollX > penultimateSnap + 1) {
+      return wallets.map((_, idx) =>
+        idx === count - 1 ? maxCardScrollX : idx * cardSnapInterval
+      );
+    }
+    const step = maxCardScrollX >= 1 ? maxCardScrollX / (count - 1) : cardSnapInterval;
+    return wallets.map((_, idx) => idx * step);
+  }, [wallets, cardSnapInterval, maxCardScrollX]);
+
+  const dotOutputRange = useMemo(
+    () => dotAnchors.map((_, idx) => idx * CARD_DOT_SLOT),
+    [dotAnchors]
+  );
+
+  const safeRate = Number.isFinite(exchangeRate) && exchangeRate > 0 ? exchangeRate : 16000;
+
   const walletById = useMemo(() => {
     const map = new Map<string, Wallet>();
     wallets.forEach((w) => map.set(w.id, w));
     return map;
   }, [wallets]);
-  const usdWallets = useMemo(
-    () => wallets.filter((w) => w.currency === 'USD'),
-    [wallets]
-  );
-  const idrTotalBalance = useMemo(
-    () => idrWallets.reduce((sum, w) => sum + w.balance, 0),
-    [idrWallets]
-  );
-  const usdTotalBalance = useMemo(
-    () => usdWallets.reduce((sum, w) => sum + w.balance, 0),
-    [usdWallets]
-  );
-  const activeTotalBalance =
-    activeCurrency === 'USD' ? usdTotalBalance : idrTotalBalance;
+
+  // Unified IDR total balance across all accounts (auto-converting any legacy USD wallet)
+  const activeTotalBalance = useMemo(() => {
+    const sum = wallets.reduce((acc, w) => {
+      return acc + (w.currency === 'USD' ? w.balance * safeRate : w.balance);
+    }, 0);
+    return roundCurrencyAmount(sum, 'IDR');
+  }, [wallets, safeRate]);
 
   // Same period-key rule the finance hook uses, updated live so the stepper can be bounded
   const { todayStr } = useCurrentDate();
@@ -275,42 +351,30 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     );
   }, [unifiedTransactions, selectedMonth, billingCycle]);
 
-  // Monthly stats for the active currency in the Hero Card (excluding internal transfers from In vs Out)
+  // Unified IDR monthly stats in the Hero Card (auto-converting any legacy USD tx via historical/live rate)
   const currentMonthlyStats = useMemo(() => {
     let rawIncome = 0;
     let rawExpense = 0;
     monthTransactions.forEach((tx) => {
       if (isTransferTransaction(tx)) return;
-      if (tx.currency === activeCurrency) {
-        if (tx.type === 'income') rawIncome += tx.amount;
-        if (tx.type === 'expense') rawExpense += tx.amount;
-      }
+      const txRate = tx.exchangeRate && tx.exchangeRate > 0 ? tx.exchangeRate : safeRate;
+      const amtIdr = tx.currency === 'USD' ? tx.amount * txRate : tx.amount;
+      if (tx.type === 'income') rawIncome += amtIdr;
+      if (tx.type === 'expense') rawExpense += amtIdr;
     });
-    const income = roundCurrencyAmount(rawIncome, activeCurrency);
-    const expense = roundCurrencyAmount(rawExpense, activeCurrency);
-    const totalVolume = roundCurrencyAmount(income + expense, activeCurrency);
-    const incomePct = totalVolume > 0 ? (income / totalVolume) * 100 : 50;
-    const expensePct = totalVolume > 0 ? (expense / totalVolume) * 100 : 50;
-    const incomePctLabel = totalVolume > 0 ? Math.round(incomePct) : 50;
-    const expensePctLabel = totalVolume > 0 ? 100 - incomePctLabel : 50;
-    const net = roundCurrencyAmount(income - expense, activeCurrency);
+    const income = roundCurrencyAmount(rawIncome, 'IDR');
+    const expense = roundCurrencyAmount(rawExpense, 'IDR');
+    const totalVolume = roundCurrencyAmount(income + expense, 'IDR');
+    const net = roundCurrencyAmount(income - expense, 'IDR');
     return {
       income,
       expense,
       net,
       totalVolume,
-      incomePct,
-      expensePct,
-      incomePctLabel,
-      expensePctLabel,
     };
-  }, [monthTransactions, activeCurrency]);
+  }, [monthTransactions, safeRate]);
 
-  const recentTransactions = useMemo(() => {
-    return monthTransactions.slice(0, 10);
-  }, [monthTransactions]);
-
-  // Stepper navigation logic (aligned with AnalyticsTab bounds & respects Payday Cycle)
+  // Stepper navigation logic (aligned with TrackerTab bounds & respects Payday Cycle)
   const { minPeriodKey, maxPeriodKey } = useMemo(() => {
     let minKey = shiftPeriodKey(currentPeriodKey, -11);
     let maxKey = currentPeriodKey;
@@ -347,357 +411,392 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
     selectedMonth === 'all'
       ? 'All Time'
       : formatMonthYear(selectedMonth);
+  const compactPeriodTitle = useMemo(() => {
+    if (selectedMonth === 'all') return 'All Time';
+    const parts = periodTitle.split(' ');
+    return parts.length === 2 ? `${parts[0].slice(0, 3)} ${parts[1]}` : periodTitle;
+  }, [selectedMonth, periodTitle]);
   const cycleRangeSubtitle = formatCycleRangeShort(selectedMonth, billingCycle);
+  const isNetPositive = currentMonthlyStats.net >= 0;
+  const netColor = privacyMode
+    ? Palette.muted
+    : currentMonthlyStats.net > 0
+      ? Palette.success
+      : currentMonthlyStats.net < 0
+        ? Palette.error
+        : Palette.muted;
 
   return (
     <View style={styles.container}>
-      {/* Total Balance Hero Card */}
+      {/* Unified Warm-White Editorial Total Balance Hero (Matches Portfolio & Tracker) */}
       <View style={styles.heroCard}>
+        {/* Tier 1: Eyebrow + Borderless Inline Period Switcher */}
         <View style={styles.heroTopRow}>
           <Text style={styles.heroLabel}>Total Balance</Text>
-          {onCurrencyChange ? (
-            <View style={styles.heroCurrencySwitch}>
-              {(['IDR', 'USD'] as const).map((curr) => {
-                const isSelected = activeCurrency === curr;
-                return (
-                  <TouchableOpacity
-                    key={curr}
-                    style={[
-                      styles.heroCurrencyBtn,
-                      isSelected && styles.heroCurrencyBtnActive,
-                    ]}
-                    onPress={() => {
-                      AppHaptics.selection();
-                      onCurrencyChange(curr);
-                    }}
-                    activeOpacity={0.75}
-                    hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Show ${curr} overview`}
-                    accessibilityState={{ selected: isSelected }}
-                  >
-                    <Text
-                      style={[
-                        styles.heroCurrencyBtnText,
-                        isSelected && styles.heroCurrencyBtnTextActive,
-                      ]}
-                    >
-                      {curr}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          ) : (
-            <View style={styles.currencyBadge}>
-              <Text style={styles.currencyBadgeText}>{activeCurrency}</Text>
-            </View>
-          )}
+          <View style={styles.heroPeriodNav}>
+            <TouchableOpacity
+              style={[styles.heroPeriodStepBtn, isPrevDisabled && styles.heroPeriodStepDisabled]}
+              onPress={handlePrevMonth}
+              activeOpacity={0.65}
+              disabled={isPrevDisabled}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Previous month"
+              accessibilityState={{ disabled: isPrevDisabled }}
+            >
+              <ChevronLeft size={14} color={Palette.muted} strokeWidth={2.2} />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.heroPeriodLabelBtn}
+              onPress={() => {
+                AppHaptics.light();
+                onOpenMonthPicker();
+              }}
+              activeOpacity={0.65}
+              hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
+              accessibilityRole="button"
+              accessibilityLabel={`Select period, currently ${periodTitle}`}
+            >
+              <Text style={styles.heroPeriodText} numberOfLines={1}>
+                {compactPeriodTitle}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.heroPeriodStepBtn, isNextDisabled && styles.heroPeriodStepDisabled]}
+              onPress={handleNextMonth}
+              activeOpacity={0.65}
+              disabled={isNextDisabled}
+              hitSlop={{ top: 10, bottom: 10, left: 6, right: 10 }}
+              accessibilityRole="button"
+              accessibilityLabel="Next month"
+              accessibilityState={{ disabled: isNextDisabled }}
+            >
+              <ChevronRight size={14} color={Palette.muted} strokeWidth={2.2} />
+            </TouchableOpacity>
+          </View>
         </View>
 
-        <Text style={styles.heroAmount} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-          {formatCurrency(activeTotalBalance, activeCurrency, privacyMode)}
+        {/* Tier 2: Primary Balance Anchor */}
+        <Text
+          style={styles.heroAmount}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+        >
+          {formatCurrency(activeTotalBalance, 'IDR', privacyMode)}
         </Text>
 
-        <View style={styles.heroDivider} />
-
-        {/* Monthly Period Navigator */}
-        <View style={styles.periodBar}>
-          <TouchableOpacity
-            style={[styles.stepperBtn, isPrevDisabled && styles.stepperBtnDisabled]}
-            onPress={handlePrevMonth}
-            activeOpacity={0.7}
-            disabled={isPrevDisabled}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-            accessibilityRole="button"
-            accessibilityLabel="Previous month"
-            accessibilityState={{ disabled: isPrevDisabled }}
-          >
-            <ChevronLeft size={16} color={Palette.ink} />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.periodCenterBtn}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenMonthPicker();
-            }}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel={`Select period, currently ${periodTitle}`}
-          >
-            <View style={styles.periodCenterRow}>
-              <Calendar size={13} color={Palette.primary} />
-              <Text style={styles.periodTitleText} numberOfLines={1}>{periodTitle}</Text>
-            </View>
-            <Text
-              style={styles.periodSubtitleText}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-              minimumFontScale={0.85}
-            >
-              {selectedMonth === 'all'
-                ? 'All-Time Flow'
-                : cycleRangeSubtitle
-                  ? `${cycleRangeSubtitle} • Payday cycle`
-                  : 'Tap to change month'}
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.stepperBtn, isNextDisabled && styles.stepperBtnDisabled]}
-            onPress={handleNextMonth}
-            activeOpacity={0.7}
-            disabled={isNextDisabled}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-            accessibilityRole="button"
-            accessibilityLabel="Next month"
-            accessibilityState={{ disabled: isNextDisabled }}
-          >
-            <ChevronRight size={16} color={Palette.ink} />
-          </TouchableOpacity>
-        </View>
-
-        {/* Dual Flow Metric Tiles for Selected Month */}
-        <View style={styles.flowMetricsRow}>
-          <View style={[styles.flowPill, { backgroundColor: '#EAF8ED' }]}>
-            <View style={[styles.flowIndicator, { backgroundColor: '#D1F4D9' }]}>
-              <TrendingUp size={14} color={Palette.success} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.flowLabel} numberOfLines={1}>Inflow</Text>
-              <Text
-                style={[styles.flowValue, { color: Palette.success }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.72}
-              >
-                {formatCurrency(currentMonthlyStats.income, activeCurrency, privacyMode)}
-              </Text>
-            </View>
-          </View>
-
-          <View style={[styles.flowPill, { backgroundColor: '#FDF2F2' }]}>
-            <View style={[styles.flowIndicator, { backgroundColor: '#FCD8D8' }]}>
-              <TrendingDown size={14} color={Palette.error} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.flowLabel} numberOfLines={1}>Outflow</Text>
-              <Text
-                style={[styles.flowValue, { color: Palette.error }]}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.72}
-              >
-                {formatCurrency(currentMonthlyStats.expense, activeCurrency, privacyMode)}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Minimalist Flow Ratio Track */}
-        <View style={styles.flowRatioSection}>
-          <View style={styles.dualFlowTrack}>
-            {!privacyMode && currentMonthlyStats.totalVolume > 0 ? (
-              <>
-                {currentMonthlyStats.income > 0 ? (
-                  <View
-                    style={[
-                      styles.dualFlowSegment,
-                      {
-                        flex: currentMonthlyStats.income,
-                        backgroundColor: Palette.success,
-                      },
-                    ]}
-                  />
-                ) : null}
-                {currentMonthlyStats.expense > 0 ? (
-                  <View
-                    style={[
-                      styles.dualFlowSegment,
-                      {
-                        flex: currentMonthlyStats.expense,
-                        backgroundColor: Palette.error,
-                      },
-                    ]}
-                  />
-                ) : null}
-              </>
+        {/* Tier 3: Plain Semantic Net Line + Optional Payday Cycle Range */}
+        <View style={styles.heroDeltaRow}>
+          {!privacyMode ? (
+            isNetPositive ? (
+              <ArrowUpRight size={14} color={netColor} strokeWidth={2.4} />
             ) : (
-              <View style={styles.dualFlowNeutral} />
-            )}
-          </View>
-          <View style={styles.flowRatioMetaRow}>
+              <ArrowDownRight size={14} color={netColor} strokeWidth={2.4} />
+            )
+          ) : null}
+          <Text style={[styles.heroDeltaText, { color: netColor }]} numberOfLines={1}>
+            {privacyMode
+              ? '••••••'
+              : `Net ${currentMonthlyStats.net > 0 ? '+' : currentMonthlyStats.net < 0 ? '-' : ''}${formatCurrency(Math.abs(currentMonthlyStats.net), 'IDR', false)}`}
+          </Text>
+          {cycleRangeSubtitle ? (
+            <Text style={styles.heroCycleText} numberOfLines={1}>
+              · {cycleRangeSubtitle}
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Tier 4: Symmetrical 50/50 Inflow | Outflow Hairline Split */}
+        <View style={styles.heroSplitFooter}>
+          <View style={styles.heroSplitCol}>
+            <Text style={styles.heroSplitLabel} numberOfLines={1}>
+              Inflow
+            </Text>
             <Text
-              style={[styles.flowRatioMetaText, styles.flowRatioNetText]}
+              style={[
+                styles.heroSplitValue,
+                { color: privacyMode ? Palette.ink : Palette.success },
+              ]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.8}
+              minimumFontScale={0.75}
             >
-              Net:{' '}
-              <Text
-                style={{
-                  fontWeight: '700',
-                  color: privacyMode
-                    ? Palette.ink
-                    : currentMonthlyStats.net >= 0
-                      ? Palette.success
-                      : Palette.error,
-                }}
-              >
-                {formatCurrency(currentMonthlyStats.net, activeCurrency, privacyMode)}
-              </Text>
+              {formatCurrency(currentMonthlyStats.income, 'IDR', privacyMode)}
             </Text>
-            <Text style={[styles.flowRatioMetaText, styles.flowRatioPctText]} numberOfLines={1}>
-              {privacyMode
-                ? 'Ratio hidden'
-                : currentMonthlyStats.totalVolume > 0
-                  ? `${currentMonthlyStats.incomePctLabel}% In / ${currentMonthlyStats.expensePctLabel}% Out`
-                  : 'No monthly flow'}
+          </View>
+
+          <View style={styles.heroSplitDivider} />
+
+          <View style={styles.heroSplitCol}>
+            <Text style={styles.heroSplitLabel} numberOfLines={1}>
+              Outflow
+            </Text>
+            <Text
+              style={[
+                styles.heroSplitValue,
+                { color: privacyMode ? Palette.ink : Palette.error },
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+            >
+              {formatCurrency(currentMonthlyStats.expense, 'IDR', privacyMode)}
             </Text>
           </View>
         </View>
-      </View>
 
-      {/* Quick Actions */}
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionTitle}>Quick Actions</Text>
-      </View>
-
-      <View style={styles.quickActionsGrid}>
-        <View style={styles.quickActionsRow}>
-          {/* Transfer Button */}
-          <ScalePressable
-            style={styles.actionTileOuter}
-            contentStyle={styles.actionTile}
-            scaleTo={0.93}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenTransferModal();
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Transfer funds between accounts or pockets"
-          >
-            <View style={[styles.actionIconBadge, { backgroundColor: Palette.surfaceDark }]}>
-              <ArrowLeftRight size={17} color={Palette.white} />
-            </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Transfer</Text>
-            <Text style={styles.actionTileSub} numberOfLines={1}>Move</Text>
-          </ScalePressable>
-
-          {/* Manual Entry Button */}
-          <ScalePressable
-            style={styles.actionTileOuter}
-            contentStyle={styles.actionTile}
-            scaleTo={0.93}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenManualModal();
-            }}
-            accessibilityRole="button"
-            accessibilityLabel="Add manual income or expense"
-          >
-            <View style={[styles.actionIconBadge, { backgroundColor: Palette.primary }]}>
-              <Edit3 size={17} color={Palette.white} />
-            </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Manual</Text>
-            <Text style={styles.actionTileSub} numberOfLines={1}>Entry</Text>
-          </ScalePressable>
-
-          {/* Scan Slip Button */}
-          <ScalePressable
-            style={styles.actionTileOuter}
-            contentStyle={styles.actionTile}
-            scaleTo={0.93}
-            onPress={() => {
-              AppHaptics.light();
-              onScanReceipt();
-            }}
-            disabled={scanning}
-            accessibilityRole="button"
-            accessibilityLabel="Scan receipt with camera"
-            accessibilityState={{ disabled: scanning }}
-          >
-            <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentTeal }]}>
-              <Camera size={17} color={Palette.white} />
-            </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Scan</Text>
-            <Text style={styles.actionTileSub} numberOfLines={1}>Camera</Text>
-          </ScalePressable>
+        {/* Ultra-Thin 3px Flow Proportion Hairline */}
+        <View style={styles.dualFlowTrack}>
+          {!privacyMode && currentMonthlyStats.totalVolume > 0 ? (
+            <>
+              {currentMonthlyStats.income > 0 ? (
+                <View
+                  style={[
+                    styles.dualFlowSegment,
+                    {
+                      flex: currentMonthlyStats.income,
+                      backgroundColor: Palette.success,
+                    },
+                  ]}
+                />
+              ) : null}
+              {currentMonthlyStats.expense > 0 ? (
+                <View
+                  style={[
+                    styles.dualFlowSegment,
+                    {
+                      flex: currentMonthlyStats.expense,
+                      backgroundColor: Palette.error,
+                    },
+                  ]}
+                />
+              ) : null}
+            </>
+          ) : (
+            <View style={styles.dualFlowNeutral} />
+          )}
         </View>
+      </View>
 
-        <View style={styles.quickActionsRow}>
-          {/* Upload Button */}
-          <ScalePressable
-            style={styles.actionTileOuter}
-            contentStyle={styles.actionTile}
-            scaleTo={0.93}
-            onPress={() => {
-              AppHaptics.light();
-              onPickFromGallery();
-            }}
-            disabled={scanning}
-            accessibilityRole="button"
-            accessibilityLabel="Upload receipt from gallery"
-            accessibilityState={{ disabled: scanning }}
-          >
-            <View style={[styles.actionIconBadge, { backgroundColor: '#6D28D9' }]}>
-              <ImageIcon size={17} color={Palette.white} />
-            </View>
-            <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Upload</Text>
-            <Text style={styles.actionTileSub} numberOfLines={1}>Gallery</Text>
-          </ScalePressable>
-
-          {/* e-Statement Button */}
+      {/* Cards Section — Single Source of Truth for All Accounts (tap card -> Detail & Pockets) */}
+      <View style={styles.cardsHeaderRow}>
+        <Text style={styles.sectionTitle}>Cards</Text>
+        <View style={styles.cardsActionsRow}>
+          {wallets.length > 1 && onOpenManageOrder ? (
+            <TouchableOpacity
+              style={styles.headerIconBtn}
+              onPress={() => {
+                AppHaptics.light();
+                onOpenManageOrder();
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Reorder cards"
+            >
+              <ArrowUpDown size={14} color={Palette.muted} />
+            </TouchableOpacity>
+          ) : null}
           {onImportStatement ? (
-            <ScalePressable
-              style={styles.actionTileOuter}
-              contentStyle={styles.actionTile}
-              scaleTo={0.93}
+            <TouchableOpacity
+              style={styles.headerIconBtn}
               onPress={() => {
                 AppHaptics.light();
                 onImportStatement();
               }}
-              disabled={scanning}
+              activeOpacity={0.75}
               accessibilityRole="button"
-              accessibilityLabel="Import e-Statement PDF or CSV"
-              accessibilityState={{ disabled: scanning }}
+              accessibilityLabel="Import e-Statement"
             >
-              <View style={[styles.actionIconBadge, { backgroundColor: Palette.accentAmber }]}>
-                <FileText size={17} color={Palette.white} />
-              </View>
-              <Text style={styles.actionTileTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>Import</Text>
-              <Text style={styles.actionTileSub} numberOfLines={1}>e-Bank</Text>
-            </ScalePressable>
-          ) : (
-            <View style={styles.actionTileOuter} />
-          )}
+              <FileText size={14} color={Palette.ink} />
+            </TouchableOpacity>
+          ) : null}
+          <TouchableOpacity
+            style={styles.headerAddBtn}
+            onPress={() => {
+              AppHaptics.light();
+              onOpenAddAccount();
+            }}
+            activeOpacity={0.82}
+            accessibilityRole="button"
+            accessibilityLabel="Add new account"
+          >
+            <Plus size={13} color={Palette.white} strokeWidth={2.5} />
+            <Text style={styles.headerAddText}>Add</Text>
+          </TouchableOpacity>
         </View>
       </View>
 
-      {/* Daily Routines — 1-Tap Commute & Recurring Shortcuts */}
-      {onOpenCreateRoutine && onOpenRunRoutine ? (
-        <>
-          <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionTitle}>Daily Routines</Text>
-            <TouchableOpacity
-              onPress={() => {
-                AppHaptics.light();
-                onOpenCreateRoutine();
-              }}
-              activeOpacity={0.7}
-              accessibilityRole="button"
-              accessibilityLabel="Create new daily routine"
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+      <View style={styles.bluCarouselWrap}>
+        {wallets.length === 0 ? (
+          <TouchableOpacity
+            style={styles.emptyAddCard}
+            onPress={onOpenAddAccount}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Add your first account"
+          >
+            <View style={styles.emptyAddIconCircle}>
+              <Plus size={22} color={Palette.primary} />
+            </View>
+            <Text style={styles.emptyAddTitle}>Add Your First Account</Text>
+            <Text style={styles.emptyAddDesc}>
+              Create a bank, cash, or e-wallet account.
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <>
+            <Animated.ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              decelerationRate="fast"
+              snapToOffsets={wallets.length > 1 ? dotAnchors : undefined}
+              disableIntervalMomentum={false}
+              directionalLockEnabled
+              nestedScrollEnabled
+              overScrollMode="never"
+              scrollEventThrottle={16}
+              style={styles.bleedScroll}
+              contentContainerStyle={styles.bleedScrollContent}
+              onScroll={handleCardScroll}
             >
-              <Text style={styles.viewAllPlansLink}>+ New</Text>
-            </TouchableOpacity>
+              {wallets.map((w) => {
+                const wName = w.name?.trim() || w.type;
+
+                return (
+                  <ScalePressable
+                    key={w.id}
+                    scaleTo={0.985}
+                    activeOpacity={0.96}
+                    pressDelay={120}
+                    onPress={() => {
+                      AppHaptics.light();
+                      onOpenAccountDetail(w);
+                    }}
+                    contentStyle={styles.portraitCardShadow}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${wName} card, ${w.type}`}
+                  >
+                    <WalletCardVisual
+                      wallet={w}
+                      width={portraitCardWidth}
+                      privacyMode={privacyMode}
+                    />
+                  </ScalePressable>
+                );
+              })}
+
+              <TouchableOpacity
+                style={[
+                  styles.portraitAddCard,
+                  {
+                    width: addCardWidth,
+                    height: portraitCardHeight,
+                  },
+                ]}
+                onPress={onOpenAddAccount}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel="Add new card account"
+              >
+                <View style={styles.addAccountIconCircle}>
+                  <Plus size={20} color={Palette.primary} />
+                </View>
+                <Text style={styles.addAccountCardTitle} numberOfLines={1}>
+                  Add Card
+                </Text>
+              </TouchableOpacity>
+            </Animated.ScrollView>
+
+            {wallets.length > 1 ? (
+              <View style={styles.paginationDotsRow}>
+                <View
+                  style={[
+                    styles.paginationTrack,
+                    {
+                      width:
+                        CARD_ACTIVE_PILL_WIDTH + (wallets.length - 1) * CARD_DOT_SLOT,
+                    },
+                  ]}
+                >
+                  {wallets.map((w, idx) => {
+                    if (idx === 0) {
+                      return (
+                        <View
+                          key={w.id}
+                          style={[styles.paginationDotIdle, { left: 0 }]}
+                        />
+                      );
+                    }
+                    const dotTranslateX = cardScrollX.interpolate({
+                      inputRange: [dotAnchors[idx - 1], dotAnchors[idx]],
+                      outputRange: [CARD_DOT_SHIFT, 0],
+                      extrapolate: 'clamp',
+                    });
+                    return (
+                      <Animated.View
+                        key={w.id}
+                        style={[
+                          styles.paginationDotIdle,
+                          {
+                            left: idx * CARD_DOT_SLOT,
+                            transform: [{ translateX: dotTranslateX }],
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.paginationActivePill,
+                      {
+                        transform: [
+                          {
+                            translateX: cardScrollX.interpolate({
+                              inputRange: dotAnchors,
+                              outputRange: dotOutputRange,
+                              extrapolate: 'clamp',
+                            }),
+                          },
+                        ],
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </>
+        )}
+      </View>
+
+      {/* Daily Routines (Clean Airy Rows) */}
+      {onOpenCreateRoutine && onOpenRunRoutine ? (
+        <View style={styles.editorialSection}>
+          <View style={styles.editorialSectionHeader}>
+            <Text style={styles.sectionTitle}>Daily Routines</Text>
+            {sortedRoutines.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenCreateRoutine();
+                }}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Create new daily routine"
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Text style={styles.viewAllPlansLink}>+ New</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
 
           {sortedRoutines.length === 0 ? (
-            <ScalePressable
-              contentStyle={styles.routineEmptyCard}
-              scaleTo={0.98}
+            <TouchableOpacity
+              style={styles.editorialRow}
+              activeOpacity={0.62}
               onPress={() => {
                 AppHaptics.light();
                 onOpenCreateRoutine();
@@ -705,199 +804,100 @@ export const OverviewTab = React.memo<OverviewTabProps>(({
               accessibilityRole="button"
               accessibilityLabel="Set up your first daily routine shortcut"
             >
-              <View style={styles.routineEmptyIcon}>
-                <Zap size={17} color={Palette.primary} />
+              <View style={[styles.editorialIconCircle, { backgroundColor: Palette.tintExpense }]}>
+                <Zap size={18} color={Palette.primary} />
               </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={styles.routineEmptyTitle}>Create a Daily Routine</Text>
-                <Text style={styles.routineEmptySub} numberOfLines={2}>
-                  Bundle KRL, MRT, parking, or daily habits into a 1-tap shortcut.
+              <View style={styles.editorialTextCol}>
+                <Text style={styles.editorialTitle} numberOfLines={1}>
+                  Create a Routine
+                </Text>
+                <Text style={styles.editorialSubText} numberOfLines={1}>
+                  Log recurring items in 1 tap
                 </Text>
               </View>
-              <ChevronRight size={16} color={Palette.mutedSoft} />
-            </ScalePressable>
+              <ChevronRight size={15} color={Palette.mutedSoft} style={styles.editorialChevron} />
+            </TouchableOpacity>
           ) : (
-            <View style={styles.routinesList}>
-              {sortedRoutines.map((routine) => (
+            <View>
+              {sortedRoutines.map((routine, idx) => (
                 <RoutineCard
                   key={routine.id}
                   routine={routine}
                   todayStr={todayStr}
                   walletById={walletById}
                   privacyMode={privacyMode}
+                  isLast={idx === sortedRoutines.length - 1}
                   onRun={onOpenRunRoutine}
                   onEdit={onOpenEditRoutine}
                 />
               ))}
             </View>
           )}
-        </>
+        </View>
       ) : null}
 
-      {/* Accounts & Wallets */}
-      <View style={styles.sectionTitleRow}>
-        <Text style={styles.sectionTitle}>Accounts & Wallets</Text>
-        {onNavigateToAccounts ? (
-          <TouchableOpacity
-            onPress={() => {
-              AppHaptics.selection();
-              onNavigateToAccounts();
-            }}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityLabel="See all accounts"
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          >
-            <Text style={styles.viewAllPlansLink}>See all</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-
-      {wallets.length === 0 ? (
-        <TouchableOpacity
-          style={styles.emptyAddCard}
-          onPress={onOpenAddAccount}
-          activeOpacity={0.8}
-          accessibilityRole="button"
-          accessibilityLabel="Create your first account"
-        >
-          <View style={styles.emptyAddIconCircle}>
-            <Plus size={22} color={Palette.primary} />
+      {/* Allocation Plans (Clean Airy Rows) */}
+      {onCreateAllocationPlan && onSelectAllocationPlan && onEditAllocationPlan ? (
+        <View style={styles.editorialSection}>
+          <View style={styles.editorialSectionHeader}>
+            <Text style={styles.sectionTitle}>Allocation Plans</Text>
+            {allocationPlans.length > 0 ? (
+              <TouchableOpacity
+                onPress={() => {
+                  AppHaptics.light();
+                  onCreateAllocationPlan();
+                }}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityLabel="Create new allocation plan"
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Text style={styles.viewAllPlansLink}>+ New</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
-          <Text style={styles.emptyAddTitle}>Create Your First Account</Text>
-          <Text style={styles.emptyAddDesc}>
-            Add a bank account, cash wallet, or e-wallet to start tracking.
-          </Text>
-        </TouchableOpacity>
-      ) : (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.accountsScroll}
-          contentContainerStyle={styles.accountsScrollContent}
-        >
-          {wallets.map((w) => (
-            <AccountCardItem
-              key={w.id}
-              wallet={w}
-              privacyMode={privacyMode}
-              onPress={onOpenAccountDetail}
-              variant="horizontal"
-            />
-          ))}
 
-          <TouchableOpacity
-            style={styles.addAccountCardHorizontal}
-            onPress={onOpenAddAccount}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="Add new account"
-          >
-            <View style={styles.addAccountIconCircle}>
-              <Plus size={20} color={Palette.primary} />
-            </View>
-            <Text style={styles.addAccountCardTitle} numberOfLines={1}>
-              Add Account
-            </Text>
-          </TouchableOpacity>
-        </ScrollView>
-      )}
-
-      {/* Monthly Transactions */}
-      <View style={styles.txSectionHeader}>
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={styles.sectionTitle}>Recent Transactions</Text>
-          <Text style={styles.txSectionPeriod}>
-            {selectedMonth === 'all' ? 'All Time' : periodTitle}
-          </Text>
-        </View>
-        {onNavigateToHistory ? (
-          <TouchableOpacity
-            onPress={() => {
-              AppHaptics.light();
-              onNavigateToHistory();
-            }}
-            activeOpacity={0.7}
-            hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
-            accessibilityRole="button"
-            accessibilityLabel="See all transactions in history"
-          >
-            <Text style={styles.viewAllPlansLink}>See all</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-
-      {monthTransactions.length === 0 ? (
-        <View style={styles.emptyTransactionsCard}>
-          <View style={styles.emptyTransactionsIconCircle}>
-            <Receipt size={20} color={Palette.primary} />
-          </View>
-          <Text style={styles.emptyTitle}>
-            {selectedMonth === 'all'
-              ? 'No transactions yet'
-              : `No transactions in ${periodTitle}`}
-          </Text>
-          <Text style={styles.emptyDesc}>Add your first expense or income for this period.</Text>
-          <TouchableOpacity
-            style={styles.emptyPrimaryBtn}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenManualModal();
-            }}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel="Add transaction"
-          >
-            <Plus size={15} color={Palette.white} style={{ marginRight: 6 }} />
-            <Text style={styles.emptyPrimaryBtnText}>Add Transaction</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        <>
-          {recentTransactions.map((tx) => {
-            const w = tx.walletId ? walletById.get(tx.walletId) : undefined;
-            return (
-              <TransactionItemRow
-                key={tx.id}
-                transaction={tx}
-                categoryIcon={getCategoryIconName(tx.category, tx.type, {
-                  merchantName: tx.merchantName,
-                  notes: tx.notes,
-                })}
-                walletName={w ? w.name?.trim() || w.type : undefined}
-                walletType={w?.type}
-                pocketName={getPocketName(tx.pocketId)}
-                privacyMode={privacyMode}
-                onPress={onSelectTransaction}
-              />
-            );
-          })}
-
-          {monthTransactions.length > recentTransactions.length && onNavigateToHistory ? (
+          {allocationPlans.length === 0 ? (
             <TouchableOpacity
-              style={styles.seeAllBottomBtn}
+              style={styles.editorialRow}
               onPress={() => {
                 AppHaptics.light();
-                onNavigateToHistory();
+                onCreateAllocationPlan();
               }}
-              activeOpacity={0.8}
+              activeOpacity={0.62}
               accessibilityRole="button"
-              accessibilityLabel={
-                privacyMode
-                  ? 'See all transactions in history'
-                  : `See all ${monthTransactions.length} transactions in history`
-              }
+              accessibilityLabel="Create allocation plan"
             >
-              <Text style={styles.seeAllBottomBtnText}>
-                {privacyMode
-                  ? 'See All Transactions'
-                  : `See All ${monthTransactions.length} Transactions`}
-              </Text>
-              <ChevronRight size={15} color={Palette.primary} />
+              <View style={[styles.editorialIconCircle, { backgroundColor: Palette.tintExpense }]}>
+                <Layers size={18} color={Palette.primary} />
+              </View>
+              <View style={styles.editorialTextCol}>
+                <Text style={styles.editorialTitle} numberOfLines={1}>
+                  Create Allocation Plan
+                </Text>
+                <Text style={styles.editorialSubText} numberOfLines={1}>
+                  Split income into buckets
+                </Text>
+              </View>
+              <ChevronRight size={15} color={Palette.mutedSoft} style={styles.editorialChevron} />
             </TouchableOpacity>
-          ) : null}
-        </>
-      )}
+          ) : (
+            <View>
+              {allocationPlans.map((plan, idx) => (
+                <AllocationPlanCard
+                  key={plan.id}
+                  plan={plan}
+                  activeCurrency="IDR"
+                  privacyMode={privacyMode}
+                  isLast={idx === allocationPlans.length - 1}
+                  onPress={onSelectAllocationPlan}
+                  onEdit={onEditAllocationPlan}
+                />
+              ))}
+            </View>
+          )}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -911,185 +911,125 @@ const styles = StyleSheet.create({
   heroCard: {
     backgroundColor: Palette.white,
     borderRadius: 20,
-    padding: 18,
-    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 22,
+    paddingVertical: 22,
+    marginBottom: 22,
   },
   heroTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    minHeight: 32,
+    gap: 12,
   },
   heroLabel: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 11.5,
     fontWeight: '600',
     color: Palette.muted,
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
-  currencyBadge: {
-    backgroundColor: Palette.surfaceSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
+  heroPeriodNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    flexShrink: 0,
+  },
+  heroPeriodStepBtn: {
+    width: 26,
+    height: 26,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  currencyBadgeText: {
+  heroPeriodStepDisabled: {
+    opacity: 0.28,
+  },
+  heroPeriodLabelBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroPeriodText: {
     ...Typography.caption,
-    fontSize: 11,
-    lineHeight: 14,
-    fontWeight: '700',
+    fontSize: 12.5,
+    lineHeight: 16,
+    fontWeight: '600',
     color: Palette.ink,
     includeFontPadding: false,
   },
   heroAmount: {
     ...Typography.display,
-    fontSize: 28,
-    lineHeight: 34,
-    minHeight: 36,
+    fontSize: 29,
+    lineHeight: 36,
     fontWeight: '700',
     color: Palette.ink,
-    marginTop: 10,
-    marginBottom: 6,
+    marginTop: 12,
     includeFontPadding: false,
   },
-  heroCurrencySwitch: {
+  heroDeltaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 10,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    gap: 5,
+    marginTop: 8,
   },
-  heroCurrencyBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    minHeight: 26,
-    borderRadius: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  heroCurrencyBtnActive: {
-    backgroundColor: Palette.white,
-  },
-  heroCurrencyBtnText: {
-    ...Typography.caption,
-    fontSize: 11,
-    lineHeight: 14,
-    fontWeight: '600',
-    color: Palette.muted,
-    includeFontPadding: false,
-  },
-  heroCurrencyBtnTextActive: {
-    color: Palette.ink,
-    fontWeight: '700',
-  },
-  heroDivider: {
-    height: 1,
-    backgroundColor: Palette.hairline,
-    marginVertical: 12,
-  },
-  periodBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    minHeight: 56,
-    marginBottom: 12,
-  },
-  stepperBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: Palette.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  stepperBtnDisabled: {
-    opacity: 0.35,
-  },
-  periodCenterBtn: {
-    flex: 1,
-    minWidth: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
-  },
-  periodCenterRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  periodTitleText: {
-    ...Typography.heading,
-    fontSize: 14,
-    lineHeight: 18,
-    fontWeight: '700',
-    color: Palette.ink,
-    includeFontPadding: false,
-  },
-  periodSubtitleText: {
-    ...Typography.caption,
-    fontSize: 10.5,
-    lineHeight: 14,
-    color: Palette.muted,
-    marginTop: 4,
-    textAlign: 'center',
-  },
-  flowMetricsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    minHeight: 56,
-    marginBottom: 12,
-  },
-  flowPill: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 56,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 14,
-    gap: 8,
-  },
-  flowIndicator: {
-    width: 26,
-    height: 26,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  flowLabel: {
-    ...Typography.caption,
-    fontSize: 10,
-    color: Palette.muted,
-    fontWeight: '500',
-  },
-  flowValue: {
+  heroDeltaText: {
     ...Typography.mono,
     fontSize: 13,
-    fontWeight: '700',
-    marginTop: 1,
     lineHeight: 18,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 0,
   },
-  flowRatioSection: {
-    marginTop: 2,
+  heroCycleText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Palette.mutedSoft,
+    marginLeft: 2,
+    flexShrink: 1,
+  },
+  heroSplitFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 20,
+    paddingTop: 18,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  heroSplitCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  heroSplitDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 32,
+    backgroundColor: Palette.hairline,
+    marginHorizontal: 16,
+  },
+  heroSplitLabel: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginBottom: 5,
+  },
+  heroSplitValue: {
+    ...Typography.mono,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
   },
   dualFlowTrack: {
-    height: 6,
-    borderRadius: 3,
+    height: 3.5,
+    borderRadius: 2,
     backgroundColor: Palette.surfaceSoft,
     flexDirection: 'row',
     overflow: 'hidden',
+    marginTop: 16,
   },
   dualFlowSegment: {
     height: '100%',
@@ -1098,50 +1038,6 @@ const styles = StyleSheet.create({
     flex: 1,
     height: '100%',
     backgroundColor: Palette.hairline,
-  },
-  flowRatioMetaRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 6,
-    gap: 8,
-  },
-  flowRatioMetaText: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-  },
-  flowRatioNetText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  flowRatioPctText: {
-    flexShrink: 0,
-  },
-  sectionHeader: {
-    marginBottom: 10,
-    marginTop: 4,
-  },
-  sectionTitleRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 4,
-    marginBottom: 10,
-  },
-  txSectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-end',
-    marginTop: 16,
-    marginBottom: 10,
-    gap: 10,
-  },
-  txSectionPeriod: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.muted,
-    marginTop: 1,
   },
   sectionTitle: {
     ...Typography.subheading,
@@ -1154,76 +1050,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: Palette.primary,
-  },
-  quickActionsGrid: {
-    gap: 8,
-    marginBottom: 16,
-  },
-  quickActionsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  actionTileOuter: {
-    flex: 1,
-    minWidth: 0,
-  },
-  actionTile: {
-    width: '100%',
-    minWidth: 0,
-    backgroundColor: Palette.white,
-    borderRadius: 14,
-    paddingVertical: 11,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 78,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  actionIconBadge: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 6,
-  },
-  actionTileTitle: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.ink,
-    textAlign: 'center',
-    width: '100%',
-  },
-  actionTileSub: {
-    ...Typography.caption,
-    fontSize: 10,
-    color: Palette.muted,
-    marginTop: 1,
-    textAlign: 'center',
-  },
-  accountsScroll: {
-    marginHorizontal: -20,
-    height: 142,
-    marginBottom: 6,
-  },
-  accountsScrollContent: {
-    paddingHorizontal: 20,
-    alignItems: 'center',
-  },
-  addAccountCardHorizontal: {
-    width: 144,
-    height: 136,
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
   },
   addAccountIconCircle: {
     width: 40,
@@ -1271,203 +1097,192 @@ const styles = StyleSheet.create({
     color: Palette.muted,
     textAlign: 'center',
   },
-  emptyTransactionsCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 20,
-    alignItems: 'center',
-    marginBottom: 16,
+  editorialSection: {
+    marginTop: 6,
+    marginBottom: 18,
   },
-  emptyTransactionsIconCircle: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: '#FDF0ED',
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 4,
-  },
-  emptyPrimaryBtn: {
+  editorialSectionHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: Palette.primary,
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 12,
-    marginTop: 12,
-  },
-  emptyPrimaryBtnText: {
-    ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.white,
-  },
-  emptyTitle: {
-    ...Typography.subheading,
-    fontSize: 14,
-    fontWeight: '600',
-    color: Palette.ink,
-    marginBottom: 4,
-  },
-  emptyDesc: {
-    ...Typography.body,
-    fontSize: 12,
-    color: Palette.muted,
-    textAlign: 'center',
-  },
-  seeAllBottomBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    borderRadius: 14,
-    paddingVertical: 12,
-    marginTop: 4,
-    marginBottom: 8,
-  },
-  seeAllBottomBtnText: {
-    ...Typography.body,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.primary,
-  },
-  routineEmptyCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    marginBottom: 20,
-  },
-  routineEmptyIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: '#FFF4EF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  routineEmptyTitle: {
-    ...Typography.body,
-    fontSize: 13.5,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  routineEmptySub: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.muted,
-    marginTop: 2,
-    lineHeight: 15,
-  },
-  routinesList: {
-    marginBottom: 12,
-  },
-  routineCardOuter: {
-    marginBottom: 10,
-  },
-  routineCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  routineTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 13,
+    alignItems: 'center',
+    marginBottom: 4,
   },
-  routineLeft: {
+  editorialRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
-    minWidth: 0,
+    paddingVertical: 15,
+    minHeight: 68,
   },
-  routineIconBox: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+  editorialIconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    marginRight: 14,
     flexShrink: 0,
   },
-  routineTextCol: {
+  editorialTextCol: {
     flex: 1,
     minWidth: 0,
+    paddingRight: 12,
     justifyContent: 'center',
   },
-  routineTitle: {
+  editorialTitle: {
     ...Typography.subheading,
-    fontSize: 15.5,
+    fontSize: 14.5,
     lineHeight: 20,
     fontWeight: '600',
     color: Palette.ink,
   },
-  routineSubText: {
+  editorialSubText: {
     ...Typography.caption,
     fontSize: 12,
-    lineHeight: 15,
+    lineHeight: 16,
     fontWeight: '500',
     color: Palette.muted,
     marginTop: 3,
   },
-  routineRight: {
+  editorialDoneInline: {
+    color: Palette.success,
+    fontWeight: '600',
+  },
+  editorialRightCol: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    justifyContent: 'flex-end',
+    flexShrink: 0,
+    maxWidth: '45%',
+  },
+  editorialAmount: {
+    ...Typography.mono,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '700',
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  editorialMixedCol: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 2,
+    flexShrink: 1,
+  },
+  editorialMixedVal: {
+    ...Typography.mono,
+    fontSize: 12.5,
+    lineHeight: 16,
+    fontWeight: '700',
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
+  },
+  editorialChevron: {
+    marginLeft: 6,
     flexShrink: 0,
   },
-  routineStateBadge: {
-    backgroundColor: Palette.surfaceSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
+  editorialInsetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginLeft: 54,
   },
-  routineStateBadgeDone: {
-    backgroundColor: Palette.tintIncome,
-  },
-  routineStateText: {
-    ...Typography.caption,
-    fontSize: 10.5,
-    fontWeight: '700',
-    color: Palette.muted,
-  },
-  routineStateTextDone: {
-    color: Palette.success,
-  },
-  routineBottomRow: {
+  cardsHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 10,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
+    marginTop: 2,
+    marginBottom: 12,
   },
-  routineCaption: {
-    ...Typography.label,
-    fontSize: 10.5,
-    color: Palette.muted,
-    flexShrink: 0,
+  cardsActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  routineTotal: {
-    ...Typography.mono,
-    fontSize: 16,
+  headerIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    backgroundColor: Palette.primary,
+  },
+  headerAddText: {
+    ...Typography.caption,
+    fontSize: 12,
+    lineHeight: 15,
     fontWeight: '700',
-    color: Palette.ink,
-    flex: 1,
-    textAlign: 'right',
+    color: Palette.white,
+    includeFontPadding: false,
+  },
+  bluCarouselWrap: {
+    marginBottom: 22,
+  },
+  bleedScroll: {
+    marginHorizontal: -20,
+  },
+  bleedScrollContent: {
+    paddingHorizontal: 20,
+    gap: 12,
+    paddingTop: 2,
+    paddingBottom: 10,
+  },
+  portraitCardShadow: {
+    borderRadius: 16,
+    shadowColor: Palette.ink,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 12,
+    elevation: 4,
+  },
+  portraitAddCard: {
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 16,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  paginationDotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 6,
+    paddingLeft: 2,
+  },
+  paginationTrack: {
+    position: 'relative',
+    height: CARD_DOT_SIZE,
+  },
+  paginationDotIdle: {
+    position: 'absolute',
+    top: 0,
+    width: CARD_DOT_SIZE,
+    height: CARD_DOT_SIZE,
+    borderRadius: CARD_DOT_SIZE / 2,
+    backgroundColor: Palette.hairline,
+    zIndex: 1,
+  },
+  paginationActivePill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    width: CARD_ACTIVE_PILL_WIDTH,
+    height: CARD_DOT_SIZE,
+    borderRadius: CARD_DOT_SIZE / 2,
+    backgroundColor: Palette.primary,
+    zIndex: 2,
   },
 });

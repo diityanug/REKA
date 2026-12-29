@@ -8,7 +8,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Layers, Pencil, Copy, X } from 'lucide-react-native';
+import { Layers, Edit3, Copy, X } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { AllocationPlan, CurrencyType } from '../../types';
 import { formatCurrency } from '../../utils/formatters';
@@ -50,7 +50,7 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
   if (!currentPlan) return null;
 
   const planCurrency = currentPlan.currency || activeCurrency;
-  const itemCountLabel = `${items.length} ${items.length === 1 ? 'item' : 'items'}`;
+  const itemCountLabel = `${items.length} ${items.length === 1 ? 'allocation' : 'allocations'}`;
   const canApply = Boolean(onApply) && totalAmount > 0 && items.length > 0;
 
   const handleDuplicate = async () => {
@@ -65,36 +65,36 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
   };
 
   return (
-    <BottomSheetModal visible={visible} onClose={onClose}>
-      {/* Sheet Header: Drag handle + Action icons + Plan identity */}
+    <BottomSheetModal
+      visible={visible}
+      onClose={onClose}
+      sheetStyle={styles.sheetSurface}
+    >
+      {/* Calm Total-First Editorial Header (max 2 trailing actions: Edit & Close) */}
       <View style={styles.sheetHeader}>
-        <View style={styles.headerTopBar}>
+        <View style={styles.dragHandleWrap}>
           <View
             style={styles.dragHandle}
             accessibilityElementsHidden
             importantForAccessibility="no"
           />
+        </View>
+
+        <View style={styles.identityBar}>
+          <View style={styles.planIconCircle}>
+            <Layers size={19} color={Palette.primary} strokeWidth={2.1} />
+          </View>
+          <View style={styles.planIdentityText}>
+            <Text style={styles.planTitle} numberOfLines={1}>
+              {currentPlan.title}
+            </Text>
+            <Text style={styles.planSubtitle} numberOfLines={1}>
+              {itemCountLabel}
+            </Text>
+          </View>
           <View style={styles.headerActions}>
-            {onDuplicate ? (
-              <TouchableOpacity
-                style={styles.headerIconBtn}
-                onPress={handleDuplicate}
-                disabled={duplicating}
-                activeOpacity={0.75}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                accessibilityRole="button"
-                accessibilityLabel={`Duplicate ${currentPlan.title}`}
-                accessibilityState={{ disabled: duplicating, busy: duplicating }}
-              >
-                {duplicating ? (
-                  <ActivityIndicator size="small" color={Palette.ink} />
-                ) : (
-                  <Copy size={15} color={Palette.ink} />
-                )}
-              </TouchableOpacity>
-            ) : null}
             <TouchableOpacity
-              style={styles.headerIconBtn}
+              style={styles.headerCircleBtn}
               onPress={() => {
                 AppHaptics.light();
                 onEdit(currentPlan);
@@ -104,10 +104,10 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
               accessibilityRole="button"
               accessibilityLabel={`Edit ${currentPlan.title}`}
             >
-              <Pencil size={15} color={Palette.ink} />
+              <Edit3 size={15} color={Palette.ink} strokeWidth={2} />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.headerIconBtn}
+              style={styles.headerCircleBtn}
               onPress={() => {
                 AppHaptics.light();
                 onClose();
@@ -117,57 +117,39 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
               accessibilityRole="button"
               accessibilityLabel="Close"
             >
-              <X size={16} color={Palette.muted} />
+              <X size={16} color={Palette.muted} strokeWidth={2.1} />
             </TouchableOpacity>
           </View>
         </View>
 
-        <View style={styles.planIdentityRow}>
-          <View style={styles.planHeroIcon}>
-            <Layers size={20} color={Palette.primary} />
-          </View>
-          <View style={styles.planIdentityText}>
-            <Text style={styles.planTitle} numberOfLines={2}>
-              {currentPlan.title}
-            </Text>
-            <Text style={styles.planSubtitle} numberOfLines={1}>
-              {planCurrency} · {itemCountLabel}
-            </Text>
-          </View>
-        </View>
+        <Text
+          style={styles.heroTotalAmount}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.68}
+        >
+          {formatCurrency(totalAmount, planCurrency, privacyMode)}
+        </Text>
       </View>
 
-      {/* Scrollable Breakdown */}
+      {/* Clean Monochrome Editorial Breakdown Rows */}
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <Text style={styles.sectionLabel}>Breakdown</Text>
-
         {items.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyText}>No allocation items yet.</Text>
-          </View>
+          <Text style={styles.emptyText}>No allocation items yet.</Text>
         ) : (
-          <View style={styles.listCard}>
+          <View>
             {items.map((item, index) => {
               const isLast = index === items.length - 1;
-              const rawPct = totalAmount > 0 ? ((item.amount || 0) / totalAmount) * 100 : 0;
-              const clampedPct = Math.max(0, Math.min(100, rawPct));
-              const pctLabel = privacyMode
-                ? '••%'
-                : rawPct > 0 && rawPct < 1
-                  ? '<1%'
-                  : `${Math.round(clampedPct)}%`;
-
               return (
-                <View
-                  key={item.id || `${index}`}
-                  style={[styles.itemRow, !isLast && styles.itemRowBorder]}
-                >
-                  <View style={styles.itemTopLine}>
-                    <Text style={styles.itemLabel}>{item.label}</Text>
+                <View key={item.id || `${index}`}>
+                  <View style={styles.editorialRow}>
+                    <Text style={styles.itemLabel} numberOfLines={2}>
+                      {item.label}
+                    </Text>
                     <Text
                       style={styles.itemAmount}
                       numberOfLines={1}
@@ -177,20 +159,7 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
                       {formatCurrency(item.amount, planCurrency, privacyMode)}
                     </Text>
                   </View>
-
-                  <View style={styles.itemShareRow}>
-                    <View style={styles.shareBarTrack}>
-                      {!privacyMode ? (
-                        <View
-                          style={[
-                            styles.shareBarFill,
-                            { width: `${clampedPct}%` },
-                          ]}
-                        />
-                      ) : null}
-                    </View>
-                    <Text style={styles.sharePctText}>{pctLabel}</Text>
-                  </View>
+                  {!isLast ? <View style={styles.rowDivider} /> : null}
                 </View>
               );
             })}
@@ -198,55 +167,73 @@ export const AllocationPlanDetailModal: React.FC<AllocationPlanDetailModalProps>
         )}
       </ScrollView>
 
-      {/* Footer: Total + Apply CTA */}
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 18) }]}>
-        <View style={styles.footerTotalRow}>
-          <Text style={styles.footerTotalLabel}>Total</Text>
-          <Text
-            style={styles.footerTotalValue}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.72}
-          >
-            {formatCurrency(totalAmount, planCurrency, privacyMode)}
-          </Text>
-        </View>
+      {/* Balanced Action Footer: Secondary Duplicate + Primary Apply to Pockets */}
+      {onDuplicate || onApply ? (
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+          <View style={styles.footerActionRow}>
+            {onDuplicate ? (
+              <TouchableOpacity
+                style={[styles.duplicateBtn, !onApply && styles.duplicateBtnFull]}
+                onPress={handleDuplicate}
+                disabled={duplicating}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Duplicate ${currentPlan.title}`}
+                accessibilityState={{ disabled: duplicating, busy: duplicating }}
+              >
+                {duplicating ? (
+                  <ActivityIndicator size="small" color={Palette.ink} />
+                ) : (
+                  <>
+                    <Copy size={15} color={Palette.ink} strokeWidth={2} />
+                    <Text style={styles.duplicateBtnText}>Duplicate</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            ) : null}
 
-        {onApply ? (
-          <TouchableOpacity
-            style={[styles.applyBtn, !canApply && styles.applyBtnDisabled]}
-            onPress={() => {
-              if (!canApply) return;
-              AppHaptics.medium();
-              onApply(currentPlan);
-            }}
-            disabled={!canApply}
-            activeOpacity={0.85}
-            accessibilityRole="button"
-            accessibilityLabel={`Apply ${currentPlan.title} to pockets`}
-            accessibilityState={{ disabled: !canApply }}
-          >
-            <Layers size={16} color={Palette.white} style={{ marginRight: 8 }} />
-            <Text style={styles.applyBtnText}>Apply to Pockets</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
+            {onApply ? (
+              <TouchableOpacity
+                style={[styles.applyBtn, !canApply && styles.applyBtnDisabled]}
+                onPress={() => {
+                  if (!canApply) return;
+                  AppHaptics.medium();
+                  onApply(currentPlan);
+                }}
+                disabled={!canApply}
+                activeOpacity={0.85}
+                accessibilityRole="button"
+                accessibilityLabel={`Apply ${currentPlan.title} to pockets`}
+                accessibilityState={{ disabled: !canApply }}
+              >
+                <Layers size={16} color={Palette.white} strokeWidth={2.1} />
+                <Text style={styles.applyBtnText} numberOfLines={1}>
+                  Apply to Pockets
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
     </BottomSheetModal>
   );
 };
 
 const styles = StyleSheet.create({
+  sheetSurface: {
+    backgroundColor: Palette.canvas,
+  },
   sheetHeader: {
     paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 18,
+    paddingTop: 10,
+    paddingBottom: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
+    backgroundColor: Palette.canvas,
   },
-  headerTopBar: {
-    flexDirection: 'row',
+  dragHandleWrap: {
     alignItems: 'center',
-    justifyContent: 'center',
-    minHeight: 36,
-    marginBottom: 14,
+    marginBottom: 12,
   },
   dragHandle: {
     width: 36,
@@ -254,31 +241,16 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     backgroundColor: Palette.hairline,
   },
-  headerActions: {
-    position: 'absolute',
-    right: 0,
+  identityBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 12,
   },
-  headerIconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  planIdentityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-  },
-  planHeroIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: `${Palette.primary}1F`,
+  planIconCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: Palette.tintExpense,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -288,63 +260,62 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   planTitle: {
-    ...Typography.heading,
-    fontSize: 19,
-    lineHeight: 25,
+    ...Typography.editorialTitle,
+    fontSize: 18.5,
+    lineHeight: 24,
     color: Palette.ink,
   },
   planSubtitle: {
     ...Typography.caption,
-    fontSize: 13,
+    fontSize: 12.5,
     color: Palette.muted,
-    marginTop: 4,
+    marginTop: 2,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  headerCircleBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroTotalAmount: {
+    ...Typography.display,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    color: Palette.ink,
+    marginTop: 16,
+    includeFontPadding: false,
   },
   scroll: {
-    maxHeight: 420,
+    maxHeight: 380,
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 4,
-    paddingBottom: 20,
-  },
-  sectionLabel: {
-    ...Typography.label,
-    fontSize: 11,
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 12,
-  },
-  emptyCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    padding: 24,
-    alignItems: 'center',
+    paddingVertical: 8,
   },
   emptyText: {
     ...Typography.caption,
     fontSize: 13,
     color: Palette.muted,
+    paddingVertical: 18,
+    textAlign: 'center',
   },
-  listCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  itemRow: {
-    paddingHorizontal: 16,
-    paddingVertical: 16,
-  },
-  itemRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  itemTopLine: {
+  editorialRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: 54,
+    paddingVertical: 13,
     gap: 16,
   },
   itemLabel: {
@@ -359,82 +330,68 @@ const styles = StyleSheet.create({
   itemAmount: {
     ...Typography.mono,
     fontSize: 14,
+    lineHeight: 19,
     fontWeight: '700',
     color: Palette.ink,
-    letterSpacing: -0.2,
-    maxWidth: '46%',
+    fontVariant: ['tabular-nums'],
     textAlign: 'right',
+    maxWidth: '46%',
     flexShrink: 0,
   },
-  itemShareRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginTop: 10,
-  },
-  shareBarTrack: {
-    flex: 1,
-    height: 5,
-    borderRadius: 3,
-    backgroundColor: Palette.surfaceSoft,
-    overflow: 'hidden',
-  },
-  shareBarFill: {
-    height: '100%',
-    borderRadius: 3,
-    backgroundColor: Palette.primary,
-  },
-  sharePctText: {
-    ...Typography.code,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.muted,
-    minWidth: 34,
-    textAlign: 'right',
+  rowDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
   },
   footer: {
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.canvas,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
     paddingHorizontal: 20,
-    paddingTop: 16,
+    paddingTop: 14,
   },
-  footerTotalRow: {
+  footerActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-    gap: 12,
+    gap: 10,
   },
-  footerTotalLabel: {
-    ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  footerTotalValue: {
-    ...Typography.mono,
-    fontSize: 16.5,
-    fontWeight: '700',
-    color: Palette.ink,
-    flex: 1,
-    textAlign: 'right',
-  },
-  applyBtn: {
+  duplicateBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 7,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 14,
+    minHeight: 50,
+    paddingHorizontal: 16,
+  },
+  duplicateBtnFull: {
+    flex: 1,
+  },
+  duplicateBtnText: {
+    ...Typography.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  applyBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
     backgroundColor: Palette.primary,
     borderRadius: 14,
     minHeight: 50,
-    paddingVertical: 15,
+    paddingHorizontal: 16,
   },
   applyBtnDisabled: {
-    backgroundColor: Palette.mutedSoft,
+    backgroundColor: Palette.primaryDisabled,
   },
   applyBtnText: {
     ...Typography.body,
-    fontSize: 15,
+    fontSize: 14.5,
     fontWeight: '700',
     color: Palette.white,
   },

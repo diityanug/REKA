@@ -78,10 +78,12 @@ export function useAppModals() {
 
   // Transfer
   const [transferModalVisible, setTransferModalVisible] = useState<boolean>(false);
+  const [transferInitialFromWalletId, setTransferInitialFromWalletId] = useState<string>('');
   const [editingTransfer, setEditingTransfer] = useState<EditingTransferData | null>(null);
 
   const openEditTransfer = useCallback((data: EditingTransferData) => {
     AppHaptics.light();
+    setTransferInitialFromWalletId('');
     setEditingTransfer(data);
     setTransferModalVisible(true);
   }, []);
@@ -89,6 +91,7 @@ export function useAppModals() {
   const closeTransferModal = useCallback(() => {
     Keyboard.dismiss();
     setTransferModalVisible(false);
+    setTransferInitialFromWalletId('');
     setEditingTransfer(null);
   }, []);
 
@@ -107,11 +110,9 @@ export function useAppModals() {
 
   // Set Budget
   const [setBudgetModalVisible, setSetBudgetModalVisible] = useState<boolean>(false);
-  const [budgetInputAmount, setBudgetInputAmount] = useState<string>('');
 
-  const openSetBudget = useCallback((initialAmountStr: string = '') => {
+  const openSetBudget = useCallback(() => {
     AppHaptics.light();
-    setBudgetInputAmount(initialAmountStr);
     setSetBudgetModalVisible(true);
   }, []);
 
@@ -549,13 +550,14 @@ export function useAppModals() {
     showAlert,
     hideAlert,
     returnModal,
-    setReturnModal,
     settingsModalVisible,
     setSettingsModalVisible,
     manageOrderModalVisible,
     setManageOrderModalVisible,
     transferModalVisible,
     setTransferModalVisible,
+    transferInitialFromWalletId,
+    setTransferInitialFromWalletId,
     editingTransfer,
     setEditingTransfer,
     openEditTransfer,
@@ -565,8 +567,6 @@ export function useAppModals() {
     openMonthPicker,
     closeMonthPicker,
     setBudgetModalVisible,
-    budgetInputAmount,
-    setBudgetInputAmount,
     openSetBudget,
     closeSetBudget,
     allocationPlanDetailVisible,
@@ -592,7 +592,6 @@ export function useAppModals() {
     openRunRoutine,
     closeRunRoutine,
     viewingWallet,
-    setViewingWallet,
     openAccountDetail,
     closeAccountDetail,
     newAccountModalVisible,
@@ -601,7 +600,6 @@ export function useAppModals() {
     newAccType,
     setNewAccType,
     newAccCurrency,
-    setNewAccCurrency,
     newAccBalance,
     setNewAccBalance,
     newAccNumber,
@@ -647,7 +645,6 @@ export function useAppModals() {
     selectedTx,
     setSelectedTx,
     manualTxModalVisible,
-    setManualTxModalVisible,
     editingTransaction,
     manMerchant,
     setManMerchant,
@@ -685,9 +682,7 @@ export function useAppModals() {
     setScannedReceiptBase64,
     closeReviewModal,
     reviewStatementModalVisible,
-    setReviewStatementModalVisible,
     statementData,
-    setStatementData,
     statementTargetWalletId,
     setStatementTargetWalletId,
     statementWalletAutoMatched,
@@ -705,6 +700,7 @@ export function useAppModals() {
     settingsModalVisible,
     manageOrderModalVisible,
     transferModalVisible,
+    transferInitialFromWalletId,
     editingTransfer,
     openEditTransfer,
     closeTransferModal,
@@ -713,7 +709,6 @@ export function useAppModals() {
     openMonthPicker,
     closeMonthPicker,
     setBudgetModalVisible,
-    budgetInputAmount,
     openSetBudget,
     closeSetBudget,
     allocationPlanDetailVisible,

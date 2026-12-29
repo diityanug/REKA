@@ -536,7 +536,7 @@ export const ReviewStatementModal: React.FC<ReviewStatementModalProps> = ({
           <View style={styles.foreignCurrencyBanner} accessibilityRole="text">
             <AlertCircle size={15} color="#B45309" />
             <Text style={styles.foreignCurrencyBannerText}>
-              Detected {statementData.detectedForeignCurrency} in this statement — amounts kept as read without FX conversion.
+              Foreign currency ({statementData.detectedForeignCurrency}) · No FX conversion
             </Text>
           </View>
         ) : null}

@@ -493,6 +493,7 @@ export const RecordLentRepaymentModal: React.FC<RecordLentRepaymentModalProps> =
         title={isBorrowed ? 'Set Debt Payment Amount' : 'Set Repayment Amount'}
         subtitle={`Remaining balance: ${formatCurrency(remainingDue, currency, privacyMode)}`}
         initialAmount={amountStr}
+        privacyMode={privacyMode}
         currency={currency}
         onConfirm={(formatted) => {
           setAmountStr(formatted);

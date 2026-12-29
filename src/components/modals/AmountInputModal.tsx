@@ -1,8 +1,6 @@
-import React, { useState, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import {
   ActivityIndicator,
-  Animated,
-  Easing,
   ScrollView,
   View,
   Text,
@@ -13,7 +11,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Delete, Check } from 'lucide-react-native';
+import { Delete } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { CurrencyType } from '../../types';
@@ -36,6 +34,11 @@ import {
 import { ModalHeader } from '../ModalHeader';
 import { BottomSheetModal } from '../BottomSheetModal';
 
+export interface AmountValidationState {
+  blocked?: boolean;
+  message?: string;
+}
+
 export interface AmountInputModalProps {
   visible: boolean;
   title?: string;
@@ -43,8 +46,20 @@ export interface AmountInputModalProps {
   initialAmount?: string;
   /** Change this key while open to intentionally re-seed `initialAmount` (e.g. toggling adjustment mode). */
   resetKey?: string | number;
-  /** Optional control rendered between the modal header and the display card. */
+  /** Optional control rendered between the modal header and the hero amount stage. */
   headerAccessory?: React.ReactNode;
+  /** Optional live status/delta line rendered under the hero amount when no math operator is active. */
+  renderLiveMeta?: (numericVal: number, isValid: boolean) => React.ReactNode;
+  /** Optional inline accessory rendered between the keypad/presets and the primary action row (e.g. inline toggle). */
+  renderFooterAccessory?: (numericVal: number, isValid: boolean) => React.ReactNode;
+  /** Optional domain validator to disable confirm and surface an inline error before submit. */
+  validateAmount?: (numericVal: number) => AmountValidationState | null;
+  /** Custom primary CTA label (string or dynamic callback receiving the evaluated numeric value). */
+  confirmLabel?: string | ((numericVal: number, isValid: boolean) => string);
+  /** Optional custom unit/currency prefix (e.g. 'SGD', 'JPY', or 'Rp' for fractional FX rates). */
+  prefixLabel?: string;
+  /** Masks repeated currency amounts in the CTA when privacy mode is active. */
+  privacyMode?: boolean;
   currency: CurrencyType;
   maxDigits?: number;
   /** Allow confirming a zero amount (budget / remove flows). Defaults to false. */
@@ -60,6 +75,12 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
   initialAmount = '',
   resetKey,
   headerAccessory,
+  renderLiveMeta,
+  renderFooterAccessory,
+  validateAmount,
+  confirmLabel,
+  prefixLabel,
+  privacyMode = false,
   currency,
   maxDigits = currency === 'IDR' ? 13 : 9,
   allowZero = false,
@@ -68,28 +89,38 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const [rawExpr, setRawExpr] = useState<string>('0');
-  const [isFocused, setIsFocused] = useState<boolean>(true);
+  const rawExprRef = useRef<string>('0');
   const [saving, setSaving] = useState<boolean>(false);
-  const [selection, setSelection] = useState<{ start: number; end: number }>({
-    start: 0,
-    end: 0,
-  });
+  // One-shot programmatic selection only (never echoed back during native user cursor drags)
+  const [programmaticSelection, setProgrammaticSelection] = useState<
+    { start: number; end: number } | undefined
+  >(undefined);
+  const programmaticSelectionRef = useRef<{ start: number; end: number } | undefined>(undefined);
   const selectionRef = useRef<{ start: number; end: number }>({
     start: 0,
     end: 0,
   });
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
-  const [pasteAnim] = useState(() => new Animated.Value(1));
 
-  const runSmoothPasteTransition = useCallback(() => {
-    pasteAnim.setValue(0.65);
-    Animated.timing(pasteAnim, {
-      toValue: 1,
-      duration: 160,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  }, [pasteAnim]);
+  const commitExpressionState = (nextRaw: string, nextCursorPos?: number, forceCursor = false) => {
+    rawExprRef.current = nextRaw;
+    setRawExpr(nextRaw);
+    const nextFormatted =
+      nextRaw !== '0' ? formatExpressionDisplay(nextRaw, currency) : '';
+    const pos =
+      nextCursorPos !== undefined
+        ? Math.min(Math.max(0, nextCursorPos), nextFormatted.length)
+        : nextFormatted.length;
+    const nextSel = { start: pos, end: pos };
+    selectionRef.current = nextSel;
+    if (forceCursor) {
+      programmaticSelectionRef.current = nextSel;
+      setProgrammaticSelection(nextSel);
+    } else if (programmaticSelectionRef.current !== undefined) {
+      programmaticSelectionRef.current = undefined;
+      setProgrammaticSelection(undefined);
+    }
+  };
 
   useSyncOnChange([visible, resetKey], () => {
     if (visible) {
@@ -99,14 +130,28 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
         nextRaw = parsed && parsed !== '0' ? parsed : '0';
       }
       setRawExpr(nextRaw);
-      const nextFormatted =
-        nextRaw !== '0' ? formatExpressionDisplay(nextRaw, currency) : '';
-      const initialPos = nextFormatted.length;
-      selectionRef.current = { start: initialPos, end: initialPos };
-      setSelection({ start: initialPos, end: initialPos });
-      setIsFocused(true);
+      setProgrammaticSelection(undefined);
     }
   });
+
+  useEffect(() => {
+    rawExprRef.current = rawExpr;
+  }, [rawExpr]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let nextRaw = '0';
+    if (initialAmount) {
+      const parsed = parsePastedAmountInput(initialAmount, currency, maxDigits);
+      nextRaw = parsed && parsed !== '0' ? parsed : '0';
+    }
+    rawExprRef.current = nextRaw;
+    const nextFormatted =
+      nextRaw !== '0' ? formatExpressionDisplay(nextRaw, currency) : '';
+    const initialPos = nextFormatted.length;
+    selectionRef.current = { start: initialPos, end: initialPos };
+    programmaticSelectionRef.current = undefined;
+  }, [visible, resetKey, initialAmount, currency, maxDigits]);
 
   const formattedExpr = useMemo(() => {
     return formatExpressionDisplay(rawExpr, currency);
@@ -125,29 +170,35 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
 
   const isDivideByZero = Number.isNaN(numericValue);
   // Division by zero and negative totals are never valid; zero is invalid unless allowZero is true
-  const zeroBlocked = isDivideByZero || numericValue < 0 || (!allowZero && numericValue <= 0);
-
-  const getActiveSelection = () => {
-    const curLen = displayFormatted.length;
-    return {
-      start: Math.min(Math.max(0, selectionRef.current.start), curLen),
-      end: Math.min(Math.max(0, selectionRef.current.end), curLen),
-    };
-  };
+  const baseBlocked = isDivideByZero || numericValue < 0 || (!allowZero && numericValue <= 0);
+  const customValidation = !baseBlocked && validateAmount ? validateAmount(numericValue) : null;
+  const zeroBlocked = baseBlocked || Boolean(customValidation?.blocked);
+  const isValidAmount = !baseBlocked && !customValidation?.blocked;
 
   const handleSelectionChange = (e: TextInputSelectionChangeEvent) => {
     const sel = e.nativeEvent.selection;
     selectionRef.current = sel;
-    setSelection(sel);
+    // Release programmatic cursor lock immediately so native dragging never fights JS state
+    if (programmaticSelectionRef.current !== undefined) {
+      programmaticSelectionRef.current = undefined;
+      setProgrammaticSelection(undefined);
+    }
   };
 
   const handleKeyPress = (key: string) => {
-    setIsFocused(true);
-    const sel = getActiveSelection();
+    // Read synchronous ref so rapid burst taps never drop digits between React commits
+    const currentRaw = rawExprRef.current;
+    const currentFormatted =
+      currentRaw !== '0' ? formatExpressionDisplay(currentRaw, currency) : '';
+    const curLen = currentFormatted.length;
+    const sel = {
+      start: Math.min(Math.max(0, selectionRef.current.start), curLen),
+      end: Math.min(Math.max(0, selectionRef.current.end), curLen),
+    };
 
     const rawCursor = formattedToRawCursor(
-      formattedExpr,
-      rawExpr,
+      currentFormatted || '0',
+      currentRaw,
       sel.start,
       currency
     );
@@ -157,15 +208,15 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
 
     if (sel.start !== sel.end) {
       const rawEnd = formattedToRawCursor(
-        formattedExpr,
-        rawExpr,
+        currentFormatted || '0',
+        currentRaw,
         sel.end,
         currency
       );
       const minRaw = Math.min(rawCursor, rawEnd);
       const maxRaw = Math.max(rawCursor, rawEnd);
       const afterRangeDelete = sanitizeExpressionForCurrency(
-        rawExpr.slice(0, minRaw) + rawExpr.slice(maxRaw),
+        currentRaw.slice(0, minRaw) + currentRaw.slice(maxRaw),
         currency,
         maxDigits
       );
@@ -189,7 +240,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
       }
     } else {
       const computed = calculateNextExpressionWithCursor(
-        rawExpr,
+        currentRaw,
         key,
         currency,
         rawCursor,
@@ -199,7 +250,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
       nextRawCursor = computed.nextRawCursor;
     }
 
-    if (nextExpr === rawExpr && nextRawCursor === rawCursor && sel.start === sel.end) {
+    if (nextExpr === currentRaw && nextRawCursor === rawCursor && sel.start === sel.end) {
       return;
     }
 
@@ -215,16 +266,20 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
             currency
           );
 
-    setRawExpr(nextExpr);
-    selectionRef.current = { start: nextFormattedPos, end: nextFormattedPos };
-    setSelection({ start: nextFormattedPos, end: nextFormattedPos });
+    // Only force programmatic selection when editing in the middle (or clearing a range),
+    // keeping native cursor smoothly at the end for regular append typing with zero jitter
+    const shouldForceCursor = nextFormattedPos < nextFormatted.length || sel.start !== sel.end;
+    commitExpressionState(nextExpr, nextFormattedPos, shouldForceCursor);
   };
 
   const handleChangeText = (nextText: string) => {
-    if (nextText === displayFormatted) return;
+    const currentRaw = rawExprRef.current;
+    const currentDisplay =
+      currentRaw !== '0' ? formatExpressionDisplay(currentRaw, currency) : '';
+    if (nextText === currentDisplay) return;
 
     const inserted = extractPastedSubstring(
-      displayFormatted,
+      currentDisplay,
       nextText,
       selectionRef.current
     );
@@ -232,7 +287,7 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
     if (
       inserted.length === 1 &&
       /^[0-9.+\-×÷*/]$/.test(inserted) &&
-      nextText.length === displayFormatted.length + 1
+      nextText.length === currentDisplay.length + 1
     ) {
       const mappedKey = inserted === '*' ? '×' : inserted === '/' ? '÷' : inserted;
       handleKeyPress(mappedKey);
@@ -257,47 +312,42 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
 
     AppHaptics.selection();
     const nextRaw = parsedRaw && parsedRaw !== '0' ? parsedRaw : '0';
-    setRawExpr(nextRaw);
-    const nextFormatted =
-      nextRaw !== '0' ? formatExpressionDisplay(nextRaw, currency) : '';
-    const nextPos = nextFormatted.length;
-    selectionRef.current = { start: nextPos, end: nextPos };
-    setSelection({ start: nextPos, end: nextPos });
+    commitExpressionState(nextRaw, undefined, false);
     // Blur native TextInput after paste so selection handles/toolbar dismiss cleanly without cursor jump
     inputRef.current?.blur();
-    setIsFocused(true);
-    runSmoothPasteTransition();
   };
 
   const handleClear = () => {
-    setIsFocused(true);
+    if (rawExprRef.current === '0') return;
     AppHaptics.light();
-    setRawExpr('0');
-    selectionRef.current = { start: 0, end: 0 };
-    setSelection({ start: 0, end: 0 });
+    commitExpressionState('0', 0, false);
   };
 
   const handleQuickAdd = (addVal: number) => {
-    setIsFocused(true);
     AppHaptics.selection();
     // Add to the evaluated numeric value so USD cents and active expressions resolve cleanly
+    const currentRaw = rawExprRef.current;
+    const currentNumeric =
+      currentRaw === '0' ? 0 : evaluateMathExpression(currentRaw, currency, maxDigits);
     const cap = currency === 'USD' ? Math.pow(10, maxDigits) - 0.01 : Math.pow(10, maxDigits) - 1;
-    const baseVal = Number.isFinite(numericValue) ? Math.max(0, numericValue) : 0;
+    const baseVal = Number.isFinite(currentNumeric) ? Math.max(0, currentNumeric) : 0;
     const sum = Math.min(baseVal + addVal, cap);
     const rounded = currency === 'USD' ? Math.round(sum * 100) / 100 : Math.round(sum);
     const nextRaw = rounded > 0 ? String(rounded) : '0';
-    const nextFormatted = nextRaw !== '0' ? formatExpressionDisplay(nextRaw, currency) : '';
-    setRawExpr(nextRaw);
-    const nextPos = nextFormatted.length;
-    selectionRef.current = { start: nextPos, end: nextPos };
-    setSelection({ start: nextPos, end: nextPos });
+    commitExpressionState(nextRaw, undefined, false);
   };
 
   const handlePrefixPress = () => {
     AppHaptics.selection();
     inputRef.current?.focus();
-    selectionRef.current = { start: 0, end: 0 };
-    setSelection({ start: 0, end: 0 });
+    const startSel = { start: 0, end: 0 };
+    selectionRef.current = startSel;
+    programmaticSelectionRef.current = startSel;
+    setProgrammaticSelection(startSel);
+  };
+
+  const handleHeroStagePress = () => {
+    inputRef.current?.focus();
   };
 
   const handleConfirm = async () => {
@@ -317,6 +367,22 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
     }
   };
 
+  const resolvedPrefix = prefixLabel ?? (currency === 'IDR' ? 'Rp' : '$');
+
+  const formatAmountPreview = (val: number): string => {
+    if (prefixLabel === undefined) {
+      return formatCurrency(val, currency, false);
+    }
+    const cleanNum =
+      currency === 'USD'
+        ? (Math.round(val * 100) / 100).toLocaleString('en-US', {
+            minimumFractionDigits: Number.isInteger(val) ? 0 : 2,
+            maximumFractionDigits: 2,
+          })
+        : Math.round(val).toLocaleString('id-ID');
+    return `${resolvedPrefix} ${cleanNum}`;
+  };
+
   const presets = useMemo(() => {
     if (currency === 'IDR') {
       return [
@@ -326,191 +392,250 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
         { label: '+5M', amount: 5000000 },
       ];
     }
+    const unitPrefix = prefixLabel !== undefined ? '' : '$';
     return [
-      { label: '+$10', amount: 10 },
-      { label: '+$50', amount: 50 },
-      { label: '+$100', amount: 100 },
-      { label: '+$500', amount: 500 },
+      { label: `+${unitPrefix}10`, amount: 10 },
+      { label: `+${unitPrefix}50`, amount: 50 },
+      { label: `+${unitPrefix}100`, amount: 100 },
+      { label: `+${unitPrefix}500`, amount: 500 },
     ];
-  }, [currency]);
+  }, [currency, prefixLabel]);
 
   const inputFontSize =
-    displayFormatted.length > 22
-      ? 18
-      : displayFormatted.length > 15
+    displayFormatted.length > 20
       ? 22
-      : 28;
+      : displayFormatted.length > 14
+      ? 28
+      : 36;
+
+  const resolvedConfirmLabel = useMemo(() => {
+    if (typeof confirmLabel === 'function') {
+      return confirmLabel(numericValue, isValidAmount);
+    }
+    if (confirmLabel) return confirmLabel;
+    if (!zeroBlocked && Number.isFinite(numericValue) && numericValue > 0 && !privacyMode) {
+      return `Apply ${formatAmountPreview(numericValue)}`;
+    }
+    if (!zeroBlocked && allowZero && numericValue === 0) {
+      return `Apply ${formatAmountPreview(0)}`;
+    }
+    return 'Apply';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [confirmLabel, numericValue, isValidAmount, zeroBlocked, privacyMode, currency, allowZero, prefixLabel, resolvedPrefix]);
+
+  const errorBannerText = isDivideByZero
+    ? 'Cannot divide by zero.'
+    : numericValue < 0
+      ? 'Total amount cannot be negative.'
+      : customValidation?.message
+        ? customValidation.message
+        : !allowZero && rawExpr !== '0' && numericValue <= 0
+          ? 'Enter an amount greater than zero.'
+          : null;
+
+  const liveMetaNode = !hasOperator && renderLiveMeta ? renderLiveMeta(numericValue, isValidAmount) : null;
+  const footerAccessoryNode = renderFooterAccessory
+    ? renderFooterAccessory(numericValue, isValidAmount)
+    : null;
+
+  const keyHitSlop = { top: 4, bottom: 4, left: 4, right: 4 };
+  const keyRetention = { top: 16, bottom: 16, left: 16, right: 16 };
 
   return (
     <BottomSheetModal
       visible={visible}
       onClose={onClose}
+      sheetStyle={styles.sheetCanvas}
     >
       <ModalHeader
         title={title}
-        subtitle={subtitle || `Max ${maxDigits} digits`}
+        subtitle={subtitle}
         onClose={onClose}
       />
 
+      {/* Scrollable top zone ONLY for header accessories, hero amount & inline toggles */}
       <ScrollView
+        style={styles.topScroll}
         bounces={false}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
-        contentContainerStyle={[styles.sheetContent, { paddingBottom: Math.max(insets.bottom, 16) + 8 }]}
+        contentContainerStyle={styles.topScrollContent}
       >
         {headerAccessory ? headerAccessory : null}
 
-        {/* Interactive Display Card with Native Cursor, Paste & Live Math Preview */}
-        <View
-          style={[
-            styles.displayCard,
-            isFocused && styles.displayCardFocused,
-          ]}
+        {/* Fixed-Bounds Frameless Hero Display (flex:1 input never shifts on cursor move) */}
+        <Pressable
+          style={styles.heroStage}
+          onPress={handleHeroStagePress}
+          accessible={false}
         >
-          <Animated.View
-            style={[
-              styles.displayMainRow,
-              {
-                opacity: pasteAnim,
-                transform: [
-                  {
-                    scale: pasteAnim.interpolate({
-                      inputRange: [0.65, 1],
-                      outputRange: [0.985, 1],
-                    }),
-                  },
-                ],
-              },
-            ]}
-          >
+          <View style={styles.heroInputRow}>
             <TouchableOpacity
               activeOpacity={0.7}
               onPress={handlePrefixPress}
               style={styles.prefixTouch}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
             >
-              <Text style={styles.currencyPrefix}>
-                {currency === 'IDR' ? 'Rp' : '$'}
+              <Text
+                style={[
+                  styles.currencyPrefix,
+                  (isDivideByZero || numericValue < 0 || Boolean(customValidation?.blocked && customValidation?.message)) &&
+                    styles.currencyPrefixError,
+                ]}
+              >
+                {resolvedPrefix}
               </Text>
             </TouchableOpacity>
 
             <TextInput
               ref={inputRef}
-              style={[styles.textInput, { fontSize: inputFontSize }]}
+              style={[
+                styles.heroTextInput,
+                { fontSize: inputFontSize, lineHeight: Math.round(inputFontSize * 1.18) },
+                (isDivideByZero || numericValue < 0 || Boolean(customValidation?.blocked && customValidation?.message)) &&
+                  styles.heroTextInputError,
+              ]}
               showSoftInputOnFocus={false}
               contextMenuHidden={false}
               selectTextOnFocus={false}
               value={displayFormatted}
-              selection={selection}
+              selection={programmaticSelection}
               placeholder="0"
-              placeholderTextColor={Palette.ink}
+              placeholderTextColor={Palette.mutedSoft}
               onChangeText={handleChangeText}
               onSelectionChange={handleSelectionChange}
-              onFocus={() => {
-                setIsFocused(true);
-              }}
               cursorColor={Palette.primary}
-              selectionColor={Palette.primary + '33'}
+              selectionColor={Palette.primary + '2E'}
               multiline={false}
               autoCorrect={false}
               autoCapitalize="none"
-              scrollEnabled={true}
+              scrollEnabled={displayFormatted.length > 15}
             />
-          </Animated.View>
+          </View>
 
-          <View style={styles.displayFooterRow}>
+          {/* Fixed-height Sub-Hero Status Slot (Live Math Result, Live Delta, or Error) */}
+          <View style={styles.subHeroSlot}>
             {hasOperator ? (
-              <View style={styles.livePreviewRow}>
+              <TouchableOpacity
+                style={styles.liveMathTouch}
+                onPress={() => handleKeyPress('=')}
+                activeOpacity={0.7}
+                hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}
+                accessibilityRole="button"
+                accessibilityLabel="Evaluate math expression"
+              >
                 <Text
                   style={[
-                    styles.livePreviewText,
-                    (isDivideByZero || numericValue < 0) && { color: Palette.error },
+                    styles.liveMathText,
+                    (isDivideByZero || numericValue < 0) && styles.liveMathError,
                   ]}
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.72}
+                  minimumFontScale={0.78}
                 >
-                  {isDivideByZero ? 'Cannot divide by 0' : `= ${formatCurrency(numericValue, currency)}`}
+                  {isDivideByZero
+                    ? 'Cannot divide by 0'
+                    : `= ${formatAmountPreview(numericValue)}`}
                 </Text>
-                <TouchableOpacity
-                  style={styles.evalInlineBtn}
-                  onPress={() => handleKeyPress('=')}
-                  activeOpacity={0.75}
-                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                  accessibilityRole="button"
-                  accessibilityLabel="Calculate result"
-                >
-                  <Text style={styles.evalInlineBtnText}>=</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.hintFooterInner}>
-                <Text style={styles.digitLimitHint}>
-                  Max {maxDigits} digits
-                </Text>
-                {rawExpr !== '0' ? (
-                  <TouchableOpacity
-                    onPress={handleClear}
-                    activeOpacity={0.7}
-                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    accessibilityRole="button"
-                    accessibilityLabel="Clear amount"
-                  >
-                    <Text style={styles.clearInlineText}>Clear</Text>
-                  </TouchableOpacity>
-                ) : null}
-              </View>
-            )}
+              </TouchableOpacity>
+            ) : errorBannerText ? (
+              <Text style={styles.inlineErrorText} numberOfLines={1}>
+                {errorBannerText}
+              </Text>
+            ) : liveMetaNode ? (
+              liveMetaNode
+            ) : rawExpr !== '0' ? (
+              <TouchableOpacity
+                onPress={handleClear}
+                activeOpacity={0.65}
+                hitSlop={{ top: 8, bottom: 8, left: 14, right: 14 }}
+                accessibilityRole="button"
+                accessibilityLabel="Clear amount"
+              >
+                <Text style={styles.clearSubtleLink}>Clear</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
-        </View>
+        </Pressable>
 
-        {/* Quick Presets */}
+        {footerAccessoryNode ? (
+          <View style={styles.footerAccessoryWrap}>{footerAccessoryNode}</View>
+        ) : null}
+      </ScrollView>
+
+      {/* Fixed Non-Scrollable Keypad Dock (0ms Pressable response, zero ScrollView touch delay) */}
+      <View
+        style={[
+          styles.keypadDock,
+          { paddingBottom: Math.max(insets.bottom, 14) + 6 },
+        ]}
+      >
+        {/* Light Quick-Add Preset Strip (Flat Tonal, Instant Touch) */}
         <View style={styles.presetsRow}>
           {presets.map((p) => (
-            <TouchableOpacity
+            <Pressable
               key={p.label}
-              style={styles.presetChip}
-              onPress={() => handleQuickAdd(p.amount)}
-              activeOpacity={0.7}
-              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              style={({ pressed }) => [
+                styles.presetChip,
+                pressed && styles.presetChipPressed,
+              ]}
+              onPressIn={() => handleQuickAdd(p.amount)}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel={`Add ${p.label}`}
             >
               <Text style={styles.presetChipText}>{p.label}</Text>
-            </TouchableOpacity>
+            </Pressable>
           ))}
         </View>
 
-        {/* 4x4 Calculator Keypad Grid (Digits + ÷, ×, −, +) */}
+        <View style={styles.keypadDivider} />
+
+        {/* Modern Borderless 4x4 Numeric & Operator Keypad (MD3 >=48dp / HIG >=44pt, instant onPressIn) */}
         <View style={styles.keypadGrid}>
           {/* Row 1 */}
           <View style={styles.keypadRow}>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('1')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('1')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="1"
             >
               <Text style={styles.keypadDigit}>1</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('2')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('2')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="2"
             >
               <Text style={styles.keypadDigit}>2</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('3')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('3')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="3"
             >
               <Text style={styles.keypadDigit}>3</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.opBtn, pressed && styles.opBtnPressed]}
-              onPress={() => handleKeyPress('÷')}
+              style={({ pressed }) => [styles.opKey, pressed && styles.opKeyPressed]}
+              onPressIn={() => handleKeyPress('÷')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="Divide"
             >
@@ -521,32 +646,44 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
           {/* Row 2 */}
           <View style={styles.keypadRow}>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('4')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('4')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="4"
             >
               <Text style={styles.keypadDigit}>4</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('5')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('5')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="5"
             >
               <Text style={styles.keypadDigit}>5</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('6')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('6')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="6"
             >
               <Text style={styles.keypadDigit}>6</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.opBtn, pressed && styles.opBtnPressed]}
-              onPress={() => handleKeyPress('×')}
+              style={({ pressed }) => [styles.opKey, pressed && styles.opKeyPressed]}
+              onPressIn={() => handleKeyPress('×')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="Multiply"
             >
@@ -557,32 +694,44 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
           {/* Row 3 */}
           <View style={styles.keypadRow}>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('7')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('7')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="7"
             >
               <Text style={styles.keypadDigit}>7</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('8')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('8')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="8"
             >
               <Text style={styles.keypadDigit}>8</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('9')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('9')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="9"
             >
               <Text style={styles.keypadDigit}>9</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.opBtn, pressed && styles.opBtnPressed]}
-              onPress={() => handleKeyPress('-')}
+              style={({ pressed }) => [styles.opKey, pressed && styles.opKeyPressed]}
+              onPressIn={() => handleKeyPress('-')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="Subtract"
             >
@@ -594,8 +743,11 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
           <View style={styles.keypadRow}>
             {currency === 'IDR' ? (
               <Pressable
-                style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-                onPress={() => handleKeyPress('000')}
+                style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+                onPressIn={() => handleKeyPress('000')}
+                unstable_pressDelay={0}
+                hitSlop={keyHitSlop}
+                pressRetentionOffset={keyRetention}
                 accessibilityRole="button"
                 accessibilityLabel="Triple zero"
               >
@@ -603,8 +755,11 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
               </Pressable>
             ) : (
               <Pressable
-                style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-                onPress={() => handleKeyPress('.')}
+                style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+                onPressIn={() => handleKeyPress('.')}
+                unstable_pressDelay={0}
+                hitSlop={keyHitSlop}
+                pressRetentionOffset={keyRetention}
                 accessibilityRole="button"
                 accessibilityLabel="Decimal point"
               >
@@ -612,127 +767,156 @@ export const AmountInputModal: React.FC<AmountInputModalProps> = ({
               </Pressable>
             )}
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('0')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('0')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="0"
             >
               <Text style={styles.keypadDigit}>0</Text>
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.deleteBtn, pressed && styles.keypadBtnPressed]}
-              onPress={() => handleKeyPress('⌫')}
+              style={({ pressed }) => [styles.digitKey, pressed && styles.digitKeyPressed]}
+              onPressIn={() => handleKeyPress('⌫')}
               onLongPress={handleClear}
+              delayLongPress={360}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="Delete, long press to clear"
             >
               <Delete size={21} color={Palette.ink} />
             </Pressable>
             <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.opBtn, pressed && styles.opBtnPressed]}
-              onPress={() => handleKeyPress('+')}
+              style={({ pressed }) => [styles.opKey, pressed && styles.opKeyPressed]}
+              onPressIn={() => handleKeyPress('+')}
+              unstable_pressDelay={0}
+              hitSlop={keyHitSlop}
+              pressRetentionOffset={keyRetention}
               accessibilityRole="button"
               accessibilityLabel="Add"
             >
               <Text style={styles.opText}>+</Text>
             </Pressable>
           </View>
+        </View>
 
-          {/* Row 5: Clear (C) & Equals (=) */}
-          <View style={styles.keypadRow}>
-            <Pressable
-              style={({ pressed }) => [styles.keypadBtn, styles.clearBtn, pressed && styles.keypadBtnPressed]}
-              onPress={handleClear}
-              accessibilityRole="button"
-              accessibilityLabel="Clear amount"
-            >
-              <Text style={styles.clearBtnText}>C</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [
-                styles.keypadBtn,
-                styles.equalBtn,
-                hasOperator && styles.equalBtnActive,
-                pressed && styles.equalBtnPressed,
+        {/* Unified Bottom Action Bar: Clear (C) + Permanent Equals (=) + Dynamic Primary CTA */}
+        <View style={styles.actionRow}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.clearActionKey,
+              pressed && styles.clearActionKeyPressed,
+            ]}
+            onPressIn={handleClear}
+            unstable_pressDelay={0}
+            hitSlop={keyHitSlop}
+            pressRetentionOffset={keyRetention}
+            accessibilityRole="button"
+            accessibilityLabel="Clear amount"
+          >
+            <Text style={styles.clearActionText}>C</Text>
+          </Pressable>
+
+          <Pressable
+            style={({ pressed }) => [
+              styles.equalActionKey,
+              hasOperator && styles.equalActionKeyActive,
+              pressed && (hasOperator ? styles.equalActionKeyActivePressed : styles.opKeyPressed),
+            ]}
+            onPressIn={() => handleKeyPress('=')}
+            unstable_pressDelay={0}
+            hitSlop={keyHitSlop}
+            pressRetentionOffset={keyRetention}
+            accessibilityRole="button"
+            accessibilityLabel="Calculate result"
+          >
+            <Text
+              style={[
+                styles.equalActionText,
+                hasOperator && styles.equalActionTextActive,
               ]}
-              onPress={() => handleKeyPress('=')}
-              accessibilityRole="button"
-              accessibilityLabel="Calculate result"
             >
-              <Text style={[styles.equalBtnText, hasOperator && styles.equalBtnTextActive]}>=</Text>
-            </Pressable>
-          </View>
-        </View>
+              =
+            </Text>
+          </Pressable>
 
-        {/* Dedicated fixed-height zero guard slot so keypad and button never shift */}
-        <View style={styles.zeroHintSlot}>
-          {numericValue < 0 ? (
-            <Text style={styles.zeroHint}>Total amount cannot be negative.</Text>
-          ) : zeroBlocked ? (
-            <Text style={styles.zeroHint}>Enter an amount greater than zero.</Text>
-          ) : null}
+          <TouchableOpacity
+            style={[
+              styles.confirmBtn,
+              (saving || zeroBlocked) && styles.confirmBtnDisabled,
+            ]}
+            onPress={handleConfirm}
+            disabled={saving || zeroBlocked}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel={resolvedConfirmLabel}
+            accessibilityState={{ disabled: saving || zeroBlocked, busy: saving }}
+          >
+            {saving ? (
+              <>
+                <ActivityIndicator
+                  size="small"
+                  color={Palette.white}
+                  style={{ marginRight: 8 }}
+                />
+                <Text style={styles.confirmBtnText}>Saving...</Text>
+              </>
+            ) : (
+              <Text
+                style={[
+                  styles.confirmBtnText,
+                  (saving || zeroBlocked) && styles.confirmBtnTextDisabled,
+                ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                {resolvedConfirmLabel}
+              </Text>
+            )}
+          </TouchableOpacity>
         </View>
-
-        {/* Action Button */}
-        <TouchableOpacity
-          style={[
-            styles.confirmBtn,
-            (saving || zeroBlocked) && styles.confirmBtnDisabled,
-          ]}
-          onPress={handleConfirm}
-          disabled={saving || zeroBlocked}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityLabel="Save amount"
-          accessibilityState={{ disabled: saving || zeroBlocked, busy: saving }}
-        >
-          {saving ? (
-            <>
-              <ActivityIndicator
-                size="small"
-                color={Palette.white}
-                style={{ marginRight: 8 }}
-              />
-              <Text style={styles.confirmBtnText}>Saving...</Text>
-            </>
-          ) : (
-            <>
-              <Check size={20} color={Palette.white} style={{ marginRight: 8 }} />
-              <Text style={styles.confirmBtnText}>Save Amount</Text>
-            </>
-          )}
-        </TouchableOpacity>
-      </ScrollView>
+      </View>
     </BottomSheetModal>
   );
 };
 
 const styles = StyleSheet.create({
-  sheetContent: {
+  sheetCanvas: {
+    backgroundColor: Palette.canvas,
+  },
+  topScroll: {
+    flexShrink: 1,
+  },
+  topScrollContent: {
     paddingHorizontal: 20,
+    paddingTop: 4,
+    paddingBottom: 6,
+  },
+  keypadDock: {
+    paddingHorizontal: 20,
+    paddingTop: 4,
+  },
+
+  /* ── Fixed-Bounds Frameless Hero Stage ────────────────────────────────── */
+  heroStage: {
+    width: '100%',
     paddingTop: 8,
+    paddingBottom: 10,
   },
-  displayCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1.5,
-    borderColor: Palette.hairline,
-    marginBottom: 14,
-  },
-  displayCardFocused: {
-    borderColor: Palette.primary,
-    backgroundColor: '#FAF5F2',
-  },
-  displayMainRow: {
+  heroInputRow: {
+    width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 46,
+    minHeight: 48,
   },
   prefixTouch: {
     paddingVertical: 4,
-    paddingRight: 6,
+    paddingRight: 8,
     justifyContent: 'center',
   },
   currencyPrefix: {
@@ -740,205 +924,215 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '700',
     color: Palette.muted,
-    minWidth: 32,
-    textAlign: 'center',
+    includeFontPadding: false,
   },
-  textInput: {
+  currencyPrefixError: {
+    color: Palette.error,
+  },
+  heroTextInput: {
     ...Typography.display,
     flex: 1,
-    fontSize: 28,
+    fontSize: 36,
     fontWeight: '700',
     color: Palette.ink,
-    letterSpacing: -0.3,
+    letterSpacing: -0.6,
     padding: 0,
     margin: 0,
+    textAlign: 'left',
     fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
   },
-  displayFooterRow: {
-    height: 24,
+  heroTextInputError: {
+    color: Palette.error,
+  },
+  subHeroSlot: {
+    minHeight: 22,
     justifyContent: 'center',
+    alignItems: 'flex-start',
     marginTop: 4,
   },
-  hintFooterInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  digitLimitHint: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-  },
-  clearInlineText: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.primary,
-  },
-  livePreviewRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  livePreviewText: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '700',
-    color: Palette.primary,
-    flex: 1,
-    marginRight: 8,
-  },
-  evalInlineBtn: {
-    backgroundColor: Palette.primary,
-    paddingHorizontal: 12,
+  liveMathTouch: {
+    paddingHorizontal: 10,
     paddingVertical: 2,
     borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
+    backgroundColor: Palette.tintExpense,
   },
-  evalInlineBtnText: {
-    ...Typography.body,
-    fontSize: 14,
+  liveMathText: {
+    ...Typography.mono,
+    fontSize: 13.5,
     fontWeight: '700',
-    color: Palette.white,
+    color: Palette.primary,
   },
-  presetsRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 14,
+  liveMathError: {
+    color: Palette.error,
   },
-  presetChip: {
-    flex: 1,
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 10,
-    paddingVertical: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  presetChipText: {
+  inlineErrorText: {
     ...Typography.caption,
     fontSize: 12,
     fontWeight: '600',
-    color: Palette.ink,
+    color: Palette.error,
   },
+  clearSubtleLink: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+
+  /* ── Flat Quick Preset Strip ──────────────────────────────────────────── */
+  presetsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 12,
+  },
+  presetChip: {
+    flex: 1,
+    height: 36,
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetChipPressed: {
+    backgroundColor: Palette.surfaceCreamStrong,
+  },
+  presetChipText: {
+    ...Typography.mono,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.bodyStrong,
+  },
+  footerAccessoryWrap: {
+    marginBottom: 10,
+  },
+  keypadDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginBottom: 8,
+  },
+
+  /* ── Borderless Flat Keypad (MD3 >=48dp) ──────────────────────────────── */
   keypadGrid: {
-    gap: 7,
-    marginBottom: 6,
+    gap: 6,
+    marginBottom: 12,
   },
   keypadRow: {
     flexDirection: 'row',
     gap: 8,
   },
-  keypadBtn: {
+  digitKey: {
     flex: 1,
-    height: 46,
-    backgroundColor: Palette.white,
-    borderRadius: 13,
+    height: 50,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    shadowColor: Palette.ink,
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 2,
-    elevation: 1,
+    backgroundColor: 'transparent',
   },
-  keypadBtnPressed: {
-    backgroundColor: '#EBEBE9',
-    transform: [{ scale: 0.97 }],
+  digitKeyPressed: {
+    backgroundColor: 'rgba(20, 20, 19, 0.06)',
   },
-  deleteBtn: {
-    backgroundColor: Palette.surfaceSoft,
+  opKey: {
+    flex: 1,
+    height: 50,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: Palette.tintExpense,
   },
-  clearBtn: {
-    backgroundColor: Palette.surfaceSoft,
-  },
-  clearBtnText: {
-    ...Typography.body,
-    fontSize: 18,
-    fontWeight: '700',
-    color: Palette.muted,
-  },
-  opBtn: {
-    backgroundColor: '#FBF2EE',
-    borderColor: '#F2D7CD',
-  },
-  opBtnPressed: {
-    backgroundColor: '#F4DFD6',
-    transform: [{ scale: 0.97 }],
+  opKeyPressed: {
+    backgroundColor: '#F3DDD4',
   },
   opText: {
     ...Typography.body,
     fontSize: 22,
-    fontWeight: '700',
+    fontWeight: '600',
     color: Palette.primary,
+    includeFontPadding: false,
   },
-  equalBtn: {
-    backgroundColor: '#F6E5DD',
-    borderColor: '#E8C5B6',
+  keypadDigit: {
+    ...Typography.body,
+    fontSize: 24,
+    fontWeight: '600',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
   },
-  equalBtnActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
+  keypadThousand: {
+    ...Typography.mono,
+    fontSize: 17,
+    fontWeight: '700',
+    color: Palette.ink,
+    includeFontPadding: false,
   },
-  equalBtnPressed: {
-    opacity: 0.88,
-    transform: [{ scale: 0.97 }],
+
+  /* ── Unified Action Bar: [ C ] [ = ] [ Apply ... ] ────────────────────── */
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  equalBtnText: {
+  clearActionKey: {
+    width: 52,
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: Palette.surfaceSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  clearActionKeyPressed: {
+    backgroundColor: Palette.surfaceCreamStrong,
+  },
+  clearActionText: {
+    ...Typography.body,
+    fontSize: 17,
+    fontWeight: '700',
+    color: Palette.muted,
+    includeFontPadding: false,
+  },
+  equalActionKey: {
+    width: 60,
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: Palette.tintExpense,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  equalActionKeyActive: {
+    backgroundColor: Palette.ink,
+  },
+  equalActionKeyActivePressed: {
+    backgroundColor: Palette.bodyStrong,
+  },
+  equalActionText: {
     ...Typography.body,
     fontSize: 24,
     fontWeight: '700',
     color: Palette.primary,
+    includeFontPadding: false,
   },
-  equalBtnTextActive: {
+  equalActionTextActive: {
     color: Palette.white,
   },
-  keypadDigit: {
-    ...Typography.body,
-    fontSize: 22,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  keypadThousand: {
-    ...Typography.body,
-    fontSize: 17,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
   confirmBtn: {
+    flex: 1,
     height: 52,
     backgroundColor: Palette.primary,
     borderRadius: 14,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: Palette.primary,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    elevation: 3,
-  },
-  zeroHintSlot: {
-    height: 20,
-    justifyContent: 'center',
-    marginBottom: 8,
-  },
-  zeroHint: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.error,
   },
   confirmBtnDisabled: {
-    opacity: 0.5,
+    backgroundColor: Palette.primaryDisabled,
   },
   confirmBtnText: {
     ...Typography.body,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
     color: Palette.white,
+  },
+  confirmBtnTextDisabled: {
+    color: Palette.muted,
   },
 });

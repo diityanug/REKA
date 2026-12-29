@@ -1,46 +1,25 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
-import {
-  Check,
-  HandCoins,
-  ArrowDownLeft,
-  ArrowUpRight,
-  Building2,
-  Smartphone,
-  Banknote,
-  TrendingUp,
-  CreditCard,
-  Layers,
-} from 'lucide-react-native';
+import { Check } from 'lucide-react-native';
 import { Palette, Typography } from '../theme/tokens';
 import { Transaction } from '../types';
-import { formatCurrency } from '../utils/formatters';
+import { formatCurrency, formatDateTime } from '../utils/formatters';
 import { CategoryIcon } from './CategoryIcon';
-import { PaymentMethodIcon } from './PaymentMethodIcon';
-import { ContactlessCardIcon } from './icons/ContactlessCardIcon';
 import { ScalePressable } from './MotionPrimitives';
-
-function renderWalletMiniIcon(rawType?: string, size = 12, color = Palette.muted) {
-  const t = (rawType || '').toLowerCase();
-  if (t === 'e-wallet' || t === 'ewallet') return <Smartphone size={size} color={color} />;
-  if (t === 'cash') return <Banknote size={size} color={color} />;
-  if (t === 'investment') return <TrendingUp size={size} color={color} />;
-  if (t === 'credit card' || t === 'credit') return <CreditCard size={size} color={color} />;
-  if (t === 'e-money' || t === 'emoney' || t === 'e-toll') {
-    return <ContactlessCardIcon size={size} color={color} />;
-  }
-  return <Building2 size={size} color={color} />;
-}
 
 interface TransactionItemRowProps {
   transaction: Transaction;
   categoryIcon: string;
   walletName?: string;
-  walletType?: string;
-  pocketName?: string;
   privacyMode: boolean;
   selectionMode?: boolean;
   isSelected?: boolean;
+  isLastInSection?: boolean;
+  /** Contextual transfer flow in ledger mode: 'neutral' (All Accounts / same-wallet), 'out' (sender), 'in' (recipient). */
+  transferFlow?: 'neutral' | 'out' | 'in';
+  displayMerchantName?: string;
+  displayAmount?: number;
+  displayCurrency?: Transaction['currency'];
   onPress: (tx: Transaction) => void;
   onLongPress?: (tx: Transaction) => void;
 }
@@ -49,11 +28,14 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
   transaction: tx,
   categoryIcon,
   walletName,
-  walletType,
-  pocketName,
   privacyMode,
   selectionMode = false,
   isSelected = false,
+  isLastInSection = false,
+  transferFlow,
+  displayMerchantName,
+  displayAmount,
+  displayCurrency,
   onPress,
   onLongPress,
 }) => {
@@ -62,29 +44,14 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
     (tx.category || '').trim().toLowerCase() === 'transfer' ||
     (tx.paymentMethod || '').trim().toLowerCase() === 'transfer';
   const isExpense = tx.type === 'expense';
-  const formattedAmount = privacyMode
-    ? '••••••'
-    : isTransfer
-      ? formatCurrency(Math.abs(tx.amount), tx.currency, false)
-      : `${isExpense ? '- ' : '+ '}${formatCurrency(Math.abs(tx.amount), tx.currency, false)}`;
 
-  // Keep amount font large and readable (14px-15px); right column expands up to ~58% (40/60 split) for billion-digit amounts
-  const amountFontSize =
-    formattedAmount.length > 18
-      ? 13.5
-      : formattedAmount.length > 15
-        ? 14
-        : 15;
-
-  // Dedicated sub-bar info for transactions with extra context (Lent / Repayment)
+  // Dedicated extra metadata for transactions with loan/repayment context
   const isLent = Boolean(tx.isLent);
   const isRepayment = Boolean(tx.lentParentTxId);
   const hasExtraInfo = isLent || isRepayment;
 
-  let extraIcon = null;
   let extraTitle = '';
   let extraBadgeLabel = '';
-  let extraBadgeStyle = styles.subBarBadgeWarning;
   let extraBadgeTextStyle = styles.subBarBadgeWarningText;
 
   if (isLent) {
@@ -99,44 +66,20 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
       : counterparty
         ? `Lent to ${counterparty}`
         : 'Lent Money';
-    extraIcon = (
-      <HandCoins
-        size={13}
-        color={isSettled ? Palette.success : Palette.accentAmber}
-        style={styles.subBarIcon}
-      />
-    );
     if (isSettled) {
       extraBadgeLabel = 'Settled';
-      extraBadgeStyle = styles.subBarBadgeSuccess;
       extraBadgeTextStyle = styles.subBarBadgeSuccessText;
     } else if (isPartial) {
       extraBadgeLabel = 'Partial';
-      extraBadgeStyle = styles.subBarBadgeWarning;
       extraBadgeTextStyle = styles.subBarBadgeWarningText;
     } else {
       extraBadgeLabel = 'Unsettled';
-      extraBadgeStyle = styles.subBarBadgeWarning;
       extraBadgeTextStyle = styles.subBarBadgeWarningText;
     }
   } else if (isRepayment) {
     const isDebtRepayment = tx.type === 'expense';
     extraTitle = isDebtRepayment ? 'Debt Repayment' : 'Loan Repayment';
-    extraIcon = isDebtRepayment ? (
-      <ArrowUpRight
-        size={13}
-        color={Palette.primary}
-        style={styles.subBarIcon}
-      />
-    ) : (
-      <ArrowDownLeft
-        size={13}
-        color={Palette.accentTeal}
-        style={styles.subBarIcon}
-      />
-    );
     extraBadgeLabel = 'Repayment';
-    extraBadgeStyle = styles.subBarBadgeTeal;
     extraBadgeTextStyle = styles.subBarBadgeTealText;
   }
 
@@ -147,7 +90,6 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
       tx.pairedDeletedPocketName
   );
 
-  // Account & Pocket footer strip (Option B — full-width ledger footer, never collides with amount)
   const resolvedAccountLabel = walletName?.trim()
     ? walletName.trim()
     : tx.deletedWalletName
@@ -156,181 +98,146 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
         ? `${tx.pairedDeletedWalletName} (Deleted)`
         : '';
 
-  const resolvedPocketLabel = pocketName?.trim()
-    ? pocketName.trim()
-    : tx.deletedPocketName
-      ? `${tx.deletedPocketName} (Deleted)`
-      : '';
+  const shownAmount = displayAmount !== undefined ? displayAmount : tx.amount;
+  const shownCurrency = displayCurrency ?? tx.currency;
+  const shownMerchant = displayMerchantName ?? tx.merchantName;
+  const effectiveFlow: 'neutral' | 'out' | 'in' =
+    isTransfer && !tx.investmentAssetId
+      ? transferFlow ?? 'neutral'
+      : isExpense
+        ? 'out'
+        : 'in';
+  const ledgerAmount = privacyMode
+    ? '••••••'
+    : `${effectiveFlow === 'out' ? '- ' : ''}${formatCurrency(
+        Math.abs(shownAmount),
+        shownCurrency,
+        false
+      )}`;
+  const ledgerAmountColor = privacyMode
+    ? Palette.ink
+    : effectiveFlow === 'in'
+      ? Palette.accentTeal
+      : Palette.ink;
+  const ledgerCategoryLabel = tx.investmentAssetId
+    ? 'Investment'
+    : isTransfer
+      ? 'Transfer'
+      : tx.category?.trim() || (isExpense ? 'Expense' : 'Income');
+  const ledgerAccountText = resolvedAccountLabel || 'Main Balance';
+  const ledgerDateStr = formatDateTime(tx.timestamp);
 
-  const footerSourceParts = [resolvedAccountLabel, resolvedPocketLabel].filter(Boolean);
-  const footerSourceLabel =
-    footerSourceParts.length > 0
-      ? footerSourceParts.join(' · ')
-      : !walletName && !tx.deletedWalletName
-        ? 'Main Balance'
-        : '';
-  const showWalletIcon = Boolean(resolvedAccountLabel);
-  const footerMethodLabel = tx.paymentMethod?.trim() || '';
-  const hasFooterStrip = Boolean(footerSourceLabel || footerMethodLabel);
-
-  const metaText = tx.category;
+  const showCheckbox = selectionMode && (!isArchived || !isTransfer);
 
   return (
-    <ScalePressable
-      style={styles.txCardOuter}
-      contentStyle={[
-        styles.txCard,
-        isSelected && styles.txCardSelected,
-      ]}
-      scaleTo={0.975}
-      activeOpacity={0.92}
-      onPress={() => onPress(tx)}
-      onLongPress={() => onLongPress?.(tx)}
-      accessibilityRole="button"
-      accessibilityLabel={`${tx.merchantName}, ${metaText}${
-        footerSourceLabel ? `, ${footerSourceLabel}` : ''
-      }, ${privacyMode ? 'amount hidden' : formattedAmount}. Open details.`}
-    >
-      <View style={styles.txRow}>
-        {/* Selection Checkbox */}
-        {selectionMode && (!isArchived || !isTransfer) ? (
-          <View
-            style={[
-              styles.checkboxCircle,
-              isSelected && styles.checkboxCircleSelected,
-            ]}
-          >
-            {isSelected && <Check size={12} color={Palette.white} strokeWidth={3} />}
-          </View>
-        ) : null}
-
-        {/* Leading Category Icon */}
-        <View
-          style={[
-            styles.txIconBox,
-            {
-              backgroundColor: isTransfer
-                ? Palette.surfaceSoft
-                : isExpense
-                  ? Palette.tintExpense
-                  : Palette.tintIncome,
-            },
-          ]}
-        >
-          <CategoryIcon
-            name={isTransfer ? 'Transfer' : categoryIcon}
-            size={19}
-            color={
-              isTransfer
-                ? Palette.primary
-                : isExpense
-                  ? Palette.primary
-                  : Palette.accentTeal
-            }
-          />
-        </View>
-
-        {/* Center: Merchant Name & Category (wraps cleanly, never truncated) */}
-        <View style={styles.txInfoBox}>
-          <Text style={styles.txMerchantName}>
-            {tx.merchantName}
-          </Text>
-          <View style={styles.metaRow}>
-            <Text style={styles.txMetaText}>
-              {metaText}
-            </Text>
-          </View>
-        </View>
-
-        {/* Trailing: Right-Aligned Amount (up to ~60% width for large digits so font stays large & crisp) */}
-        <View style={styles.txAmountBox}>
-          <Text
-            style={[
-              styles.txAmountText,
-              {
-                fontSize: amountFontSize,
-                color: isTransfer
-                  ? Palette.ink
-                  : isExpense
-                    ? Palette.error
-                    : Palette.success,
-              },
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit={true}
-            minimumFontScale={0.82}
-          >
-            {formattedAmount}
-          </Text>
-        </View>
-      </View>
-
-      {/* Full-Width Account / Pocket & Payment Method Footer Strip */}
-      {hasFooterStrip ? (
-        <View style={styles.footerBar}>
-          <View style={styles.footerLeft}>
-            <View style={styles.footerIconWrap}>
-              {showWalletIcon ? (
-                renderWalletMiniIcon(walletType, 11.5, Palette.muted)
-              ) : (
-                <Layers size={11.5} color={Palette.muted} />
-              )}
-            </View>
-            <Text style={styles.footerSourceText}>
-              {footerSourceLabel}
-            </Text>
-          </View>
-          {footerMethodLabel ? (
-            <View style={styles.footerMethodPill}>
-              <PaymentMethodIcon
-                method={footerMethodLabel}
-                size={11}
-                color={Palette.muted}
-              />
-              <Text style={styles.footerMethodText}>{footerMethodLabel}</Text>
+    <View style={styles.ledgerItemShell}>
+      <ScalePressable
+        contentStyle={[
+          styles.ledgerRowOuter,
+          isSelected && styles.ledgerRowSelected,
+        ]}
+        scaleTo={0.988}
+        activeOpacity={0.9}
+        onPress={() => onPress(tx)}
+        onLongPress={() => onLongPress?.(tx)}
+        accessibilityRole="button"
+        accessibilityLabel={`${shownMerchant}, ${ledgerAccountText}, ${ledgerCategoryLabel}, ${
+          privacyMode ? 'amount hidden' : ledgerAmount
+        }. Open details.`}
+      >
+        <View style={styles.txRow}>
+          {showCheckbox ? (
+            <View
+              style={[
+                styles.checkboxCircle,
+                isSelected && styles.checkboxCircleSelected,
+              ]}
+            >
+              {isSelected && <Check size={12} color={Palette.white} strokeWidth={3} />}
             </View>
           ) : null}
-        </View>
-      ) : null}
 
-      {/* Dedicated Bottom Strip for Lent / Repayment */}
-      {hasExtraInfo ? (
-        <View style={styles.subBar}>
-          <View style={styles.subBarLeft}>
-            {extraIcon}
-            <Text style={styles.subBarLeftText}>
-              {extraTitle}
-            </Text>
+          <View
+            style={[
+              styles.ledgerIconCircle,
+              {
+                backgroundColor: isTransfer
+                  ? Palette.surfaceSoft
+                  : isExpense
+                    ? Palette.tintExpense
+                    : Palette.tintIncome,
+              },
+            ]}
+          >
+            <CategoryIcon
+              name={isTransfer ? 'Transfer' : categoryIcon}
+              size={18}
+              color={
+                isTransfer
+                  ? Palette.muted
+                  : isExpense
+                    ? Palette.primary
+                    : Palette.accentTeal
+              }
+            />
           </View>
-          <View style={[styles.subBarBadge, extraBadgeStyle]}>
-            <Text style={[styles.subBarBadgeText, extraBadgeTextStyle]}>
-              {extraBadgeLabel}
+
+          <View style={styles.ledgerInfoCol}>
+            <Text style={styles.ledgerTitle}>
+              {shownMerchant}
+            </Text>
+            <Text style={styles.ledgerMeta}>
+              {ledgerAccountText}
+            </Text>
+            {ledgerDateStr ? (
+              <Text style={styles.ledgerDate}>
+                {ledgerDateStr}
+              </Text>
+            ) : null}
+            {hasExtraInfo ? (
+              <Text
+                style={[
+                  styles.ledgerExtraText,
+                  isRepayment && isExpense
+                    ? styles.ledgerExtraDebtText
+                    : extraBadgeTextStyle,
+                ]}
+              >
+                {extraTitle} · {extraBadgeLabel}
+              </Text>
+            ) : null}
+          </View>
+
+          <View style={styles.ledgerAmountCol}>
+            <Text
+              style={[styles.ledgerAmountText, { color: ledgerAmountColor }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
+            >
+              {ledgerAmount}
+            </Text>
+            <Text style={styles.ledgerTypeCaption}>
+              {ledgerCategoryLabel}
             </Text>
           </View>
         </View>
+      </ScalePressable>
+      {!isLastInSection ? (
+        <View
+          style={[
+            styles.ledgerInsetDivider,
+            showCheckbox && styles.ledgerInsetDividerWithCheck,
+          ]}
+        />
       ) : null}
-    </ScalePressable>
+    </View>
   );
 });
 
 TransactionItemRow.displayName = 'TransactionItemRow';
 
 const styles = StyleSheet.create({
-  txCardOuter: {
-    marginBottom: 10,
-  },
-  txCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  txCardSelected: {
-    borderColor: Palette.primary,
-    backgroundColor: Palette.surfaceSoft,
-  },
   txRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -350,163 +257,104 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.primary,
     borderColor: Palette.primary,
   },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  txIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-    flexShrink: 0,
-  },
-  txInfoBox: {
-    flex: 1,
-    paddingRight: 10,
-    minWidth: 0,
-    justifyContent: 'center',
-  },
-  txMerchantName: {
-    ...Typography.body,
-    fontWeight: '600',
-    color: Palette.ink,
-    fontSize: 15,
-    lineHeight: 20,
-  },
-  txMetaText: {
-    ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
-    lineHeight: 16,
-    flexShrink: 1,
-  },
-  txAmountBox: {
-    maxWidth: '50%',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  txAmountText: {
-    ...Typography.mono,
-    fontSize: 14,
-    fontWeight: '600',
-    letterSpacing: -0.25,
-    textAlign: 'right',
-  },
-  footerBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    marginTop: 11,
-    paddingTop: 9,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
-  },
-  footerLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  footerIconWrap: {
-    width: 20,
-    height: 20,
-    borderRadius: 6,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  footerSourceText: {
-    ...Typography.caption,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '500',
-    color: Palette.body,
-    flexShrink: 1,
-  },
-  footerMethodPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: Palette.surfaceSoft,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 6,
-    flexShrink: 0,
-  },
-  footerMethodText: {
-    ...Typography.caption,
-    fontSize: 10.5,
-    lineHeight: 13,
-    fontWeight: '600',
-    color: Palette.muted,
-  },
-  subBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 9,
-    paddingTop: 9,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
-  },
-  subBarLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flex: 1,
-    marginRight: 10,
-    minWidth: 0,
-  },
-  subBarIcon: {
-    marginRight: 6,
-    flexShrink: 0,
-  },
-  subBarLeftText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.ink,
-    flexShrink: 1,
-  },
-  subBarBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2.5,
-    borderRadius: 6,
-    borderWidth: 1,
-    flexShrink: 0,
-  },
-  subBarBadgeWarning: {
-    backgroundColor: Palette.tintWarning,
-    borderColor: Palette.tintWarningBorder,
-  },
   subBarBadgeWarningText: {
     color: Palette.accentAmber,
-  },
-  subBarBadgeSuccess: {
-    backgroundColor: Palette.tintIncome,
-    borderColor: Palette.tintIncomeBorder,
   },
   subBarBadgeSuccessText: {
     color: Palette.success,
   },
-  subBarBadgeTeal: {
-    backgroundColor: Palette.tintIncome,
-    borderColor: Palette.tintIncomeBorder,
-  },
   subBarBadgeTealText: {
     color: Palette.accentTeal,
   },
-  subBarBadgeText: {
-    ...Typography.caption,
-    fontSize: 10.5,
+  ledgerItemShell: {
+    backgroundColor: Palette.white,
+  },
+  ledgerRowOuter: {
+    backgroundColor: Palette.white,
+    paddingHorizontal: 20,
+    paddingVertical: 18,
+  },
+  ledgerInsetDivider: {
+    height: 1,
+    backgroundColor: Palette.hairline,
+    marginLeft: 76, // 20 (pad) + 42 (icon) + 14 (gap) — aligns with text column
+    marginRight: 20,
+  },
+  ledgerInsetDividerWithCheck: {
+    marginLeft: 110, // + 22 (checkbox) + 12 (margin)
+  },
+  ledgerRowSelected: {
+    backgroundColor: Palette.tintExpense,
+  },
+  ledgerIconCircle: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+    flexShrink: 0,
+  },
+  ledgerInfoCol: {
+    flex: 1,
+    minWidth: 0,
+    paddingRight: 14,
+  },
+  ledgerTitle: {
+    ...Typography.body,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '700',
-    letterSpacing: 0.2,
+    color: Palette.ink,
+  },
+  ledgerMeta: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '500',
+    color: Palette.muted,
+    marginTop: 4,
+  },
+  ledgerDate: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    color: Palette.mutedSoft,
+    marginTop: 3,
+  },
+  ledgerExtraText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: '600',
+    marginTop: 4,
+  },
+  ledgerExtraDebtText: {
+    color: Palette.primary,
+  },
+  ledgerAmountCol: {
+    maxWidth: '42%',
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    flexShrink: 0,
+  },
+  ledgerAmountText: {
+    ...Typography.mono,
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+  },
+  ledgerTypeCaption: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: '500',
+    color: Palette.mutedSoft,
+    marginTop: 3,
+    textAlign: 'right',
   },
 });

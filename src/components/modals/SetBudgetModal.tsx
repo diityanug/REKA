@@ -282,11 +282,11 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
           >
             {formatCurrency(computedTotal, activeCurrency, privacyMode)}
           </Text>
-          <Text style={styles.totalSummaryHint}>
-            {isLegacyGlobalOnly
-              ? `Current overall limit is ${formatCurrency(effectiveBudget, activeCurrency, privacyMode)}. Assign categories below to switch to auto-summed category budgets.`
-              : 'Total budget automatically sums every category limit you set below.'}
-          </Text>
+          {isLegacyGlobalOnly ? (
+            <Text style={styles.totalSummaryHint}>
+              Current limit: {formatCurrency(effectiveBudget, activeCurrency, privacyMode)}. Set categories below to switch to auto-sum.
+            </Text>
+          ) : null}
         </View>
 
         {/* Section Header + Copy from Previous Period */}
@@ -466,6 +466,7 @@ export const SetBudgetModal: React.FC<SetBudgetModalProps> = ({
             ? formatCurrencyNumberForInput(editingCurrentAmount, activeCurrency)
             : ''
         }
+        privacyMode={privacyMode}
         currency={activeCurrency}
         allowZero
         onConfirm={(_formatted, numericVal) => {

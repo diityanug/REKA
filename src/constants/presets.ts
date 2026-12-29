@@ -54,7 +54,6 @@ export const ACCOUNT_PRESETS = [
   'Cash Wallet',
   'Pegadaian Emas',
   'Credit Card',
-  'USD Vault',
 ];
 
 export const POCKET_PRESETS = [

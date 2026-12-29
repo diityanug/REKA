@@ -453,19 +453,6 @@ export const getTodayDateStr = (): string => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
 
-// Get yesterday's local date string formatted as YYYY-MM-DD
-export const getYesterdayDateStr = (): string => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
-// Get the current local month key formatted as YYYY-MM
-export const getCurrentMonthKey = (): string => {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-};
-
 // Extract local YYYY-MM-DD from an ISO timestamp, falling back to today's local date
 export const getDateStrFromTimestamp = (timestamp?: string): string => {
   if (!timestamp) return getTodayDateStr();

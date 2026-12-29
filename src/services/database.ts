@@ -48,6 +48,31 @@ export interface Pocket {
   color: string;
 }
 
+export type InvestmentAssetType =
+  | 'gold'
+  | 'mutual_fund'
+  | 'bonds'
+  | 'stocks'
+  | 'deposit'
+  | 'crypto'
+  | 'fx'
+  | 'other';
+
+export interface InvestmentAsset {
+  id: string;
+  name: string;
+  type: InvestmentAssetType;
+  platform?: string;
+  currency: CurrencyType;
+  quantity?: number;
+  unitLabel?: string;
+  costBasis: number;
+  currentValue: number;
+  linkedWalletId?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -91,6 +116,8 @@ export interface Transaction {
   lentRepaidAmount?: number;
   lentStatus?: LentStatus;
   lentParentTxId?: string;
+  investmentAssetId?: string;
+  investmentAction?: 'buy' | 'sell';
   deletedWalletName?: string;
   deletedPocketName?: string;
   pairedDeletedWalletName?: string;
@@ -789,6 +816,21 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS investment_assets (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          type TEXT NOT NULL DEFAULT 'other',
+          platform TEXT DEFAULT '',
+          currency TEXT NOT NULL DEFAULT 'IDR',
+          quantity REAL DEFAULT 0,
+          unit_label TEXT DEFAULT '',
+          cost_basis REAL NOT NULL DEFAULT 0,
+          current_value REAL NOT NULL DEFAULT 0,
+          linked_wallet_id TEXT DEFAULT '',
+          notes TEXT DEFAULT '',
+          updated_at TEXT NOT NULL
+        );
       `);
 
       // Migrate legacy tables missing newer columns safely
@@ -822,6 +864,9 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
       await ensureColumn(db, 'transactions', 'lent_parent_tx_id', 'TEXT DEFAULT NULL');
       await ensureColumn(db, 'transactions', 'deleted_wallet_name', "TEXT DEFAULT ''");
       await ensureColumn(db, 'transactions', 'deleted_pocket_name', "TEXT DEFAULT ''");
+      await ensureColumn(db, 'transactions', 'investment_asset_id', 'TEXT DEFAULT NULL');
+      await ensureColumn(db, 'transactions', 'investment_action', 'TEXT DEFAULT NULL');
+      await ensureColumn(db, 'investment_assets', 'linked_wallet_id', "TEXT DEFAULT ''");
 
       await ensureColumn(db, 'pockets', 'target_amount', 'REAL NOT NULL DEFAULT 0');
       await ensureColumn(db, 'pockets', 'icon', "TEXT NOT NULL DEFAULT 'Briefcase'");
@@ -1445,6 +1490,7 @@ export async function deleteWallet(id: string): Promise<void> {
     );
 
     // 3. Delete empty pockets in this account and soft-delete the wallet so transactions stay archived
+    await db.runAsync("UPDATE investment_assets SET linked_wallet_id = '' WHERE linked_wallet_id = ?", id);
     await db.runAsync('DELETE FROM pockets WHERE wallet_id = ?', id);
     await db.runAsync('UPDATE wallets SET is_deleted = 1, balance = 0 WHERE id = ?', id);
   });
@@ -1860,6 +1906,11 @@ export async function getTransactions(): Promise<Transaction[]> {
       lentRepaidAmount: Number(r.lent_repaid_amount) || 0,
       lentStatus: (r.lent_status || (r.is_lent ? 'unsettled' : 'settled')) as LentStatus,
       lentParentTxId: r.lent_parent_tx_id || undefined,
+      investmentAssetId: r.investment_asset_id || undefined,
+      investmentAction:
+        r.investment_action === 'buy' || r.investment_action === 'sell'
+          ? r.investment_action
+          : undefined,
       deletedWalletName: r.deleted_wallet_name || undefined,
       deletedPocketName: r.deleted_pocket_name || undefined,
       pairedDeletedWalletName: pairedRow?.deleted_wallet_name || undefined,
@@ -1892,6 +1943,11 @@ export async function insertTransactionWithItems(
 ): Promise<string> {
   if (!Number.isFinite(tx.amount) || tx.amount <= 0) {
     throw new Error('Transaction amount must be greater than zero.');
+  }
+  if (isReservedTransferCategory(tx.category)) {
+    throw new Error(
+      '"Transfer" is reserved for internal account transfers. Please use Transfer instead.'
+    );
   }
   const db = await getDatabase();
   const txId = 'tx_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7);
@@ -2479,6 +2535,11 @@ export async function updateTransaction(
   if (!Number.isFinite(updates.amount) || updates.amount <= 0) {
     throw new Error('Transaction amount must be greater than zero.');
   }
+  if (isReservedTransferCategory(updates.category)) {
+    throw new Error(
+      '"Transfer" is reserved for internal account transfers and cannot be assigned to a regular transaction.'
+    );
+  }
   const db = await getDatabase();
   await withSerializedTransaction(db, async () => {
     const oldTx = await db.getFirstAsync<{
@@ -2488,19 +2549,28 @@ export async function updateTransaction(
       amount: number;
       currency?: CurrencyType;
       transfer_pair_id?: string;
+      investment_asset_id?: string;
       is_lent?: number;
       lent_repaid_amount?: number;
       lent_status?: string;
       lent_parent_tx_id?: string;
       deleted_wallet_name?: string;
       deleted_pocket_name?: string;
-    }>('SELECT wallet_id, pocket_id, type, amount, currency, transfer_pair_id, is_lent, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name FROM transactions WHERE id = ?', id);
+    }>(
+      'SELECT wallet_id, pocket_id, type, amount, currency, transfer_pair_id, investment_asset_id, is_lent, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name FROM transactions WHERE id = ?',
+      id
+    );
 
     if (!oldTx) {
       throw new Error('Transaction not found');
     }
     if (oldTx.deleted_wallet_name || oldTx.deleted_pocket_name) {
       throw new Error('This archived transaction belongs to a deleted account or pocket and cannot be modified.');
+    }
+    if (oldTx.investment_asset_id) {
+      throw new Error(
+        'Investment trade entries cannot be edited directly. Delete the entry or edit the asset in Portfolio.'
+      );
     }
     if (oldTx.transfer_pair_id) {
       throw new Error('Paired transfer records must be edited via Edit Transfer.');
@@ -3347,22 +3417,6 @@ export async function getMonthlyBudget(
   return 0;
 }
 
-export async function setMonthlyBudget(
-  amount: number,
-  currency: CurrencyType,
-  month?: string
-): Promise<void> {
-  let monthKey = month;
-  if (!monthKey || monthKey === 'all') {
-    const now = new Date();
-    monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  }
-  await setSetting(
-    `monthly_budget_${monthKey}_${currency}`,
-    String(sanitizeBudgetNumber(amount, currency))
-  );
-}
-
 export async function clearAndSetMonthlyBudget(
   amount: number,
   currency: CurrencyType,
@@ -3413,6 +3467,7 @@ export async function setCategoryBudgets(
   currency: CurrencyType,
   month?: string
 ): Promise<{ categoryBudgets: CategoryBudgetsMap; totalBudget: number }> {
+  const db = await getDatabase();
   let monthKey = month;
   if (!monthKey || monthKey === 'all') {
     const now = new Date();
@@ -3421,8 +3476,18 @@ export async function setCategoryBudgets(
   const cleaned = sanitizeCategoryBudgetsMap(budgets, currency);
   const total = Object.values(cleaned).reduce((sum, val) => sum + val, 0);
   const roundedTotal = roundForCurrency(Math.min(total, MAX_SAFE_SETTING_AMOUNT), currency);
-  await setSetting(`category_budgets_${monthKey}_${currency}`, JSON.stringify(cleaned));
-  await setSetting(`monthly_budget_${monthKey}_${currency}`, String(roundedTotal));
+  await withSerializedTransaction(db, async () => {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+      `category_budgets_${monthKey}_${currency}`,
+      JSON.stringify(cleaned)
+    );
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+      `monthly_budget_${monthKey}_${currency}`,
+      String(roundedTotal)
+    );
+  });
   return { categoryBudgets: cleaned, totalBudget: roundedTotal };
 }
 
@@ -3443,14 +3508,20 @@ export async function getBillingCycleConfig(): Promise<BillingCycleConfig> {
 export async function setBillingCycleConfig(
   config: BillingCycleConfig
 ): Promise<BillingCycleConfig> {
+  const db = await getDatabase();
   const normalized = normalizeBillingCycleConfig(config);
-  await Promise.all([
-    setSetting('budget_cycle_day', String(normalized.startDay)),
-    setSetting(
+  await withSerializedTransaction(db, async () => {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+      'budget_cycle_day',
+      String(normalized.startDay)
+    );
+    await db.runAsync(
+      'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
       'budget_cycle_weekend_adjust',
       normalized.adjustWeekendToFriday ? '1' : '0'
-    ),
-  ]);
+    );
+  });
   return normalized;
 }
 
@@ -3872,6 +3943,567 @@ export async function runRoutineBundle(
   });
 }
 
+const VALID_INVESTMENT_TYPES = new Set<InvestmentAssetType>([
+  'gold',
+  'mutual_fund',
+  'bonds',
+  'stocks',
+  'deposit',
+  'crypto',
+  'fx',
+  'other',
+]);
+
+function normalizeInvestmentType(raw: unknown): InvestmentAssetType {
+  if (typeof raw === 'string' && VALID_INVESTMENT_TYPES.has(raw as InvestmentAssetType)) {
+    return raw as InvestmentAssetType;
+  }
+  return 'other';
+}
+
+export async function getInvestmentAssets(): Promise<InvestmentAsset[]> {
+  const db = await getDatabase();
+  const rows = await db.getAllAsync<any>(
+    'SELECT * FROM investment_assets ORDER BY current_value DESC, name ASC'
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    type: normalizeInvestmentType(r.type),
+    platform: r.platform || '',
+    currency: r.currency === 'USD' ? 'USD' : 'IDR',
+    quantity: Number.isFinite(Number(r.quantity)) ? Number(r.quantity) : 0,
+    unitLabel: r.unit_label || '',
+    costBasis: roundForCurrency(
+      Number.isFinite(Number(r.cost_basis)) ? Math.max(0, Number(r.cost_basis)) : 0,
+      r.currency === 'USD' ? 'USD' : 'IDR'
+    ),
+    currentValue: roundForCurrency(
+      Number.isFinite(Number(r.current_value)) ? Math.max(0, Number(r.current_value)) : 0,
+      r.currency === 'USD' ? 'USD' : 'IDR'
+    ),
+    linkedWalletId: r.linked_wallet_id || '',
+    notes: r.notes || '',
+    updatedAt: r.updated_at || new Date().toISOString(),
+  }));
+}
+
+export interface SaveInvestmentAssetInput {
+  id?: string;
+  name: string;
+  type: InvestmentAssetType;
+  platform?: string;
+  currency: CurrencyType;
+  quantity?: number;
+  unitLabel?: string;
+  costBasis: number;
+  currentValue: number;
+  linkedWalletId?: string;
+  notes?: string;
+}
+
+export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Promise<string> {
+  const name = (input.name || '').trim().slice(0, 80);
+  if (!name) {
+    throw new Error('Asset name is required.');
+  }
+  const currency: CurrencyType = input.currency === 'USD' ? 'USD' : 'IDR';
+  const rawCurrent = Number(input.currentValue);
+  const rawCost = Number(input.costBasis ?? 0);
+  const rawQty = Number(input.quantity ?? 0);
+  if (!Number.isFinite(rawCurrent) || rawCurrent < 0 || rawCurrent > 1e14) {
+    throw new Error('Current value must be a valid non-negative number.');
+  }
+  if (!Number.isFinite(rawCost) || rawCost < 0 || rawCost > 1e14) {
+    throw new Error('Cost basis must be a valid non-negative number.');
+  }
+  if (!Number.isFinite(rawQty) || rawQty < 0 || rawQty > 1e12) {
+    throw new Error('Quantity must be a valid non-negative number.');
+  }
+
+  const safeType = normalizeInvestmentType(input.type);
+  const safePlatform = (input.platform || '').trim().slice(0, 60);
+  const safeUnit = (input.unitLabel || '').trim().slice(0, 20);
+  const safeNotes = (input.notes || '').trim().slice(0, 300);
+  const safeLinkedWalletId = (input.linkedWalletId || '').trim().slice(0, 120);
+  const safeCost = roundForCurrency(rawCost, currency);
+  const safeCurrent = roundForCurrency(rawCurrent, currency);
+  const safeQty = rawQty > 0 ? Math.round(rawQty * 1e6) / 1e6 : 0;
+  const updatedAt = new Date().toISOString();
+  const id =
+    input.id && input.id.trim()
+      ? input.id.trim().slice(0, 120)
+      : `inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const db = await getDatabase();
+  await runSerializedWrite(async () => {
+    await db.runAsync(
+      `INSERT INTO investment_assets
+         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         type = excluded.type,
+         platform = excluded.platform,
+         currency = excluded.currency,
+         quantity = excluded.quantity,
+         unit_label = excluded.unit_label,
+         cost_basis = excluded.cost_basis,
+         current_value = excluded.current_value,
+         linked_wallet_id = excluded.linked_wallet_id,
+         notes = excluded.notes,
+         updated_at = excluded.updated_at`,
+      id,
+      name,
+      safeType,
+      safePlatform,
+      currency,
+      safeQty,
+      safeUnit,
+      safeCost,
+      safeCurrent,
+      safeLinkedWalletId,
+      safeNotes,
+      updatedAt
+    );
+  });
+  return id;
+}
+
+export interface ExecuteInvestmentTradeParams {
+  assetId: string;
+  action: 'buy' | 'sell';
+  walletId: string;
+  pocketId?: string;
+  walletAmount: number;
+  assetAmount?: number;
+  exchangeRate?: number;
+  quantity?: number;
+  notes?: string;
+}
+
+export interface ExecuteInvestmentTradeResult {
+  txId: string;
+  walletAmount: number;
+  assetAmount: number;
+  newCostBasis: number;
+  newCurrentValue: number;
+  newQuantity: number;
+  realizedPnl: number;
+}
+
+/**
+ * Executes an atomic Buy or Sell between a wallet (optionally pocket) and a standalone investment asset.
+ * Logged with category='Transfer' and payment_method='Investment' so it stays non-spending in Tracker
+ * while clearly retaining its investment link for warning on delete.
+ */
+export async function executeInvestmentTrade(
+  params: ExecuteInvestmentTradeParams
+): Promise<ExecuteInvestmentTradeResult> {
+  const walletAmtRaw = Number(params.walletAmount);
+  if (!Number.isFinite(walletAmtRaw) || walletAmtRaw <= 0 || walletAmtRaw > 1e14) {
+    throw new Error('Trade amount must be greater than zero.');
+  }
+  const qtyRaw = Number(params.quantity ?? 0);
+  if (!Number.isFinite(qtyRaw) || qtyRaw < 0 || qtyRaw > 1e12) {
+    throw new Error('Quantity must be a valid non-negative number.');
+  }
+  const db = await getDatabase();
+
+  return withSerializedTransaction(db, async () => {
+    const wallet = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      balance: number;
+      currency: CurrencyType;
+    }>(
+      'SELECT id, name, balance, currency FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+      params.walletId
+    );
+    if (!wallet) {
+      throw new Error('Selected account was not found.');
+    }
+
+    const asset = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      type: string;
+      unit_label: string;
+      currency: CurrencyType;
+      quantity: number;
+      cost_basis: number;
+      current_value: number;
+      linked_wallet_id: string;
+    }>(
+      'SELECT id, name, type, unit_label, currency, quantity, cost_basis, current_value, linked_wallet_id FROM investment_assets WHERE id = ?',
+      params.assetId
+    );
+    if (!asset) {
+      throw new Error('Investment asset was not found.');
+    }
+
+    const wCurr: CurrencyType = wallet.currency === 'USD' ? 'USD' : 'IDR';
+    const aCurr: CurrencyType = asset.currency === 'USD' ? 'USD' : 'IDR';
+    const isFxAsset = asset.type === 'fx';
+    if (isFxAsset && wCurr !== 'IDR') {
+      throw new Error('Foreign currency trades must be settled using an IDR account.');
+    }
+    const fxCode = (asset.unit_label || 'USD').trim().toUpperCase();
+    const walletAmount = roundForCurrency(walletAmtRaw, wCurr);
+    if (walletAmount <= 0) {
+      throw new Error('Trade amount must be greater than zero.');
+    }
+
+    let safeRate = 0;
+    let assetAmount = walletAmount;
+    if (wCurr !== aCurr) {
+      const rateRaw = Number(params.exchangeRate);
+      if (!Number.isFinite(rateRaw) || rateRaw <= 0 || rateRaw > 1e9) {
+        throw new Error('Enter a valid exchange rate for cross-currency trades.');
+      }
+      safeRate = rateRaw;
+      const explicitAssetAmt = Number(params.assetAmount);
+      if (Number.isFinite(explicitAssetAmt) && explicitAssetAmt > 0) {
+        assetAmount = roundForCurrency(explicitAssetAmt, aCurr);
+      } else if (wCurr === 'IDR' && aCurr === 'USD') {
+        assetAmount = roundForCurrency(walletAmount / safeRate, 'USD');
+      } else {
+        assetAmount = roundForCurrency(walletAmount * safeRate, 'IDR');
+      }
+      if (assetAmount <= 0) {
+        throw new Error('Converted asset amount must be greater than zero.');
+      }
+    } else if (isFxAsset && Number.isFinite(Number(params.exchangeRate)) && Number(params.exchangeRate) > 0) {
+      safeRate = Number(params.exchangeRate);
+    }
+
+    const safeQty = qtyRaw > 0 ? Math.round(qtyRaw * 1e6) / 1e6 : 0;
+    const prevQty = Number.isFinite(Number(asset.quantity)) ? Math.max(0, Number(asset.quantity)) : 0;
+    const prevCost = roundForCurrency(Math.max(0, Number(asset.cost_basis) || 0), aCurr);
+    const prevCurrent = roundForCurrency(Math.max(0, Number(asset.current_value) || 0), aCurr);
+
+    const pocketId = (params.pocketId || '').trim();
+    if (pocketId) {
+      const pocket = await db.getFirstAsync<{ id: string; balance: number; wallet_id: string }>(
+        'SELECT id, balance, wallet_id FROM pockets WHERE id = ?',
+        pocketId
+      );
+      if (!pocket || pocket.wallet_id !== wallet.id) {
+        throw new Error('Selected pocket does not belong to this account.');
+      }
+      if (params.action === 'buy' && walletAmount > pocket.balance + (wCurr === 'USD' ? 0.005 : 0.01)) {
+        throw new InsufficientFundsError('pocket', pocket.balance, 'Insufficient pocket balance.');
+      }
+    } else if (params.action === 'buy') {
+      const allocRow = await db.getFirstAsync<{ total: number }>(
+        'SELECT COALESCE(SUM(balance), 0) as total FROM pockets WHERE wallet_id = ?',
+        wallet.id
+      );
+      const allocated = roundForCurrency(Number(allocRow?.total) || 0, wCurr);
+      const available = roundForCurrency(Math.max(0, wallet.balance - allocated), wCurr);
+      if (walletAmount > available + (wCurr === 'USD' ? 0.005 : 0.01)) {
+        throw new InsufficientFundsError('account', available, 'Insufficient unallocated balance.');
+      }
+    }
+
+    let newQty = prevQty;
+    let newCost = prevCost;
+    let newCurrent = prevCurrent;
+    let realizedPnl = 0;
+
+    if (params.action === 'buy') {
+      newQty = Math.round((prevQty + safeQty) * 1e6) / 1e6;
+      newCost = roundForCurrency(prevCost + assetAmount, aCurr);
+      newCurrent = roundForCurrency(prevCurrent + assetAmount, aCurr);
+
+      await applyBalanceDeltasBatch(
+        db,
+        [{ walletId: wallet.id, pocketId, delta: -walletAmount }],
+        { disallowNegativeWalletIds: [wallet.id] }
+      );
+    } else {
+      if (prevQty > 0 && safeQty > prevQty + 1e-6) {
+        throw new Error('Quantity sold exceeds your current holding.');
+      }
+      if (prevQty > 0 && safeQty > 0) {
+        const ratio = Math.min(1, safeQty / prevQty);
+        newQty = Math.max(0, Math.round((prevQty - safeQty) * 1e6) / 1e6);
+        const costSold = prevCost * ratio;
+        newCost = roundForCurrency(Math.max(0, prevCost - costSold), aCurr);
+        newCurrent =
+          ratio >= 0.999999
+            ? 0
+            : isFxAsset && safeRate > 0
+              ? roundForCurrency(newQty * safeRate, aCurr)
+              : roundForCurrency(Math.max(0, prevCurrent - assetAmount), aCurr);
+        realizedPnl = roundForCurrency(assetAmount - costSold, aCurr);
+      } else {
+        const costReduction = Math.min(prevCost, assetAmount);
+        newCost = roundForCurrency(Math.max(0, prevCost - costReduction), aCurr);
+        newCurrent = roundForCurrency(Math.max(0, prevCurrent - assetAmount), aCurr);
+        realizedPnl = roundForCurrency(assetAmount - costReduction, aCurr);
+      }
+
+      await applyBalanceDeltasBatch(db, [{ walletId: wallet.id, pocketId, delta: walletAmount }]);
+    }
+
+    const updatedAt = new Date().toISOString();
+    await db.runAsync(
+      `UPDATE investment_assets
+       SET quantity = ?, cost_basis = ?, current_value = ?, linked_wallet_id = '', updated_at = ?
+       WHERE id = ?`,
+      newQty,
+      newCost,
+      newCurrent,
+      updatedAt,
+      asset.id
+    );
+
+    const txId = `tx_inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const txType: TransactionType = params.action === 'buy' ? 'expense' : 'income';
+    const merchant = `${params.action === 'buy' ? 'Buy' : 'Sell'} ${asset.name}`.slice(0, 120);
+    const noteParts: string[] = [];
+    if (params.notes && params.notes.trim()) {
+      noteParts.push(params.notes.trim().slice(0, 260));
+    }
+    if (wCurr !== aCurr) {
+      noteParts.push(`Converted ${params.action === 'buy' ? 'to' : 'from'} ${aCurr}`);
+      noteParts.push(`Rate: 1 USD = ${safeRate.toLocaleString('en-US')} IDR`);
+    } else if (isFxAsset && safeRate > 0) {
+      noteParts.push(`Rate: 1 ${fxCode} = ${safeRate.toLocaleString('en-US')} IDR`);
+    }
+    if (safeQty > 0) {
+      noteParts.push(isFxAsset ? `${safeQty} ${fxCode}` : `Qty: ${safeQty}`);
+    }
+
+    await db.runAsync(
+      `INSERT INTO transactions
+         (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
+       VALUES (?, ?, ?, ?, 'Transfer', ?, ?, ?, 0, 0, ?, 'Investment', ?, '', NULL, ?, ?, ?)`,
+      txId,
+      wallet.id,
+      pocketId,
+      merchant,
+      txType,
+      walletAmount,
+      wCurr,
+      updatedAt,
+      noteParts.join(' • ').slice(0, 500),
+      safeRate,
+      asset.id,
+      params.action
+    );
+
+    return {
+      txId,
+      walletAmount,
+      assetAmount,
+      newCostBasis: newCost,
+      newCurrentValue: newCurrent,
+      newQuantity: newQty,
+      realizedPnl,
+    };
+  });
+}
+
+export interface CreateAndBuyInvestmentParams {
+  name: string;
+  type: InvestmentAssetType;
+  platform?: string;
+  currency: CurrencyType;
+  unitLabel?: string;
+  walletId: string;
+  pocketId?: string;
+  walletAmount: number;
+  assetAmount?: number;
+  exchangeRate?: number;
+  quantity?: number;
+  notes?: string;
+}
+
+export interface CreateAndBuyInvestmentResult {
+  assetId: string;
+  txId: string;
+  walletAmount: number;
+  assetAmount: number;
+}
+
+/**
+ * Atomically creates a new investment asset AND executes its initial Buy from the selected
+ * account (and optional pocket) in a single SQLite transaction.
+ */
+export async function createAndBuyInvestmentAsset(
+  params: CreateAndBuyInvestmentParams
+): Promise<CreateAndBuyInvestmentResult> {
+  const safeName = (params.name || '').trim().slice(0, 80);
+  if (!safeName) {
+    throw new Error('Asset name is required.');
+  }
+  const walletAmtRaw = Number(params.walletAmount);
+  if (!Number.isFinite(walletAmtRaw) || walletAmtRaw <= 0 || walletAmtRaw > 1e14) {
+    throw new Error('Purchase amount must be greater than zero.');
+  }
+  const qtyRaw = Number(params.quantity ?? 0);
+  if (!Number.isFinite(qtyRaw) || qtyRaw < 0 || qtyRaw > 1e12) {
+    throw new Error('Quantity must be a valid non-negative number.');
+  }
+  const safeType = normalizeInvestmentType(params.type);
+  const safePlatform = (params.platform || '').trim().slice(0, 60);
+  const aCurr: CurrencyType = params.currency === 'USD' ? 'USD' : 'IDR';
+  const safeUnit = (params.unitLabel || '').trim().slice(0, 20);
+  const safeNotes = (params.notes || '').trim().slice(0, 300);
+  const safeQty = qtyRaw > 0 ? Math.round(qtyRaw * 1e6) / 1e6 : 0;
+
+  const db = await getDatabase();
+
+  return withSerializedTransaction(db, async () => {
+    const wallet = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      balance: number;
+      currency: CurrencyType;
+    }>(
+      'SELECT id, name, balance, currency FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+      params.walletId
+    );
+    if (!wallet) {
+      throw new Error('Selected account was not found.');
+    }
+
+    const wCurr: CurrencyType = wallet.currency === 'USD' ? 'USD' : 'IDR';
+    const walletAmount = roundForCurrency(walletAmtRaw, wCurr);
+    if (walletAmount <= 0) {
+      throw new Error('Purchase amount must be greater than zero.');
+    }
+
+    const isFxAsset = safeType === 'fx';
+    if (isFxAsset && wCurr !== 'IDR') {
+      throw new Error('Foreign currency trades must be settled using an IDR account.');
+    }
+    const fxCode = (safeUnit || 'USD').trim().toUpperCase();
+    let safeRate = 0;
+    let assetAmount = walletAmount;
+    if (wCurr !== aCurr) {
+      const rateRaw = Number(params.exchangeRate);
+      if (!Number.isFinite(rateRaw) || rateRaw <= 0 || rateRaw > 1e9) {
+        throw new Error('Enter a valid exchange rate for cross-currency purchases.');
+      }
+      safeRate = rateRaw;
+      const explicitAssetAmt = Number(params.assetAmount);
+      if (Number.isFinite(explicitAssetAmt) && explicitAssetAmt > 0) {
+        assetAmount = roundForCurrency(explicitAssetAmt, aCurr);
+      } else if (wCurr === 'IDR' && aCurr === 'USD') {
+        assetAmount = roundForCurrency(walletAmount / safeRate, 'USD');
+      } else {
+        assetAmount = roundForCurrency(walletAmount * safeRate, 'IDR');
+      }
+      if (assetAmount <= 0) {
+        throw new Error('Converted asset amount must be greater than zero.');
+      }
+    } else if (isFxAsset && Number.isFinite(Number(params.exchangeRate)) && Number(params.exchangeRate) > 0) {
+      safeRate = Number(params.exchangeRate);
+    }
+
+    const pocketId = (params.pocketId || '').trim();
+    if (pocketId) {
+      const pocket = await db.getFirstAsync<{ id: string; balance: number; wallet_id: string }>(
+        'SELECT id, balance, wallet_id FROM pockets WHERE id = ?',
+        pocketId
+      );
+      if (!pocket || pocket.wallet_id !== wallet.id) {
+        throw new Error('Selected pocket does not belong to this account.');
+      }
+      if (walletAmount > pocket.balance + (wCurr === 'USD' ? 0.005 : 0.01)) {
+        throw new InsufficientFundsError('pocket', pocket.balance, 'Insufficient pocket balance.');
+      }
+    } else {
+      const allocRow = await db.getFirstAsync<{ total: number }>(
+        'SELECT COALESCE(SUM(balance), 0) as total FROM pockets WHERE wallet_id = ?',
+        wallet.id
+      );
+      const allocated = roundForCurrency(Number(allocRow?.total) || 0, wCurr);
+      const available = roundForCurrency(Math.max(0, wallet.balance - allocated), wCurr);
+      if (walletAmount > available + (wCurr === 'USD' ? 0.005 : 0.01)) {
+        throw new InsufficientFundsError('account', available, 'Insufficient unallocated balance.');
+      }
+    }
+
+    const updatedAt = new Date().toISOString();
+    const assetId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    await db.runAsync(
+      `INSERT INTO investment_assets
+         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+      assetId,
+      safeName,
+      safeType,
+      safePlatform,
+      aCurr,
+      safeQty,
+      safeUnit,
+      assetAmount,
+      assetAmount,
+      safeNotes,
+      updatedAt
+    );
+
+    await applyBalanceDeltasBatch(
+      db,
+      [{ walletId: wallet.id, pocketId, delta: -walletAmount }],
+      { disallowNegativeWalletIds: [wallet.id] }
+    );
+
+    const txId = `tx_inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const merchant = `Buy ${safeName}`.slice(0, 120);
+    const noteParts: string[] = [];
+    if (safeNotes) {
+      noteParts.push(safeNotes.slice(0, 260));
+    }
+    if (wCurr !== aCurr) {
+      noteParts.push(`Converted to ${aCurr}`);
+      noteParts.push(`Rate: 1 USD = ${safeRate.toLocaleString('en-US')} IDR`);
+    } else if (isFxAsset && safeRate > 0) {
+      noteParts.push(`Rate: 1 ${fxCode} = ${safeRate.toLocaleString('en-US')} IDR`);
+    }
+    if (safeQty > 0) {
+      noteParts.push(isFxAsset ? `${safeQty} ${fxCode}` : `Qty: ${safeQty}`);
+    }
+
+    await db.runAsync(
+      `INSERT INTO transactions
+         (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
+       VALUES (?, ?, ?, ?, 'Transfer', 'expense', ?, ?, 0, 0, ?, 'Investment', ?, '', NULL, ?, ?, 'buy')`,
+      txId,
+      wallet.id,
+      pocketId,
+      merchant,
+      walletAmount,
+      wCurr,
+      updatedAt,
+      noteParts.join(' • '),
+      safeRate,
+      assetId
+    );
+
+    return {
+      assetId,
+      txId,
+      walletAmount,
+      assetAmount,
+    };
+  });
+}
+
+export async function deleteInvestmentAsset(id: string): Promise<void> {
+  const cleanId = (id || '').trim();
+  if (!cleanId) return;
+  const db = await getDatabase();
+  await runSerializedWrite(async () => {
+    await db.runAsync('DELETE FROM investment_assets WHERE id = ?', cleanId);
+  });
+}
+
 export interface AppExportData {
   version: number;
   exportedAt: string;
@@ -3881,6 +4513,7 @@ export interface AppExportData {
   categories: Category[];
   transactions: Transaction[];
   transactionItems: TransactionItem[];
+  investmentAssets?: InvestmentAsset[];
 }
 
 // Export unified database snapshot into clean portable JSON
@@ -3890,6 +4523,7 @@ export async function exportAllData(): Promise<string> {
   const pockets = await getPockets();
   const categories = await getCategories();
   const transactions = await getTransactions();
+  const investmentAssets = await getInvestmentAssets();
   const settingRows = await db.getAllAsync<{ key: string; value: string }>(
     'SELECT key, value FROM app_settings'
   );
@@ -3918,6 +4552,7 @@ export async function exportAllData(): Promise<string> {
       totalPrice: it.total_price,
       category: it.category || '',
     })),
+    investmentAssets,
   };
 
   return JSON.stringify(exportPayload, null, 2);
@@ -4300,6 +4935,27 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
     sanitizeImportNonNegative(it.totalPrice ?? 0, 'USD');
   }
 
+  const MAX_IMPORT_INVESTMENTS = 500;
+  const investmentAssets = Array.isArray(data.investmentAssets) ? data.investmentAssets : [];
+  if (investmentAssets.length > MAX_IMPORT_INVESTMENTS) {
+    throw new Error('The backup exceeds the maximum supported number of investment assets.');
+  }
+  const investmentIds = new Set<string>();
+  for (const inv of investmentAssets) {
+    const cleanInvId = typeof inv?.id === 'string' ? clampImportStr(inv.id, 120) : '';
+    if (!inv || !cleanInvId || typeof inv.name !== 'string' || !inv.name.trim()) {
+      throw new Error('The backup contains an invalid investment asset record.');
+    }
+    if (investmentIds.has(cleanInvId)) {
+      throw new Error('The backup contains duplicate investment asset ids.');
+    }
+    const invCurr = sanitizeImportCurrency(inv.currency);
+    sanitizeImportNonNegative(inv.costBasis ?? 0, invCurr);
+    sanitizeImportNonNegative(inv.currentValue ?? 0, invCurr);
+    sanitizeImportNonNegative(inv.quantity ?? 0, 'USD');
+    investmentIds.add(cleanInvId);
+  }
+
   // Keep the pre-restore data so the user can undo an accidental restore
   let previousSnapshot = '';
   try {
@@ -4318,6 +4974,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
       await db.runAsync('DELETE FROM transactions');
       await db.runAsync('DELETE FROM pockets');
       await db.runAsync('DELETE FROM wallets');
+      await db.runAsync('DELETE FROM investment_assets');
       await db.runAsync(
         "DELETE FROM app_settings WHERE key NOT LIKE 'app_lock_%' AND key != 'ai_disclosure_accepted'"
       );
@@ -4433,8 +5090,8 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
             : 'settled';
         await db.runAsync(
           `INSERT INTO transactions 
-           (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, is_lent, lent_to, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, is_lent, lent_to, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name, investment_asset_id, investment_action)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           cleanTxId,
           cleanTxWalletId,
           safeTxPocketId,
@@ -4459,7 +5116,13 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
             ? cleanParentLentId
             : null,
           clampImportStr(tx.deletedWalletName || tx.deleted_wallet_name || '', 80),
-          clampImportStr(tx.deletedPocketName || tx.deleted_pocket_name || '', 80)
+          clampImportStr(tx.deletedPocketName || tx.deleted_pocket_name || '', 80),
+          clampImportStr(tx.investmentAssetId || tx.investment_asset_id || '', 120) || null,
+          tx.investmentAction === 'buy' || tx.investmentAction === 'sell'
+            ? tx.investmentAction
+            : tx.investment_action === 'buy' || tx.investment_action === 'sell'
+              ? tx.investment_action
+              : null
         );
       }
 
@@ -4477,6 +5140,30 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           sanitizeImportNonNegative(it.unitPrice ?? 0, 'USD'),
           sanitizeImportNonNegative(it.totalPrice ?? 0, 'USD'),
           clampImportStr(it.category || '', 60)
+        );
+      }
+
+      // Restore investment assets (optional for backwards compatibility with older backups)
+      for (const inv of investmentAssets) {
+        const invCurr = sanitizeImportCurrency(inv.currency);
+        const rawLinkedId = typeof inv.linkedWalletId === 'string' ? clampImportStr(inv.linkedWalletId, 120) : '';
+        const safeLinkedId = rawLinkedId && walletIds.has(rawLinkedId) ? rawLinkedId : '';
+        await db.runAsync(
+          `INSERT INTO investment_assets
+             (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          clampImportStr(inv.id, 120),
+          clampImportStr(inv.name.trim(), 80, 'Asset'),
+          normalizeInvestmentType(inv.type),
+          clampImportStr(inv.platform || '', 60),
+          invCurr,
+          sanitizeImportNonNegative(inv.quantity ?? 0, 'USD'),
+          clampImportStr(inv.unitLabel || '', 20),
+          sanitizeImportNonNegative(inv.costBasis ?? 0, invCurr),
+          sanitizeImportNonNegative(inv.currentValue ?? 0, invCurr),
+          safeLinkedId,
+          clampImportStr(inv.notes || '', 300),
+          clampImportStr(inv.updatedAt || new Date().toISOString(), 64, new Date().toISOString())
         );
       }
 
@@ -4512,6 +5199,7 @@ export async function wipeAllData(): Promise<void> {
     await db.runAsync('DELETE FROM pockets');
     await db.runAsync('DELETE FROM wallets');
     await db.runAsync('DELETE FROM categories');
+    await db.runAsync('DELETE FROM investment_assets');
     await db.runAsync("DELETE FROM app_settings WHERE key != 'ai_disclosure_accepted'");
 
     // Restore factory categories and a clean default account

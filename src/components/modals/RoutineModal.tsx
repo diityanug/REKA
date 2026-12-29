@@ -15,10 +15,11 @@ import {
   Check,
   Copy,
   ChevronRight,
-  Search,
-  X,
-  Sparkles,
-  Wallet as WalletIcon,
+  Building2,
+  Banknote,
+  Smartphone,
+  CreditCard,
+  TrendingUp,
   Layers,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
@@ -34,6 +35,7 @@ import {
   filterSelectableCategories,
 } from '../../types';
 import { PAYMENT_METHODS } from '../../constants/presets';
+import { resolveCardSkin } from '../../constants/cardSkins';
 import {
   ROUTINE_EXPENSE_ICONS,
   ROUTINE_INCOME_ICONS,
@@ -53,15 +55,28 @@ import { AppHaptics } from '../../utils/haptics';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useLocalAlert } from '../../hooks/useLocalAlert';
-import { useKeyboardHeight, useUncompensatedKeyboardHeight } from '../../hooks/useKeyboardHeight';
+import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { ModalHeader } from '../ModalHeader';
 import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { StableTextInput } from '../StableTextInput';
 import { CategoryIcon } from '../CategoryIcon';
 import { PaymentMethodIcon } from '../PaymentMethodIcon';
+import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
+import { AnchoredDropdown, AnchoredDropdownOption } from '../AnchoredDropdown';
+import { AnimatedDisclosure, triggerSmoothLayout } from '../MotionPrimitives';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { AmountInputModal } from './AmountInputModal';
 import { CustomAlertModal } from '../CustomAlertModal';
+
+function renderAccountTypeIcon(rawType: string | undefined, size: number, color: string) {
+  const t = (rawType || '').toLowerCase();
+  if (t === 'cash') return <Banknote size={size} color={color} />;
+  if (t === 'e-wallet' || t === 'ewallet') return <Smartphone size={size} color={color} />;
+  if (t === 'credit card') return <CreditCard size={size} color={color} />;
+  if (t === 'investment') return <TrendingUp size={size} color={color} />;
+  if (t === 'e-money' || t === 'emoney') return <ContactlessCardIcon size={size} color={color} />;
+  return <Building2 size={size} color={color} />;
+}
 
 interface RoutineModalProps {
   visible: boolean;
@@ -94,18 +109,10 @@ interface DraftRoutineItem {
   notes: string;
 }
 
-type PickerField = 'account' | 'pocket' | 'category' | 'payment';
-
-function chunkArray<T>(list: T[], size: number): T[][] {
-  const rows: T[][] = [];
-  for (let i = 0; i < list.length; i += size) {
-    rows.push(list.slice(i, i + size));
-  }
-  return rows;
-}
-
-const PAYMENT_METHOD_ROWS = chunkArray(PAYMENT_METHODS, 2);
 const MAX_ROUTINE_ITEMS = 20;
+
+const isIncomeRoutineIcon = (iconName: string): boolean =>
+  (ROUTINE_INCOME_ICONS as readonly string[]).includes(iconName);
 
 export const RoutineModal: React.FC<RoutineModalProps> = ({
   visible,
@@ -123,7 +130,6 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardHeight() > 0;
-  const uncompensatedKeyboardHeight = useUncompensatedKeyboardHeight();
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
   const defaultWallet = useMemo(() => {
@@ -135,6 +141,12 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     wallets.forEach((w) => map.set(w.id, w));
     return map;
   }, [wallets]);
+
+  const pocketById = useMemo(() => {
+    const map = new Map<string, Pocket>();
+    pockets.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [pockets]);
 
   const expenseCategories = useMemo(
     () => filterSelectableCategories(categories, 'expense'),
@@ -184,18 +196,17 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 
   const [name, setName] = useState<string>('');
   const [icon, setIcon] = useState<string>('Bus');
+  const [iconPickerOpen, setIconPickerOpen] = useState<boolean>(false);
+  const [iconTab, setIconTab] = useState<'expense' | 'income'>('expense');
   const [items, setItems] = useState<DraftRoutineItem[]>([]);
   const [editingItemDraft, setEditingItemDraft] = useState<DraftRoutineItem | null>(null);
   const [editingItemIsNew, setEditingItemIsNew] = useState<boolean>(false);
   const [insertAfterItemId, setInsertAfterItemId] = useState<string | null>(null);
   const [editingAmountOpen, setEditingAmountOpen] = useState<boolean>(false);
-  const [activePickerField, setActivePickerField] = useState<PickerField | null>(null);
-  const [pickerSearch, setPickerSearch] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
 
   const displayItemDraft = useLastDefined(editingItemDraft);
-  const displayPickerField = useLastDefined(activePickerField);
   const activeDraftForSheets = editingItemDraft || displayItemDraft;
 
   const activeAmountCurrency: CurrencyType = useMemo(() => {
@@ -203,27 +214,12 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     return walletById.get(activeDraftForSheets.walletId)?.currency || activeCurrency;
   }, [activeDraftForSheets, walletById, activeCurrency]);
 
-  const openPicker = useCallback((field: PickerField) => {
-    AppHaptics.light();
-    Keyboard.dismiss();
-    setPickerSearch('');
-    setActivePickerField(field);
-  }, []);
-
-  const closePicker = useCallback(() => {
-    Keyboard.dismiss();
-    setActivePickerField(null);
-    setPickerSearch('');
-  }, []);
-
   const closeItemEditor = useCallback(() => {
     Keyboard.dismiss();
     setEditingItemDraft(null);
     setEditingItemIsNew(false);
     setInsertAfterItemId(null);
     setEditingAmountOpen(false);
-    setActivePickerField(null);
-    setPickerSearch('');
   }, []);
 
   const updateEditingDraft = useCallback((patch: Partial<DraftRoutineItem>) => {
@@ -236,16 +232,17 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       setEditingItemIsNew(false);
       setInsertAfterItemId(null);
       setEditingAmountOpen(false);
-      setActivePickerField(null);
-      setPickerSearch('');
+      setIconPickerOpen(false);
       setSaving(false);
       setDeleting(false);
       return;
     }
 
     if (routine) {
+      const nextIcon = routine.icon || 'Bus';
       setName(routine.name);
-      setIcon(routine.icon || 'Bus');
+      setIcon(nextIcon);
+      setIconTab(isIncomeRoutineIcon(nextIcon) ? 'income' : 'expense');
       const seenLoadedIds = new Set<string>();
       const drafts: DraftRoutineItem[] = routine.items.map((it) => {
         const w = walletById.get(it.walletId);
@@ -275,14 +272,14 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     } else {
       setName('');
       setIcon('Bus');
+      setIconTab('expense');
       setItems([]);
     }
+    setIconPickerOpen(false);
     setEditingItemDraft(null);
     setEditingItemIsNew(false);
     setInsertAfterItemId(null);
     setEditingAmountOpen(false);
-    setActivePickerField(null);
-    setPickerSearch('');
     setSaving(false);
     setDeleting(false);
   });
@@ -295,7 +292,6 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       const maxDigits = curr === 'IDR' ? 13 : 9;
       const usedTplIds = new Set<string>();
       const nextItems: DraftRoutineItem[] = tpl.items.map((t) => {
-        // Scale IDR defaults cleanly if user's active default wallet is USD
         const amt =
           curr === 'USD' ? Math.max(1, Math.round((t.amount / 16000) * 100) / 100) : t.amount;
         const nextId = createUniqueRoutineItemId(usedTplIds, `ritem_tpl_${tpl.key}`);
@@ -314,6 +310,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       });
       setName(tpl.name);
       setIcon(tpl.icon);
+      setIconTab(isIncomeRoutineIcon(tpl.icon) ? 'income' : 'expense');
       setItems(nextItems);
     },
     [defaultWallet, resolveCategory]
@@ -426,17 +423,44 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     closeItemEditor();
   };
 
-  const totalsByCurrency = useMemo(() => {
-    const totals: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
+  const totalsSplit = useMemo(() => {
+    const income: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
+    const expense: Record<CurrencyType, number> = { IDR: 0, USD: 0 };
     items.forEach((it) => {
       const curr: CurrencyType = walletById.get(it.walletId)?.currency || activeCurrency;
       const val = parseAmount(it.amountStr, curr);
       if (Number.isFinite(val) && val > 0) {
-        totals[curr] = roundCurrencyAmount(totals[curr] + val, curr);
+        const bucket = it.type === 'income' ? income : expense;
+        bucket[curr] = roundCurrencyAmount(bucket[curr] + val, curr);
       }
     });
-    return totals;
+    return { income, expense };
   }, [items, walletById, activeCurrency]);
+
+  const accountDropdownOptions = useMemo<AnchoredDropdownOption[]>(() => {
+    return wallets.map((w) => {
+      const skin = resolveCardSkin(w);
+      const bg = skin.gradient[0] || w.color || Palette.primary;
+      const fg = skin.isDarkBackground ? Palette.white : skin.primaryText;
+      return {
+        value: w.id,
+        label: w.name,
+        subtitle: w.type || 'Account',
+        rightText: formatCurrency(w.balance, w.currency, privacyMode),
+        icon: renderAccountTypeIcon(w.type, 14, fg),
+        iconBg: bg,
+      };
+    });
+  }, [wallets, privacyMode]);
+
+  const paymentDropdownOptions = useMemo<AnchoredDropdownOption[]>(() => {
+    return PAYMENT_METHODS.map((method) => ({
+      value: method,
+      label: method,
+      icon: <PaymentMethodIcon method={method} size={14} color={Palette.ink} />,
+      iconBg: Palette.surfaceSoft,
+    }));
+  }, []);
 
   const handleSave = async () => {
     if (saving || deleting) return;
@@ -539,285 +563,360 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     );
   };
 
+  const isIncomeIconSelected = isIncomeRoutineIcon(icon);
+  const displayedIcons = iconTab === 'income' ? ROUTINE_INCOME_ICONS : ROUTINE_EXPENSE_ICONS;
+
+  const fmtRoutinePair = (vals: Record<CurrencyType, number>) => {
+    if (vals.IDR > 0 && vals.USD > 0) {
+      return `${formatCurrency(vals.IDR, 'IDR', false)} + ${formatCurrency(vals.USD, 'USD', false)}`;
+    }
+    return vals.USD > 0
+      ? formatCurrency(vals.USD, 'USD', false)
+      : formatCurrency(vals.IDR, 'IDR', false);
+  };
+  const hasIncomeTotal = totalsSplit.income.IDR > 0 || totalsSplit.income.USD > 0;
+  const hasExpenseTotal = totalsSplit.expense.IDR > 0 || totalsSplit.expense.USD > 0;
+
+  const formattedFooterTotal = privacyMode
+    ? '••••••'
+    : hasIncomeTotal && hasExpenseTotal
+      ? `+${fmtRoutinePair(totalsSplit.income)} · -${fmtRoutinePair(totalsSplit.expense)}`
+      : hasIncomeTotal
+        ? `+${fmtRoutinePair(totalsSplit.income)}`
+        : fmtRoutinePair(totalsSplit.expense);
+
   return (
     <BottomSheetModal visible={visible} onClose={onClose} fullPage={true}>
       <ModalHeader
         title={routine ? 'Edit Routine' : 'New Daily Routine'}
-        subtitle="Record recurring trips & bills in 1 tap"
         onClose={onClose}
         leadingIcon="close"
       />
 
       <KeyboardSafeContainer
-        extraBottomSpace={12}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: 12 },
-        ]}
+        extraBottomSpace={16}
+        contentContainerStyle={styles.scrollContent}
       >
-        {/* Quick Templates when creating */}
-        {!routine ? (
-          <View style={styles.sectionBlock}>
-            <View style={styles.sectionLabelRow}>
-              <Sparkles size={13} color={Palette.primary} />
-              <Text style={styles.sectionLabel}>Quick Templates</Text>
-            </View>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.templateRow}
+        {/* Compact Identity Card: Tap icon circle to reveal unified icon grid */}
+        <View style={styles.identityCard}>
+          <View style={styles.identityRow}>
+            <TouchableOpacity
+              style={[
+                styles.iconTriggerBtn,
+                isIncomeIconSelected && styles.iconTriggerBtnIncome,
+                iconPickerOpen && styles.iconTriggerBtnOpen,
+              ]}
+              onPress={() => {
+                AppHaptics.selection();
+                Keyboard.dismiss();
+                triggerSmoothLayout();
+                setIconPickerOpen((prev) => !prev);
+              }}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel="Choose routine icon"
+              accessibilityState={{ expanded: iconPickerOpen }}
             >
-              {ROUTINE_TEMPLATES.map((tpl) => (
-                <TouchableOpacity
-                  key={tpl.key}
-                  style={styles.templateChip}
-                  onPress={() => handleApplyTemplate(tpl)}
-                  activeOpacity={0.78}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Apply ${tpl.label} template`}
-                >
-                  <CategoryIcon name={tpl.icon} size={14} color={Palette.primary} />
-                  <Text style={styles.templateChipText}>{tpl.label}</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
+              <CategoryIcon
+                name={icon}
+                size={21}
+                color={isIncomeIconSelected ? Palette.success : Palette.primary}
+              />
+            </TouchableOpacity>
+
+            <View style={styles.nameInputCol}>
+              <Text style={styles.microLabel}>Routine Name</Text>
+              <StableTextInput
+                style={styles.nameInput}
+                value={name}
+                onChangeText={setName}
+                placeholder="e.g. Workday Commute"
+                placeholderTextColor={Palette.mutedSoft}
+                maxLength={50}
+                returnKeyType="done"
+                onSubmitEditing={Keyboard.dismiss}
+              />
+            </View>
           </View>
+
+          {iconPickerOpen ? (
+            <AnimatedDisclosure>
+              <View style={styles.iconPickerDrawer}>
+                <View style={styles.iconTabRow}>
+                  {(['expense', 'income'] as const).map((tab) => {
+                    const active = iconTab === tab;
+                    return (
+                      <TouchableOpacity
+                        key={tab}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          setIconTab(tab);
+                        }}
+                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={[
+                            styles.iconTabText,
+                            active &&
+                              (tab === 'income'
+                                ? styles.iconTabTextIncome
+                                : styles.iconTabTextActive),
+                          ]}
+                        >
+                          {tab === 'expense' ? 'Expense' : 'Income'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={styles.iconGrid}>
+                  {displayedIcons.map((iconName) => {
+                    const selected = icon === iconName;
+                    const isInc = iconTab === 'income';
+                    return (
+                      <TouchableOpacity
+                        key={iconName}
+                        style={[
+                          styles.iconCell,
+                          selected && (isInc ? styles.iconCellIncomeActive : styles.iconCellActive),
+                        ]}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          setIcon(iconName);
+                          triggerSmoothLayout();
+                          setIconPickerOpen(false);
+                        }}
+                        activeOpacity={0.78}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Select ${iconName} icon`}
+                        accessibilityState={{ selected }}
+                      >
+                        <CategoryIcon
+                          name={iconName}
+                          size={18}
+                          color={
+                            selected
+                              ? Palette.white
+                              : isInc
+                                ? Palette.success
+                                : Palette.ink
+                          }
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            </AnimatedDisclosure>
+          ) : null}
+        </View>
+
+        {/* Minimal Template Strip (Create mode only) */}
+        {!routine ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.templateScroll}
+            contentContainerStyle={styles.templateRow}
+          >
+            {ROUTINE_TEMPLATES.map((tpl) => (
+              <TouchableOpacity
+                key={tpl.key}
+                style={styles.templateChip}
+                onPress={() => handleApplyTemplate(tpl)}
+                activeOpacity={0.75}
+                accessibilityRole="button"
+                accessibilityLabel={`Apply ${tpl.label} template`}
+              >
+                <CategoryIcon name={tpl.icon} size={13} color={Palette.primary} />
+                <Text style={styles.templateChipText}>{tpl.label}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
         ) : null}
 
-        {/* Routine Name & Icon */}
-        <View style={styles.card}>
-          <Text style={styles.fieldLabel}>Routine Name</Text>
-          <StableTextInput
-            style={styles.textInput}
-            value={name}
-            onChangeText={setName}
-            placeholder="e.g. Work Commute, Daily Transport"
-            placeholderTextColor={Palette.mutedSoft}
-            maxLength={50}
-            returnKeyType="done"
-            onSubmitEditing={Keyboard.dismiss}
-          />
-
-          <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Icon</Text>
-          <Text style={styles.iconGroupLabel}>Expense</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.iconRow}
-          >
-            {ROUTINE_EXPENSE_ICONS.map((iconName) => {
-              const selected = icon === iconName;
-              return (
-                <TouchableOpacity
-                  key={iconName}
-                  style={[styles.iconBtn, selected && styles.iconBtnActive]}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    setIcon(iconName);
-                  }}
-                  activeOpacity={0.78}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Select ${iconName} expense icon`}
-                  accessibilityState={{ selected }}
-                >
-                  <CategoryIcon
-                    name={iconName}
-                    size={18}
-                    color={selected ? Palette.white : Palette.ink}
-                  />
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-
-          <Text style={[styles.iconGroupLabel, styles.iconGroupLabelIncome]}>Income</Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.iconRow}
-          >
-            {ROUTINE_INCOME_ICONS.map((iconName) => {
-              const selected = icon === iconName;
-              return (
-                <TouchableOpacity
-                  key={iconName}
-                  style={[
-                    styles.iconBtn,
-                    styles.iconBtnIncome,
-                    selected && styles.iconBtnIncomeActive,
-                  ]}
-                  onPress={() => {
-                    AppHaptics.selection();
-                    setIcon(iconName);
-                  }}
-                  activeOpacity={0.78}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Select ${iconName} income icon`}
-                  accessibilityState={{ selected }}
-                >
-                  <CategoryIcon
-                    name={iconName}
-                    size={18}
-                    color={selected ? Palette.white : Palette.success}
-                  />
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        </View>
-
-        {/* Routine Items */}
-        <View style={styles.itemsHeaderRow}>
-          <Text style={styles.itemsSectionTitle}>
-            Transactions in Routine ({items.length})
-          </Text>
-          <TouchableOpacity
-            style={styles.addItemPill}
-            onPress={handleOpenAddItem}
-            activeOpacity={0.78}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel="Add routine item"
-          >
-            <Plus size={14} color={Palette.primary} />
-            <Text style={styles.addItemPillText}>Add Item</Text>
-          </TouchableOpacity>
-        </View>
-
-        {items.length === 0 ? (
-          <TouchableOpacity
-            style={styles.emptyItemsCard}
-            onPress={handleOpenAddItem}
-            activeOpacity={0.78}
-            accessibilityRole="button"
-            accessibilityLabel="Add your first routine item"
-          >
-            <View style={styles.emptyItemsIconBox}>
-              <Plus size={18} color={Palette.primary} />
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.emptyItemsTitle}>Add your first item</Text>
-              <Text style={styles.emptyItemsSub}>
-                Add KRL, MRT, Parkir, or pick a template above.
-              </Text>
-            </View>
-            <ChevronRight size={16} color={Palette.mutedSoft} />
-          </TouchableOpacity>
-        ) : (
-          <View style={styles.itemsListCard}>
-            {items.map((item, idx) => {
-              const itemWallet = walletById.get(item.walletId) || defaultWallet;
-              const itemCurr: CurrencyType = itemWallet?.currency || activeCurrency;
-              const itemAmountNum = parseAmount(item.amountStr, itemCurr);
-              const isLast = idx === items.length - 1;
-
-              return (
-                <TouchableOpacity
-                  key={item.id}
-                  style={[styles.itemRowCompact, !isLast && styles.itemRowCompactBorder]}
-                  onPress={() => handleOpenEditItem(item)}
-                  activeOpacity={0.76}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit ${item.merchantName || `item ${idx + 1}`}`}
-                >
-                  <View
-                    style={[
-                      styles.itemIconBox,
-                      {
-                        backgroundColor:
-                          item.type === 'income' ? Palette.tintIncome : Palette.surfaceSoft,
-                      },
-                    ]}
-                  >
-                    <CategoryIcon
-                      name={getCategoryIconName(item.category, item.type, {
-                        merchantName: item.merchantName,
-                        notes: item.notes,
-                      })}
-                      size={16}
-                      color={item.type === 'income' ? Palette.success : Palette.primary}
-                    />
-                  </View>
-
-                  <View style={styles.itemHeaderCenter}>
-                    <Text
-                      style={[
-                        styles.itemHeaderTitle,
-                        !item.merchantName.trim() && { color: Palette.mutedSoft },
-                      ]}
-                      numberOfLines={2}
-                    >
-                      {item.merchantName.trim() || `Item #${idx + 1}`}
-                    </Text>
-                    <Text style={styles.itemHeaderMeta} numberOfLines={2}>
-                      {itemWallet?.name || 'No Account'} · {item.category} · {item.paymentMethod}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.itemHeaderAmount,
-                        {
-                          color:
-                            itemAmountNum <= 0
-                              ? Palette.mutedSoft
-                              : item.type === 'income'
-                                ? Palette.success
-                                : Palette.ink,
-                        },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.72}
-                    >
-                      {itemAmountNum > 0
-                        ? `${item.type === 'income' ? '+' : '-'}${formatCurrency(itemAmountNum, itemCurr, privacyMode)}`
-                        : 'Set amount'}
-                    </Text>
-                  </View>
-
-                  <View style={styles.itemRowActions}>
-                    <TouchableOpacity
-                      style={styles.duplicateIconBtn}
-                      onPress={(e) => {
-                        e.stopPropagation();
-                        handleDuplicateItem(item);
-                      }}
-                      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Duplicate ${item.merchantName || `item ${idx + 1}`}`}
-                    >
-                      <Copy size={15} color={Palette.muted} />
-                    </TouchableOpacity>
-                    <ChevronRight size={16} color={Palette.mutedSoft} />
-                  </View>
-                </TouchableOpacity>
-              );
-            })}
+        {/* Open Editorial Routine Items List */}
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.sectionTitle}>
+              Items {items.length > 0 ? `(${items.length})` : ''}
+            </Text>
+            <TouchableOpacity
+              onPress={handleOpenAddItem}
+              activeOpacity={0.7}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
+              accessibilityRole="button"
+              accessibilityLabel="Add routine item"
+            >
+              <Text style={styles.headerActionLink}>+ Add Item</Text>
+            </TouchableOpacity>
           </View>
-        )}
+
+          {items.length === 0 ? (
+            <TouchableOpacity
+              style={styles.emptyEditorialRow}
+              onPress={handleOpenAddItem}
+              activeOpacity={0.68}
+              accessibilityRole="button"
+              accessibilityLabel="Add your first routine item"
+            >
+              <View style={[styles.itemCircle, { backgroundColor: Palette.tintExpense }]}>
+                <Plus size={18} color={Palette.primary} strokeWidth={2.3} />
+              </View>
+              <View style={styles.itemCenter}>
+                <Text style={styles.itemTitle}>Add first transaction</Text>
+                <Text style={styles.itemSub}>Commute, coffee, bills, or pick a preset above</Text>
+              </View>
+              <ChevronRight size={15} color={Palette.mutedSoft} />
+            </TouchableOpacity>
+          ) : (
+            <View>
+              {items.map((item, idx) => {
+                const itemWallet = walletById.get(item.walletId) || defaultWallet;
+                const itemPocket = item.pocketId ? pocketById.get(item.pocketId) : undefined;
+                const itemCurr: CurrencyType = itemWallet?.currency || activeCurrency;
+                const itemAmountNum = parseAmount(item.amountStr, itemCurr);
+                const isIncome = item.type === 'income';
+                const isLast = idx === items.length - 1;
+
+                return (
+                  <View key={item.id}>
+                    <TouchableOpacity
+                      style={styles.editorialRow}
+                      onPress={() => handleOpenEditItem(item)}
+                      activeOpacity={0.68}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit ${item.merchantName || `item ${idx + 1}`}`}
+                    >
+                      <View
+                        style={[
+                          styles.itemCircle,
+                          {
+                            backgroundColor: isIncome
+                              ? Palette.tintIncome
+                              : Palette.surfaceSoft,
+                          },
+                        ]}
+                      >
+                        <CategoryIcon
+                          name={getCategoryIconName(item.category, item.type, {
+                            merchantName: item.merchantName,
+                            notes: item.notes,
+                          })}
+                          size={17}
+                          color={isIncome ? Palette.success : Palette.primary}
+                        />
+                      </View>
+
+                      <View style={styles.itemCenter}>
+                        <Text
+                          style={[
+                            styles.itemTitle,
+                            !item.merchantName.trim() && { color: Palette.mutedSoft },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {item.merchantName.trim() || `Item #${idx + 1}`}
+                        </Text>
+                        <Text style={styles.itemSub} numberOfLines={1}>
+                          {itemWallet?.name || 'No Account'}
+                          {itemPocket && itemPocket.walletId === itemWallet?.id
+                            ? ` · ${itemPocket.name}`
+                            : ''}
+                          {' · '}
+                          {item.category}
+                        </Text>
+                      </View>
+
+                      <View style={styles.itemRightCluster}>
+                        <Text
+                          style={[
+                            styles.itemAmount,
+                            {
+                              color:
+                                itemAmountNum <= 0
+                                  ? Palette.mutedSoft
+                                  : isIncome
+                                    ? Palette.success
+                                    : Palette.ink,
+                            },
+                          ]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          {itemAmountNum > 0
+                            ? `${privacyMode ? '' : isIncome ? '+' : '-'}${formatCurrency(itemAmountNum, itemCurr, privacyMode)}`
+                            : 'Set'}
+                        </Text>
+
+                        <TouchableOpacity
+                          style={styles.duplicateIconBtn}
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            handleDuplicateItem(item);
+                          }}
+                          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Duplicate ${item.merchantName || `item ${idx + 1}`}`}
+                        >
+                          <Copy size={14} color={Palette.muted} />
+                        </TouchableOpacity>
+                      </View>
+                    </TouchableOpacity>
+                    {!isLast ? <View style={styles.insetDivider} /> : null}
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* Progressive Disclosure: Delete Routine at bottom when editing */}
+        {routine && onDelete ? (
+          <TouchableOpacity
+            style={[styles.deleteInlineRow, (deleting || saving) && { opacity: 0.55 }]}
+            onPress={handleConfirmDelete}
+            disabled={deleting || saving}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Delete routine"
+          >
+            {deleting ? (
+              <ActivityIndicator size="small" color={Palette.error} />
+            ) : (
+              <Trash2 size={15} color={Palette.error} />
+            )}
+            <Text style={styles.deleteInlineText}>
+              {deleting ? 'Deleting...' : 'Delete Routine'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </KeyboardSafeContainer>
 
       {!isKeyboardVisible ? (
         <View
           style={[
             styles.stickyFooter,
-            { paddingBottom: Math.max(insets.bottom, 14) },
+            { paddingBottom: Math.max(insets.bottom, 16) },
           ]}
         >
           <View style={styles.footerSummaryRow}>
             <Text style={styles.footerSummaryLabel}>
-              Daily Total ({items.length} {items.length === 1 ? 'item' : 'items'})
+              Total ({items.length} {items.length === 1 ? 'item' : 'items'})
             </Text>
             <Text
-              style={styles.footerSummaryValue}
+              style={[
+                styles.footerSummaryValue,
+                !privacyMode && hasIncomeTotal && !hasExpenseTotal && { color: Palette.success },
+              ]}
               numberOfLines={1}
               adjustsFontSizeToFit
-              minimumFontScale={0.7}
+              minimumFontScale={0.72}
             >
-              {totalsByCurrency.IDR > 0 && totalsByCurrency.USD > 0
-                ? `${formatCurrency(totalsByCurrency.IDR, 'IDR', privacyMode)} + ${formatCurrency(totalsByCurrency.USD, 'USD', privacyMode)}`
-                : totalsByCurrency.USD > 0
-                  ? formatCurrency(totalsByCurrency.USD, 'USD', privacyMode)
-                  : formatCurrency(totalsByCurrency.IDR, 'IDR', privacyMode)}
+              {formattedFooterTotal}
             </Text>
           </View>
           <TouchableOpacity
@@ -837,31 +936,15 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
               {saving ? 'Saving...' : routine ? 'Save Routine' : 'Create Routine'}
             </Text>
           </TouchableOpacity>
-
-          {routine && onDelete ? (
-            <TouchableOpacity
-              style={[styles.deleteRoutineBtn, (deleting || saving) && { opacity: 0.6 }]}
-              onPress={handleConfirmDelete}
-              disabled={deleting || saving}
-              activeOpacity={0.78}
-              accessibilityRole="button"
-              accessibilityLabel="Delete routine"
-            >
-              {deleting ? (
-                <ActivityIndicator size="small" color={Palette.error} />
-              ) : (
-                <>
-                  <Trash2 size={14} color={Palette.error} />
-                  <Text style={styles.deleteRoutineText}>Delete Routine</Text>
-                </>
-              )}
-            </TouchableOpacity>
-          ) : null}
         </View>
       ) : null}
 
-      {/* Dedicated Item Editor Sheet (#2) */}
-      <BottomSheetModal visible={Boolean(editingItemDraft)} onClose={closeItemEditor}>
+      {/* Item Editor Sheet (100% AnchoredDropdown — zero legacy nested picker modals) */}
+      <BottomSheetModal
+        visible={Boolean(editingItemDraft)}
+        onClose={closeItemEditor}
+        fullPage={true}
+      >
         {activeDraftForSheets ? (() => {
           const draft = activeDraftForSheets;
           const draftWallet = walletById.get(draft.walletId) || defaultWallet;
@@ -869,219 +952,239 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
           const draftPockets = draftWallet
             ? pockets.filter((p) => p.walletId === draftWallet.id)
             : [];
-          const draftPocket = draft.pocketId
-            ? draftPockets.find((p) => p.id === draft.pocketId) || null
-            : null;
+          const draftCategories = draft.type === 'income' ? incomeCategories : expenseCategories;
+
+          const pocketOptions: AnchoredDropdownOption[] = [
+            {
+              value: '',
+              label: 'Main Balance',
+              subtitle: 'Unallocated balance',
+              icon: <Layers size={14} color={Palette.muted} />,
+              iconBg: Palette.surfaceSoft,
+            },
+            ...draftPockets.map((p) => ({
+              value: p.id,
+              label: p.name,
+              rightText: formatCurrency(p.balance, draftCurr, privacyMode),
+              icon: (
+                <CategoryIcon
+                  name={p.icon || 'Briefcase'}
+                  size={14}
+                  color={p.color || Palette.primary}
+                />
+              ),
+              iconBg: `${p.color || Palette.primary}18`,
+            })),
+          ];
+
+          const categoryOptions: AnchoredDropdownOption[] = draftCategories.map((c) => ({
+            value: c.name,
+            label: c.name,
+            icon: (
+              <CategoryIcon
+                name={c.icon}
+                size={14}
+                color={draft.type === 'income' ? Palette.success : Palette.primary}
+              />
+            ),
+            iconBg: draft.type === 'income' ? Palette.tintIncome : Palette.tintExpense,
+          }));
 
           return (
             <>
               <ModalHeader
                 title={editingItemIsNew ? 'Add Routine Item' : 'Edit Routine Item'}
-                subtitle={name.trim() || 'Daily Routine'}
                 onClose={closeItemEditor}
                 leadingIcon="close"
               />
 
               <KeyboardSafeContainer
-                adaptive={true}
-                extraBottomSpace={12}
-                contentContainerStyle={[styles.scrollContent, { paddingBottom: 12 }]}
+                extraBottomSpace={16}
+                contentContainerStyle={styles.scrollContent}
               >
-                <View style={styles.card}>
-                  {/* Type Toggle */}
-                  <View style={styles.typeToggleRow}>
-                    {(['expense', 'income'] as const).map((t) => {
-                      const active = draft.type === t;
-                      return (
-                        <TouchableOpacity
-                          key={t}
+                {/* Type Toggle */}
+                <View style={styles.typeSegmentRow}>
+                  {(['expense', 'income'] as const).map((t) => {
+                    const active = draft.type === t;
+                    return (
+                      <TouchableOpacity
+                        key={t}
+                        style={[
+                          styles.typeSegmentBtn,
+                          active &&
+                            (t === 'expense'
+                              ? styles.typeSegmentExpenseActive
+                              : styles.typeSegmentIncomeActive),
+                        ]}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          updateEditingDraft({
+                            type: t,
+                            category: resolveCategory(draft.category, t),
+                          });
+                        }}
+                        activeOpacity={0.8}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: active }}
+                      >
+                        <Text
                           style={[
-                            styles.typeToggleBtn,
-                            active &&
-                              (t === 'expense'
-                                ? styles.typeToggleExpenseActive
-                                : styles.typeToggleIncomeActive),
+                            styles.typeSegmentText,
+                            active && styles.typeSegmentTextActive,
                           ]}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            updateEditingDraft({
-                              type: t,
-                              category: resolveCategory(draft.category, t),
-                            });
-                          }}
-                          activeOpacity={0.8}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected: active }}
                         >
-                          <Text
-                            style={[
-                              styles.typeToggleText,
-                              active && styles.typeToggleTextActive,
-                            ]}
-                          >
-                            {t === 'expense' ? 'Expense' : 'Income'}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
+                          {t === 'expense' ? 'Expense' : 'Income'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
 
-                  {/* Merchant / Name */}
-                  <Text style={styles.subLabel}>Description / Merchant</Text>
+                {/* Amount-First Centered Hero */}
+                <TouchableOpacity
+                  style={styles.amountHeroTap}
+                  onPress={() => {
+                    AppHaptics.light();
+                    Keyboard.dismiss();
+                    setEditingAmountOpen(true);
+                  }}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    privacyMode
+                      ? 'Item amount, hidden in privacy mode'
+                      : `Item amount, ${draft.amountStr || '0'} ${draftCurr}`
+                  }
+                >
+                  <Text style={styles.amountHeroCurrency}>
+                    {draftCurr === 'IDR' ? 'Rp' : '$'}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.amountHeroValue,
+                      !draft.amountStr && styles.amountHeroPlaceholder,
+                    ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.62}
+                  >
+                    {privacyMode && draft.amountStr ? '••••••' : (draft.amountStr || '0')}
+                  </Text>
+                </TouchableOpacity>
+
+                {/* Clean Grouped Details Card with AnchoredDropdown */}
+                <View style={styles.formCard}>
+                  <Text style={styles.fieldLabel}>Description</Text>
                   <StableTextInput
-                    style={styles.subInput}
+                    style={styles.textInput}
                     value={draft.merchantName}
                     onChangeText={(txt) => updateEditingDraft({ merchantName: txt })}
-                    placeholder="e.g. KRL Commuter Line, MRT, Parkir"
+                    placeholder="e.g. MRT Jakarta, Morning Coffee"
                     placeholderTextColor={Palette.mutedSoft}
                     maxLength={80}
                     returnKeyType="done"
                     onSubmitEditing={Keyboard.dismiss}
                   />
 
-                  {/* Amount */}
-                  <Text style={styles.subLabel}>Amount ({draftCurr})</Text>
-                  <TouchableOpacity
-                    style={styles.amountTapField}
-                    onPress={() => {
-                      AppHaptics.light();
-                      Keyboard.dismiss();
-                      setEditingAmountOpen(true);
+                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Account</Text>
+                  <AnchoredDropdown
+                    value={draft.walletId}
+                    options={accountDropdownOptions}
+                    placeholder="Select account"
+                    accessibilityLabel="Select account"
+                    showSelectedRightText
+                    onSelect={(nextWalletId) => {
+                      const nextW = walletById.get(nextWalletId);
+                      if (!nextW) return;
+                      const prevCurr =
+                        walletById.get(draft.walletId)?.currency || activeCurrency;
+                      const nextAmountStr =
+                        prevCurr !== nextW.currency && draft.amountStr
+                          ? convertAmountInputForCurrency(
+                              draft.amountStr,
+                              prevCurr,
+                              nextW.currency,
+                              exchangeRate
+                            )
+                          : draft.amountStr;
+                      updateEditingDraft({
+                        walletId: nextW.id,
+                        pocketId: '',
+                        amountStr: nextAmountStr,
+                      });
                     }}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      privacyMode
-                        ? 'Item amount, hidden in privacy mode'
-                        : `Item amount, ${draft.amountStr || '0'} ${draftCurr}`
-                    }
-                  >
-                    <View style={styles.currPrefixPill}>
-                      <Text style={styles.currPrefixText}>
-                        {draftCurr === 'IDR' ? 'Rp' : '$'}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.amountTapText,
-                        !draft.amountStr && { color: Palette.mutedSoft },
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.68}
-                    >
-                      {privacyMode && draft.amountStr ? '••••••' : (draft.amountStr || '0')}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                {/* Grouped Selection Rows (#1) */}
-                <Text style={[styles.subLabel, { marginTop: 0 }]}>Details</Text>
-                <View style={[styles.selectionCard, { marginBottom: 14 }]}>
-                  <TouchableOpacity
-                    style={[styles.selectionRow, styles.selectionRowBorder]}
-                    onPress={() => openPicker('account')}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Account, ${draftWallet ? `${draftWallet.name} ${draftWallet.currency}` : 'None selected'}. Tap to change.`}
-                  >
-                    <View style={styles.selectionIconWrap}>
-                      <WalletIcon size={15} color={Palette.primary} />
-                    </View>
-                    <Text style={styles.selectionLabel}>Account</Text>
-                    <Text style={styles.selectionValue} numberOfLines={1}>
-                      {draftWallet ? `${draftWallet.name} · ${draftWallet.currency}` : 'Select account'}
-                    </Text>
-                    <ChevronRight size={15} color={Palette.mutedSoft} />
-                  </TouchableOpacity>
+                  />
 
                   {draftPockets.length > 0 ? (
-                    <TouchableOpacity
-                      style={[styles.selectionRow, styles.selectionRowBorder]}
-                      onPress={() => openPicker('pocket')}
-                      activeOpacity={0.75}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Pocket, ${draftPocket ? draftPocket.name : 'Main Balance'}. Tap to change.`}
-                    >
-                      <View style={styles.selectionIconWrap}>
-                        {draftPocket ? (
-                          <CategoryIcon
-                            name={draftPocket.icon || 'Briefcase'}
-                            size={15}
-                            color={draftPocket.color || Palette.primary}
-                          />
-                        ) : (
-                          <Layers size={15} color={Palette.muted} />
-                        )}
-                      </View>
-                      <Text style={styles.selectionLabel}>Pocket</Text>
-                      <Text style={styles.selectionValue} numberOfLines={1}>
-                        {draftPocket ? draftPocket.name : 'Main Balance'}
-                      </Text>
-                      <ChevronRight size={15} color={Palette.mutedSoft} />
-                    </TouchableOpacity>
+                    <>
+                      <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Pocket</Text>
+                      <AnchoredDropdown
+                        value={draft.pocketId}
+                        options={pocketOptions}
+                        placeholder="Main Balance"
+                        accessibilityLabel="Select pocket"
+                        showSelectedRightText
+                        onSelect={(nextPocketId) => {
+                          updateEditingDraft({ pocketId: nextPocketId });
+                        }}
+                      />
+                    </>
                   ) : null}
 
-                  <TouchableOpacity
-                    style={[styles.selectionRow, styles.selectionRowBorder]}
-                    onPress={() => openPicker('category')}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Category, ${draft.category}. Tap to change.`}
-                  >
-                    <View style={styles.selectionIconWrap}>
-                      <CategoryIcon
-                        name={getCategoryIconName(draft.category, draft.type)}
-                        size={15}
-                        color={draft.type === 'income' ? Palette.success : Palette.primary}
-                      />
-                    </View>
-                    <Text style={styles.selectionLabel}>Category</Text>
-                    <Text style={styles.selectionValue} numberOfLines={1}>
-                      {draft.category}
-                    </Text>
-                    <ChevronRight size={15} color={Palette.mutedSoft} />
-                  </TouchableOpacity>
+                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Category</Text>
+                  <AnchoredDropdown
+                    value={draft.category}
+                    options={categoryOptions}
+                    placeholder="Select category"
+                    accessibilityLabel="Select category"
+                    onSelect={(nextCategory) => {
+                      updateEditingDraft({ category: nextCategory });
+                    }}
+                  />
 
-                  <TouchableOpacity
-                    style={styles.selectionRow}
-                    onPress={() => openPicker('payment')}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Payment method, ${draft.paymentMethod}. Tap to change.`}
-                  >
-                    <View style={styles.selectionIconWrap}>
-                      <PaymentMethodIcon method={draft.paymentMethod} size={15} color={Palette.ink} />
-                    </View>
-                    <Text style={styles.selectionLabel}>Payment</Text>
-                    <Text style={styles.selectionValue} numberOfLines={1}>
-                      {draft.paymentMethod}
-                    </Text>
-                    <ChevronRight size={15} color={Palette.mutedSoft} />
-                  </TouchableOpacity>
-                </View>
+                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Payment Method</Text>
+                  <AnchoredDropdown
+                    value={draft.paymentMethod}
+                    options={paymentDropdownOptions}
+                    placeholder="Select method"
+                    accessibilityLabel="Select payment method"
+                    onSelect={(nextMethod) => {
+                      updateEditingDraft({ paymentMethod: nextMethod });
+                    }}
+                  />
 
-                {/* Default Note */}
-                <View style={[styles.card, { marginBottom: 0 }]}>
-                  <Text style={[styles.subLabel, { marginTop: 0 }]}>Default Note (Optional)</Text>
+                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Note (Optional)</Text>
                   <StableTextInput
-                    style={styles.subInput}
+                    style={styles.textInput}
                     value={draft.notes}
                     onChangeText={(txt) => updateEditingDraft({ notes: txt })}
-                    placeholder="e.g. Commute PP kantor"
+                    placeholder="Add a short note"
                     placeholderTextColor={Palette.mutedSoft}
                     maxLength={120}
                     returnKeyType="done"
                     onSubmitEditing={Keyboard.dismiss}
                   />
                 </View>
+
+                {!editingItemIsNew && items.length > 1 ? (
+                  <TouchableOpacity
+                    style={styles.deleteInlineRow}
+                    onPress={handleRemoveEditingItem}
+                    activeOpacity={0.7}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove item from routine"
+                  >
+                    <Trash2 size={15} color={Palette.error} />
+                    <Text style={styles.deleteInlineText}>Remove Item</Text>
+                  </TouchableOpacity>
+                ) : null}
               </KeyboardSafeContainer>
 
               {!isKeyboardVisible ? (
                 <View
                   style={[
                     styles.stickyFooter,
-                    { paddingBottom: Math.max(insets.bottom, 14) },
+                    { paddingBottom: Math.max(insets.bottom, 16) },
                   ]}
                 >
                   <TouchableOpacity
@@ -1096,19 +1199,6 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                       {editingItemIsNew ? 'Add Item' : 'Save Item'}
                     </Text>
                   </TouchableOpacity>
-
-                  {!editingItemIsNew && items.length > 1 ? (
-                    <TouchableOpacity
-                      style={styles.deleteRoutineBtn}
-                      onPress={handleRemoveEditingItem}
-                      activeOpacity={0.78}
-                      accessibilityRole="button"
-                      accessibilityLabel="Remove item from routine"
-                    >
-                      <Trash2 size={14} color={Palette.error} />
-                      <Text style={styles.deleteRoutineText}>Remove Item</Text>
-                    </TouchableOpacity>
-                  ) : null}
                 </View>
               ) : null}
             </>
@@ -1116,385 +1206,16 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
         })() : null}
       </BottomSheetModal>
 
-      {/* Unified Bottom Sheet Picker for Account, Pocket, Category & Payment Method */}
-      <BottomSheetModal
-        visible={Boolean(activePickerField)}
-        onClose={closePicker}
-        sheetStyle={
-          uncompensatedKeyboardHeight > 0
-            ? { paddingBottom: uncompensatedKeyboardHeight }
-            : undefined
-        }
-      >
-        {(() => {
-          const field = activePickerField || displayPickerField;
-          const pickerItem = activeDraftForSheets;
-          if (!field || !pickerItem) return null;
-
-          const pickerWallet = walletById.get(pickerItem.walletId) || defaultWallet;
-          const pickerPockets = pickerWallet
-            ? pockets.filter((p) => p.walletId === pickerWallet.id)
-            : [];
-          const rawCategories =
-            pickerItem.type === 'income' ? incomeCategories : expenseCategories;
-          const query = pickerSearch.trim().toLowerCase();
-          const filteredCategories = query
-            ? rawCategories.filter((c) => c.name.toLowerCase().includes(query))
-            : rawCategories;
-          const categoryRows = chunkArray(filteredCategories, 3);
-          const filteredWallets = query
-            ? wallets.filter(
-                (w) =>
-                  w.name.toLowerCase().includes(query) ||
-                  (w.type || '').toLowerCase().includes(query)
-              )
-            : wallets;
-
-          const titleMap: Record<PickerField, string> = {
-            account: 'Select Account',
-            pocket: 'Select Pocket',
-            category: pickerItem.type === 'income' ? 'Income Category' : 'Expense Category',
-            payment: 'Payment Method',
-          };
-          const showSearch =
-            (field === 'category' && rawCategories.length > 8) ||
-            (field === 'account' && wallets.length > 6);
-
-          return (
-            <>
-              <ModalHeader
-                title={titleMap[field]}
-                subtitle={pickerItem.merchantName.trim() || undefined}
-                onClose={closePicker}
-                leadingIcon="close"
-              />
-
-              {showSearch ? (
-                <View style={styles.pickerSearchWrap}>
-                  <Search size={15} color={Palette.muted} />
-                  <StableTextInput
-                    style={styles.pickerSearchInput}
-                    value={pickerSearch}
-                    onChangeText={setPickerSearch}
-                    placeholder={field === 'category' ? 'Search category...' : 'Search account...'}
-                    placeholderTextColor={Palette.mutedSoft}
-                    returnKeyType="search"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
-                  {pickerSearch.length > 0 ? (
-                    <TouchableOpacity
-                      onPress={() => setPickerSearch('')}
-                      hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                      accessibilityRole="button"
-                      accessibilityLabel="Clear search"
-                    >
-                      <X size={15} color={Palette.muted} />
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <ScrollView
-                style={styles.pickerScroll}
-                contentContainerStyle={[
-                  styles.pickerScrollContent,
-                  { paddingBottom: Math.max(insets.bottom, 18) },
-                ]}
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-              >
-                {field === 'account' ? (
-                  filteredWallets.length === 0 ? (
-                    <Text style={styles.pickerEmptyText}>No matching account found.</Text>
-                  ) : (
-                    <View style={styles.pickerListCard}>
-                      {filteredWallets.map((w, i) => {
-                        const selected = w.id === pickerItem.walletId;
-                        const isLast = i === filteredWallets.length - 1;
-                        return (
-                          <TouchableOpacity
-                            key={w.id}
-                            style={[
-                              styles.pickerListRow,
-                              !isLast && styles.pickerListRowBorder,
-                              selected && styles.pickerListRowActive,
-                            ]}
-                            onPress={() => {
-                              AppHaptics.selection();
-                              const prevCurr =
-                                walletById.get(pickerItem.walletId)?.currency || activeCurrency;
-                              const nextAmountStr =
-                                prevCurr !== w.currency && pickerItem.amountStr
-                                  ? convertAmountInputForCurrency(
-                                      pickerItem.amountStr,
-                                      prevCurr,
-                                      w.currency,
-                                      exchangeRate
-                                    )
-                                  : pickerItem.amountStr;
-                              updateEditingDraft({
-                                walletId: w.id,
-                                pocketId: '',
-                                amountStr: nextAmountStr,
-                              });
-                              closePicker();
-                            }}
-                            activeOpacity={0.75}
-                            accessibilityRole="button"
-                            accessibilityState={{ selected }}
-                          >
-                            <View
-                              style={[
-                                styles.pickerRowIconBox,
-                                selected && { backgroundColor: Palette.primary },
-                              ]}
-                            >
-                              <WalletIcon
-                                size={16}
-                                color={selected ? Palette.white : Palette.primary}
-                              />
-                            </View>
-                            <View style={styles.pickerRowCenter}>
-                              <Text style={styles.pickerRowTitle} numberOfLines={1}>
-                                {w.name}
-                              </Text>
-                              <Text style={styles.pickerRowMeta} numberOfLines={1}>
-                                {w.type ? `${w.type} · ${w.currency}` : w.currency}
-                              </Text>
-                            </View>
-                            <Text
-                              style={styles.pickerRowAmount}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.75}
-                            >
-                              {formatCurrency(w.balance, w.currency, privacyMode)}
-                            </Text>
-                            {selected ? (
-                              <Check size={16} color={Palette.primary} strokeWidth={2.5} />
-                            ) : null}
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  )
-                ) : null}
-
-                {field === 'pocket' ? (
-                  <View style={styles.pickerListCard}>
-                    {[
-                      {
-                        id: '',
-                        name: 'Main Balance',
-                        subtitle: 'Unallocated funds',
-                        icon: 'Layers',
-                        color: Palette.muted,
-                        balance: null as number | null,
-                        isMain: true,
-                      },
-                      ...pickerPockets.map((p) => ({
-                        id: p.id,
-                        name: p.name,
-                        subtitle: 'Pocket',
-                        icon: p.icon || 'Briefcase',
-                        color: p.color || Palette.primary,
-                        balance: p.balance as number | null,
-                        isMain: false,
-                      })),
-                    ].map((opt, i, arr) => {
-                      const selected = opt.id === pickerItem.pocketId;
-                      const isLast = i === arr.length - 1;
-                      return (
-                        <TouchableOpacity
-                          key={opt.id || 'main'}
-                          style={[
-                            styles.pickerListRow,
-                            !isLast && styles.pickerListRowBorder,
-                            selected && styles.pickerListRowActive,
-                          ]}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            updateEditingDraft({ pocketId: opt.id });
-                            closePicker();
-                          }}
-                          activeOpacity={0.75}
-                          accessibilityRole="button"
-                          accessibilityState={{ selected }}
-                        >
-                          <View
-                            style={[
-                              styles.pickerRowIconBox,
-                              selected && {
-                                backgroundColor: opt.isMain ? Palette.primary : opt.color,
-                              },
-                            ]}
-                          >
-                            {opt.isMain ? (
-                              <Layers
-                                size={16}
-                                color={selected ? Palette.white : Palette.muted}
-                              />
-                            ) : (
-                              <CategoryIcon
-                                name={opt.icon}
-                                size={16}
-                                color={selected ? Palette.white : opt.color}
-                              />
-                            )}
-                          </View>
-                          <View style={styles.pickerRowCenter}>
-                            <Text style={styles.pickerRowTitle} numberOfLines={1}>
-                              {opt.name}
-                            </Text>
-                            <Text style={styles.pickerRowMeta} numberOfLines={1}>
-                              {opt.subtitle}
-                            </Text>
-                          </View>
-                          {opt.balance !== null && pickerWallet ? (
-                            <Text
-                              style={styles.pickerRowAmount}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.75}
-                            >
-                              {formatCurrency(opt.balance, pickerWallet.currency, privacyMode)}
-                            </Text>
-                          ) : null}
-                          {selected ? (
-                            <Check size={16} color={Palette.primary} strokeWidth={2.5} />
-                          ) : null}
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                ) : null}
-
-                {field === 'category' ? (
-                  filteredCategories.length === 0 ? (
-                    <Text style={styles.pickerEmptyText}>No matching category found.</Text>
-                  ) : (
-                    <View style={styles.pickerGrid}>
-                      {categoryRows.map((row, rIdx) => (
-                        <View key={`cat_row_${rIdx}`} style={styles.pickerGridRow}>
-                          {row.map((cat) => {
-                            const selected =
-                              cat.name.toLowerCase() === pickerItem.category.toLowerCase();
-                            return (
-                              <TouchableOpacity
-                                key={cat.id}
-                                style={[
-                                  styles.pickerCatTile,
-                                  selected && styles.pickerCatTileActive,
-                                ]}
-                                onPress={() => {
-                                  AppHaptics.selection();
-                                  updateEditingDraft({ category: cat.name });
-                                  closePicker();
-                                }}
-                                activeOpacity={0.78}
-                                accessibilityRole="button"
-                                accessibilityState={{ selected }}
-                              >
-                                <View
-                                  style={[
-                                    styles.pickerCatIconBox,
-                                    selected && styles.pickerCatIconBoxActive,
-                                  ]}
-                                >
-                                  <CategoryIcon
-                                    name={cat.icon}
-                                    size={18}
-                                    color={selected ? Palette.white : Palette.primary}
-                                  />
-                                </View>
-                                <Text
-                                  style={[
-                                    styles.pickerCatLabel,
-                                    selected && styles.pickerCatLabelActive,
-                                  ]}
-                                  numberOfLines={2}
-                                >
-                                  {cat.name}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                          {row.length < 3
-                            ? Array.from({ length: 3 - row.length }).map((_, padIdx) => (
-                                <View key={`pad_${padIdx}`} style={{ flex: 1 }} />
-                              ))
-                            : null}
-                        </View>
-                      ))}
-                    </View>
-                  )
-                ) : null}
-
-                {field === 'payment' ? (
-                  <View style={styles.pickerGrid}>
-                    {PAYMENT_METHOD_ROWS.map((row, rIdx) => (
-                      <View key={`pm_row_${rIdx}`} style={styles.pickerGridRow}>
-                        {row.map((pm) => {
-                          const selected = pm === pickerItem.paymentMethod;
-                          return (
-                            <TouchableOpacity
-                              key={pm}
-                              style={[
-                                styles.pickerPaymentTile,
-                                selected && styles.pickerPaymentTileActive,
-                              ]}
-                              onPress={() => {
-                                AppHaptics.selection();
-                                updateEditingDraft({ paymentMethod: pm });
-                                closePicker();
-                              }}
-                              activeOpacity={0.78}
-                              accessibilityRole="button"
-                              accessibilityState={{ selected }}
-                            >
-                              <PaymentMethodIcon
-                                method={pm}
-                                size={16}
-                                color={selected ? Palette.white : Palette.ink}
-                              />
-                              <Text
-                                style={[
-                                  styles.pickerPaymentLabel,
-                                  selected && styles.pickerPaymentLabelActive,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {pm}
-                              </Text>
-                              {selected ? (
-                                <Check size={14} color={Palette.white} strokeWidth={2.5} />
-                              ) : null}
-                            </TouchableOpacity>
-                          );
-                        })}
-                        {row.length < 2 ? <View style={{ flex: 1 }} /> : null}
-                      </View>
-                    ))}
-                  </View>
-                ) : null}
-              </ScrollView>
-            </>
-          );
-        })()}
-      </BottomSheetModal>
-
+      {/* Calculator Amount Input Modal */}
       <AmountInputModal
-        visible={editingAmountOpen}
-        title="Item Amount"
-        subtitle={
-          activeDraftForSheets?.merchantName.trim() ||
-          `Routine item (${activeAmountCurrency})`
-        }
+        visible={editingAmountOpen && Boolean(editingItemDraft)}
+        title={activeDraftForSheets?.merchantName.trim() || 'Routine Item Amount'}
+        subtitle={`Amount (${activeAmountCurrency})`}
         initialAmount={activeDraftForSheets?.amountStr || ''}
+        privacyMode={privacyMode}
         currency={activeAmountCurrency}
-        allowZero={false}
-        onConfirm={(formatted) => {
-          updateEditingDraft({ amountStr: formatted });
+        onConfirm={(formattedStr) => {
+          updateEditingDraft({ amountStr: formattedStr });
           setEditingAmountOpen(false);
         }}
         onClose={() => setEditingAmountOpen(false)}
@@ -1515,564 +1236,358 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 
 const styles = StyleSheet.create({
   scrollContent: {
-    paddingHorizontal: 18,
-    paddingTop: 10,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
-  sectionBlock: {
+
+  /* ── Compact Identity Card ─────────────────────────────────────────── */
+  identityCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 14,
     marginBottom: 14,
   },
-  sectionLabelRow: {
+  identityRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 8,
+    gap: 12,
   },
-  sectionLabel: {
-    ...Typography.label,
+  iconTriggerBtn: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: Palette.tintExpense,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  iconTriggerBtnIncome: {
+    backgroundColor: Palette.tintIncome,
+  },
+  iconTriggerBtnOpen: {
+    borderColor: Palette.primary,
+  },
+  nameInputCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  microLabel: {
+    ...Typography.caption,
     fontSize: 11,
+    fontWeight: '600',
     color: Palette.muted,
     textTransform: 'uppercase',
-    letterSpacing: 0.6,
+    letterSpacing: 0.5,
+    marginBottom: 2,
+  },
+  nameInput: {
+    ...Typography.subheading,
+    fontSize: 16,
+    fontWeight: '600',
+    color: Palette.ink,
+    paddingVertical: 2,
+    paddingHorizontal: 0,
+  },
+  iconPickerDrawer: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
+  iconTabRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    marginBottom: 10,
+  },
+  iconTabText: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Palette.muted,
+  },
+  iconTabTextActive: {
+    color: Palette.primary,
+    fontWeight: '700',
+  },
+  iconTabTextIncome: {
+    color: Palette.success,
+    fontWeight: '700',
+  },
+  iconGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  iconCell: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: Palette.surfaceSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconCellActive: {
+    backgroundColor: Palette.primary,
+  },
+  iconCellIncomeActive: {
+    backgroundColor: Palette.success,
+  },
+
+  /* ── Subtle Template Strip ─────────────────────────────────────────── */
+  templateScroll: {
+    marginBottom: 18,
   },
   templateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
-    paddingRight: 8,
   },
   templateChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#FFF7F4',
+    backgroundColor: Palette.white,
     borderWidth: 1,
-    borderColor: '#F3D6CA',
-    borderRadius: 12,
+    borderColor: Palette.hairline,
+    borderRadius: 999,
     paddingHorizontal: 12,
-    paddingVertical: 9,
+    paddingVertical: 7,
   },
   templateChipText: {
     ...Typography.caption,
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '600',
     color: Palette.ink,
   },
-  card: {
-    backgroundColor: Palette.white,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    padding: 15,
-    marginBottom: 14,
+
+  /* ── Open Editorial Items List ─────────────────────────────────────── */
+  sectionBlock: {
+    marginBottom: 20,
   },
-  fieldLabel: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
-    color: Palette.ink,
-    marginBottom: 8,
-  },
-  textInput: {
-    ...Typography.body,
-    fontSize: 14.5,
-    color: Palette.ink,
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  iconGroupLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-    marginBottom: 6,
-  },
-  iconGroupLabelIncome: {
-    color: Palette.success,
-    marginTop: 10,
-  },
-  iconRow: {
-    gap: 8,
-    paddingVertical: 2,
-  },
-  iconBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  iconBtnActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
-  },
-  iconBtnIncome: {
-    backgroundColor: Palette.tintIncome,
-    borderColor: Palette.tintIncomeBorder,
-  },
-  iconBtnIncomeActive: {
-    backgroundColor: Palette.success,
-    borderColor: Palette.success,
-  },
-  itemsHeaderRow: {
+  sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 4,
-    marginBottom: 10,
+    marginBottom: 6,
   },
-  itemsSectionTitle: {
+  sectionTitle: {
     ...Typography.subheading,
-    fontSize: 14.5,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
     color: Palette.ink,
   },
-  addItemPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#FFF4EF',
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#F3D6CA',
-  },
-  addItemPillText: {
+  headerActionLink: {
     ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
     color: Palette.primary,
   },
-  emptyItemsCard: {
+  emptyEditorialRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 14,
     paddingVertical: 14,
+    minHeight: 64,
   },
-  emptyItemsIconBox: {
+  editorialRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 13,
+    minHeight: 64,
+  },
+  itemCircle: {
     width: 38,
     height: 38,
-    borderRadius: 11,
-    backgroundColor: '#FFF4EF',
+    borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
+    marginRight: 13,
+    flexShrink: 0,
   },
-  emptyItemsTitle: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '700',
+  itemCenter: {
+    flex: 1,
+    minWidth: 0,
+    paddingRight: 10,
+  },
+  itemTitle: {
+    ...Typography.subheading,
+    fontSize: 14.5,
+    lineHeight: 20,
+    fontWeight: '600',
     color: Palette.ink,
   },
-  emptyItemsSub: {
+  itemSub: {
     ...Typography.caption,
     fontSize: 12,
+    lineHeight: 16,
     color: Palette.muted,
     marginTop: 2,
   },
-  itemsListCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  itemRowCompact: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 13,
-    gap: 11,
-  },
-  itemRowCompactBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  itemRowActions: {
+  itemRightCluster: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    flexShrink: 0,
+    maxWidth: '45%',
+  },
+  itemAmount: {
+    ...Typography.mono,
+    fontSize: 13.5,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    flexShrink: 1,
   },
   duplicateIconBtn: {
     width: 30,
     height: 30,
-    borderRadius: 9,
-    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  itemIconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
+  insetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginLeft: 51,
   },
-  itemHeaderCenter: {
-    flex: 1,
-    minWidth: 0,
-  },
-  itemHeaderTitle: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  itemHeaderMeta: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  itemHeaderAmount: {
-    ...Typography.mono,
-    fontSize: 13.5,
-    fontWeight: '700',
-    marginTop: 4,
-  },
-  typeToggleRow: {
+
+  /* ── Item Editor Amount Hero & Form Card ───────────────────────────── */
+  typeSegmentRow: {
     flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
-  typeToggleBtn: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  typeToggleExpenseActive: {
-    backgroundColor: Palette.error,
-    borderColor: Palette.error,
-  },
-  typeToggleIncomeActive: {
-    backgroundColor: Palette.success,
-    borderColor: Palette.success,
-  },
-  typeToggleText: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: Palette.muted,
-  },
-  typeToggleTextActive: {
-    color: Palette.white,
-  },
-  subLabel: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '700',
-    color: Palette.muted,
-    marginTop: 10,
-    marginBottom: 6,
-  },
-  subInput: {
-    ...Typography.body,
-    fontSize: 14,
-    color: Palette.ink,
-    backgroundColor: Palette.white,
-    borderRadius: 11,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  amountTapField: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.white,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
-    gap: 10,
-  },
-  currPrefixPill: {
-    backgroundColor: Palette.surfaceSoft,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  currPrefixText: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  amountTapText: {
-    ...Typography.mono,
-    fontSize: 17,
-    fontWeight: '700',
-    color: Palette.ink,
-    flex: 1,
-  },
-  selectionCard: {
-    backgroundColor: Palette.white,
     borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
+    padding: 3,
+    marginBottom: 14,
   },
-  selectionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 46,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 10,
-  },
-  selectionRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  selectionIconWrap: {
-    width: 28,
-    height: 28,
-    borderRadius: 8,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectionLabel: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    fontWeight: '600',
-    color: Palette.muted,
-    flexShrink: 0,
-  },
-  selectionValue: {
-    ...Typography.body,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: Palette.ink,
+  typeSegmentBtn: {
     flex: 1,
-    textAlign: 'right',
-  },
-  pickerSearchWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginHorizontal: 18,
-    marginTop: 6,
-    marginBottom: 10,
-    paddingHorizontal: 12,
     paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  pickerSearchInput: {
-    ...Typography.body,
-    flex: 1,
-    fontSize: 14,
-    color: Palette.ink,
-    paddingVertical: 0,
-  },
-  pickerScroll: {
-    flexShrink: 1,
-    maxHeight: 420,
-  },
-  pickerScrollContent: {
-    paddingHorizontal: 18,
-    paddingTop: 6,
-  },
-  pickerEmptyText: {
-    ...Typography.body,
-    fontSize: 13.5,
-    color: Palette.muted,
-    textAlign: 'center',
-    paddingVertical: 28,
-  },
-  pickerListCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  pickerListRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 54,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    gap: 10,
-  },
-  pickerListRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  pickerListRowActive: {
-    backgroundColor: '#FFF9F6',
-  },
-  pickerRowIconBox: {
-    width: 36,
-    height: 36,
     borderRadius: 10,
-    backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
     justifyContent: 'center',
-    flexShrink: 0,
   },
-  pickerRowCenter: {
-    flex: 1,
-    minWidth: 0,
+  typeSegmentExpenseActive: {
+    backgroundColor: Palette.white,
   },
-  pickerRowTitle: {
-    ...Typography.body,
-    fontSize: 14,
-    fontWeight: '600',
-    color: Palette.ink,
+  typeSegmentIncomeActive: {
+    backgroundColor: Palette.white,
   },
-  pickerRowMeta: {
+  typeSegmentText: {
     ...Typography.caption,
-    fontSize: 11.5,
+    fontSize: 13,
+    fontWeight: '600',
     color: Palette.muted,
-    marginTop: 2,
   },
-  pickerRowAmount: {
-    ...Typography.mono,
-    fontSize: 12.5,
+  typeSegmentTextActive: {
+    color: Palette.ink,
     fontWeight: '700',
-    color: Palette.ink,
-    maxWidth: 110,
-    textAlign: 'right',
   },
-  pickerGrid: {
-    gap: 8,
-  },
-  pickerGridRow: {
+  amountHeroTap: {
     flexDirection: 'row',
-    gap: 8,
-  },
-  pickerCatTile: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 6,
-    borderRadius: 14,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    minHeight: 84,
-    gap: 7,
-  },
-  pickerCatTileActive: {
-    backgroundColor: Palette.surfaceDark,
-    borderColor: Palette.surfaceDark,
-  },
-  pickerCatIconBox: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pickerCatIconBoxActive: {
-    backgroundColor: Palette.primary,
-  },
-  pickerCatLabel: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.ink,
-    textAlign: 'center',
-    lineHeight: 14,
-  },
-  pickerCatLabelActive: {
-    color: Palette.white,
-  },
-  pickerPaymentTile: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    minHeight: 48,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    borderRadius: 13,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    gap: 9,
-  },
-  pickerPaymentTileActive: {
-    backgroundColor: Palette.surfaceDark,
-    borderColor: Palette.surfaceDark,
-  },
-  pickerPaymentLabel: {
-    ...Typography.body,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: Palette.ink,
-    flex: 1,
-  },
-  pickerPaymentLabelActive: {
-    color: Palette.white,
-  },
-  deleteRoutineBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'center',
     gap: 6,
-    minHeight: 44,
+    paddingVertical: 16,
+    marginBottom: 14,
+  },
+  amountHeroCurrency: {
+    ...Typography.subheading,
+    fontSize: 20,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
+  amountHeroValue: {
+    ...Typography.display,
+    fontSize: 36,
+    lineHeight: 42,
+    fontWeight: '700',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  amountHeroPlaceholder: {
+    color: Palette.mutedSoft,
+  },
+  formCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 16,
+    marginBottom: 16,
+  },
+  fieldLabel: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.muted,
+    marginBottom: 6,
+  },
+  textInput: {
+    backgroundColor: Palette.canvas,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 12,
+    paddingHorizontal: 13,
     paddingVertical: 11,
+    ...Typography.body,
+    fontSize: 14.5,
+    color: Palette.ink,
+  },
+
+  /* ── Progressive Disclosure Delete Row ─────────────────────────────── */
+  deleteInlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 13,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: Palette.tintExpenseBorder,
-    backgroundColor: Palette.tintExpense,
-    marginTop: 10,
+    borderColor: `${Palette.error}26`,
+    backgroundColor: Palette.white,
+    marginTop: 4,
   },
-  deleteRoutineText: {
-    ...Typography.body,
-    fontSize: 13,
+  deleteInlineText: {
+    ...Typography.caption,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.error,
   },
+
+  /* ── Sticky Footer ─────────────────────────────────────────────────── */
   stickyFooter: {
-    backgroundColor: Palette.white,
-    borderTopWidth: 1,
-    borderTopColor: Palette.hairline,
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
     paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+    backgroundColor: Palette.canvas,
   },
   footerSummaryRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginBottom: 10,
-    gap: 8,
+    gap: 12,
   },
   footerSummaryLabel: {
     ...Typography.caption,
-    fontSize: 12,
-    color: Palette.muted,
+    fontSize: 12.5,
     fontWeight: '600',
+    color: Palette.muted,
   },
   footerSummaryValue: {
     ...Typography.mono,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
     color: Palette.ink,
-    flex: 1,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
     textAlign: 'right',
   },
   saveBtn: {
@@ -2081,6 +1596,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: Palette.primary,
     borderRadius: 14,
+    minHeight: 50,
     paddingVertical: 14,
   },
   saveBtnText: {

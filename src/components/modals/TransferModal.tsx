@@ -11,12 +11,11 @@ import {
 import { StableTextInput } from '../StableTextInput';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
-  ArrowDown,
   ArrowLeftRight,
   ArrowRight,
+  ArrowUpDown,
   Plus,
   RefreshCw,
-  Check,
   Building2,
   Smartphone,
   Banknote,
@@ -26,6 +25,8 @@ import {
 } from 'lucide-react-native';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { CategoryIcon } from '../CategoryIcon';
+import { AnchoredDropdown, AnchoredDropdownOption } from '../AnchoredDropdown';
+import { resolveCardSkin } from '../../constants/cardSkins';
 import { Palette, Typography } from '../../theme/tokens';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
@@ -90,6 +91,7 @@ interface TransferModalProps {
   /** Opens the create-account flow when a transfer needs another account */
   onOpenAddAccount?: () => void;
   editingTransfer?: EditingTransferData | null;
+  initialFromWalletId?: string;
   onExecuteTransfer: (
     fromWalletId: string,
     toWalletId: string,
@@ -115,6 +117,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
   onRefreshExchangeRate,
   onOpenAddAccount,
   editingTransfer,
+  initialFromWalletId,
   onExecuteTransfer,
   onUpdateTransfer,
   onClose,
@@ -195,7 +198,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
   };
 
   // Re-seed the rate and reset/populate inputs only when the modal opens or closes
-  useSyncOnChange([visible, editingTransfer], () => {
+  useSyncOnChange([visible, editingTransfer, initialFromWalletId], () => {
     if (!visible) {
       setAmountModalVisible(false);
       setRateModalVisible(false);
@@ -228,7 +231,9 @@ export const TransferModal = React.memo<TransferModalProps>(({
         setAmountStr('');
         setNotes('');
         if (eligibleWallets.length >= 2) {
-          const first = eligibleWallets[0];
+          const preferred =
+            initialFromWalletId && eligibleWallets.find((w) => w.id === initialFromWalletId);
+          const first = preferred || eligibleWallets[0];
           const second = eligibleWallets.find((w) => w.id !== first.id);
           setFromWalletId(first.id);
           setFromPocketId('');
@@ -564,26 +569,120 @@ export const TransferModal = React.memo<TransferModalProps>(({
     }
   };
 
+  const fromWalletDropdownOptions: AnchoredDropdownOption[] = eligibleWallets.map((w) => {
+    const AccIcon = getAccountTypeIcon(w.type);
+    const skin = resolveCardSkin(w);
+    const iconBg = skin.gradient[0] || w.color || Palette.primary;
+    const iconFg = skin.isDarkBackground ? Palette.white : skin.primaryText;
+    const accDisplayName = w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
+    return {
+      value: w.id,
+      label: accDisplayName,
+      subtitle: w.currency === 'USD' ? `${w.type || 'Account'} · USD` : w.type || 'Account',
+      rightText: formatCurrency(w.balance, w.currency, privacyMode),
+      icon: <AccIcon size={14} color={iconFg} />,
+      iconBg,
+    };
+  });
+
+  const fromPocketDropdownOptions: AnchoredDropdownOption[] = selectedFromWallet
+    ? [
+        {
+          value: '',
+          label: 'Main Balance',
+          subtitle: 'Unallocated balance',
+          rightText: formatCurrency(fromUnallocatedDisplay, selectedFromWallet.currency, privacyMode),
+          icon: <Layers size={14} color={Palette.primary} />,
+          iconBg: Palette.tintExpense,
+        },
+        ...fromWalletPockets.map((p) => ({
+          value: p.id,
+          label: p.name,
+          subtitle: 'Pocket',
+          rightText: formatCurrency(p.balance, selectedFromWallet.currency, privacyMode),
+          icon: <CategoryIcon name={p.icon || 'Briefcase'} size={14} color={p.color || Palette.primary} />,
+          iconBg: Palette.surfaceSoft,
+        })),
+      ]
+    : [];
+
+  const toWalletDropdownOptions: AnchoredDropdownOption[] = eligibleWallets.map((w) => {
+    const isSource = w.id === fromWalletId;
+    const canPickSameWallet =
+      isSource && eligiblePockets.some((p) => p.walletId === w.id);
+    const isDisabled = isSource && !canPickSameWallet;
+    const AccIcon = getAccountTypeIcon(w.type);
+    const skin = resolveCardSkin(w);
+    const iconBg = skin.gradient[0] || w.color || Palette.accentTeal;
+    const iconFg = skin.isDarkBackground ? Palette.white : skin.primaryText;
+    const accDisplayName = w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
+    return {
+      value: w.id,
+      label: accDisplayName,
+      subtitle: w.currency === 'USD' ? `${w.type || 'Account'} · USD` : w.type || 'Account',
+      rightText: formatCurrency(w.balance, w.currency, privacyMode),
+      icon: <AccIcon size={14} color={iconFg} />,
+      iconBg,
+      disabled: isDisabled,
+    };
+  });
+
+  const toPocketDropdownOptions: AnchoredDropdownOption[] = selectedToWallet
+    ? [
+        {
+          value: '',
+          label: isSameWallet && !fromPocketId ? 'Main Balance (Source)' : 'Main Balance',
+          subtitle: 'Unallocated balance',
+          rightText: formatCurrency(toUnallocatedDisplay, selectedToWallet.currency, privacyMode),
+          icon: <Layers size={14} color={Palette.accentTeal} />,
+          iconBg: Palette.tintIncome,
+          disabled: isSameWallet && !fromPocketId,
+        },
+        ...toWalletPockets.map((p) => ({
+          value: p.id,
+          label: p.name,
+          subtitle: 'Pocket',
+          rightText: formatCurrency(p.balance, selectedToWallet.currency, privacyMode),
+          icon: <CategoryIcon name={p.icon || 'Briefcase'} size={14} color={p.color || Palette.accentTeal} />,
+          iconBg: Palette.surfaceSoft,
+          disabled: isSameWallet && p.id === fromPocketId,
+        })),
+      ]
+    : [];
+
+  const isExceedingSource =
+    Boolean(selectedFromWallet) &&
+    numericAmount > 0 &&
+    numericAmount > effectiveSourceBalance + 0.005;
+
+  const primaryCtaLabel = submitting
+    ? 'Processing...'
+    : editingTransfer
+      ? 'Save Changes'
+      : numericAmount > 0 && !privacyMode
+        ? `Transfer ${formatCurrency(numericAmount, fromCurrency, false)}`
+        : 'Transfer Funds';
+
   return (
     <BottomSheetModal
       visible={visible}
       onClose={handleModalClose}
       fullPage={true}
+      sheetStyle={styles.sheetCanvas}
     >
       <ModalHeader
-        title={editingTransfer ? 'Edit Transfer' : 'Transfer Funds'}
+        title={editingTransfer ? 'Edit Transfer' : 'Transfer'}
         subtitle={
-          isCrossCurrency
-            ? `Cross - Currency Transfer (${fromCurrency} → ${toCurrency})`
-            : isSameWallet
-              ? `Move funds between pockets (${fromCurrency})`
-              : `Move money across accounts (${fromCurrency})`
+          isCrossCurrency ? `${fromCurrency} → ${toCurrency}` : undefined
         }
         onClose={handleModalClose}
         leadingIcon="close"
       />
 
-          <KeyboardSafeContainer extraBottomSpace={32}>
+          <KeyboardSafeContainer
+            contentContainerStyle={styles.scrollContent}
+            extraBottomSpace={32}
+          >
             {eligibleWallets.length < 2 && !hasSameAccountPockets ? (
               <View style={styles.noticeCard}>
                 <Text style={styles.noticeTitle}>Another account or pocket needed</Text>
@@ -608,478 +707,227 @@ export const TransferModal = React.memo<TransferModalProps>(({
               </View>
             ) : (
               <>
-                {/* Source Account Selector — Fixed Full-Width Ledger List */}
-                <View style={styles.fieldSection}>
-                  <Text style={styles.inputLabel}>
-                    From Account <Text style={styles.requiredStar}>*</Text>
+                {/* 1. Amount-First Hero Stage (Zero gray prefix box — Wise/Revolut style) */}
+                <View style={styles.amountHeroStage}>
+                  <Text style={styles.amountHeroEyebrow}>AMOUNT</Text>
+
+                  <TouchableOpacity
+                    style={styles.amountHeroTrigger}
+                    onPress={() => {
+                      AppHaptics.light();
+                      Keyboard.dismiss();
+                      setAmountModalVisible(true);
+                    }}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      privacyMode
+                        ? 'Transfer amount, hidden in privacy mode'
+                        : `Transfer amount, ${amountStr || '0'} ${fromCurrency}`
+                    }
+                  >
+                    <Text style={styles.amountHeroCurrency}>
+                      {fromCurrency === 'IDR' ? 'Rp' : '$'}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.amountHeroValue,
+                        !amountStr && styles.amountHeroPlaceholder,
+                        isExceedingSource && styles.amountHeroError,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.55}
+                    >
+                      {privacyMode && amountStr ? '••••••' : amountStr || '0'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <Text
+                    style={[
+                      styles.availableHintText,
+                      isExceedingSource && styles.availableHintError,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {selectedFromWallet
+                      ? isExceedingSource
+                        ? `Exceeds available (${formatCurrency(effectiveSourceBalance, fromCurrency, privacyMode)})`
+                        : `Available ${formatCurrency(effectiveSourceBalance, fromCurrency, privacyMode)}`
+                      : 'Select a source account'}
                   </Text>
-                  <View style={styles.selectorListCard}>
-                    {eligibleWallets.map((w, idx) => {
-                      const isSelected = w.id === fromWalletId;
-                      const isLast = idx === eligibleWallets.length - 1;
-                      const AccIcon = getAccountTypeIcon(w.type);
-                      const accDisplayName =
-                        w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
-                      return (
+
+                  {/* Minimal Inline Quick-Percentage Links (25% | 50% | All) */}
+                  <View style={styles.quickPercentRow}>
+                    {(
+                      [
+                        { pct: 0.25, label: '25%', a11y: 'Use 25 percent of balance' },
+                        { pct: 0.5, label: '50%', a11y: 'Use 50 percent of balance' },
+                        { pct: 1.0, label: 'All', a11y: 'Use all available balance' },
+                      ] as const
+                    ).map((item, idx) => (
+                      <React.Fragment key={item.label}>
+                        {idx > 0 ? (
+                          <Text style={styles.quickPercentSep} accessibilityElementsHidden>
+                            |
+                          </Text>
+                        ) : null}
                         <TouchableOpacity
-                          key={`from_${w.id}`}
                           style={[
-                            styles.selectorListRow,
-                            !isLast && styles.selectorListRowBorder,
-                            isSelected && styles.selectorListRowActiveFrom,
+                            styles.quickPercentLink,
+                            quickPercentUnavailable && styles.quickPercentBtnDimmed,
                           ]}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            if (w.currency !== fromCurrency && amountStr) {
-                              setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, w.currency, appliedRate));
-                            }
-                            if (fromWalletId !== w.id) {
-                              setFromWalletId(w.id);
-                              setFromPocketId('');
-                              if (toWalletId === w.id) {
-                                const wPockets = eligiblePockets.filter((p) => p.walletId === w.id);
-                                if (wPockets.length > 0) {
-                                  setToPocketId(wPockets[0].id);
-                                } else {
-                                  const other = eligibleWallets.find((ow) => ow.id !== w.id);
-                                  if (other) {
-                                    setToWalletId(other.id);
-                                    setToPocketId('');
-                                  }
-                                }
-                              }
-                            }
-                          }}
-                          activeOpacity={0.78}
+                          onPress={() => handleQuickPercent(item.pct)}
+                          activeOpacity={0.65}
+                          hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
                           accessibilityRole="button"
-                          accessibilityLabel={`From account ${accDisplayName}, ${w.currency}, balance ${formatCurrency(w.balance, w.currency, privacyMode)}`}
-                          accessibilityState={{ selected: isSelected }}
+                          accessibilityLabel={item.a11y}
+                          accessibilityState={{ selected: false, disabled: quickPercentUnavailable }}
                         >
-                          <View
-                            style={[
-                              styles.selectorRowIconBox,
-                              isSelected && styles.selectorRowIconBoxActiveFrom,
-                            ]}
-                          >
-                            <AccIcon
-                              size={16}
-                              color={isSelected ? Palette.white : Palette.primary}
-                            />
-                          </View>
-                          <View style={styles.selectorRowCenter}>
-                            <Text
-                              style={[
-                                styles.selectorRowName,
-                                isSelected && styles.selectorRowNameActiveFrom,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.84}
-                            >
-                              {accDisplayName}
-                            </Text>
-                            <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                              {w.type ? `${w.type} · ${w.currency}` : w.currency}
-                            </Text>
-                          </View>
-                          <View style={styles.selectorRowRight}>
-                            <Text
-                              style={[
-                                styles.selectorRowBalance,
-                                isSelected && styles.selectorRowBalanceActiveFrom,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.8}
-                            >
-                              {formatCurrency(w.balance, w.currency, privacyMode)}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.selectorRowRadio,
-                              isSelected && styles.selectorRowRadioActiveFrom,
-                            ]}
-                          >
-                            {isSelected ? (
-                              <Check size={10} color={Palette.white} strokeWidth={3} />
-                            ) : null}
-                          </View>
+                          <Text style={styles.quickPercentText}>{item.label}</Text>
                         </TouchableOpacity>
-                      );
-                    })}
+                      </React.Fragment>
+                    ))}
                   </View>
 
-                  {/* Source Pocket Selector (shown when From Account has pockets) */}
-                  {fromWalletPockets.length > 0 && selectedFromWallet && (
-                    <View style={styles.pocketSubSection}>
-                      <Text style={styles.pocketSubLabel}>Source Balance / Pocket</Text>
-                      <View style={styles.selectorListCard}>
-                        {[
-                          {
-                            id: '',
-                            name: 'Main Balance',
-                            balance: fromUnallocatedDisplay,
-                            icon: 'Wallet',
-                            color: Palette.primary,
-                            isMain: true as const,
-                          },
-                          ...fromWalletPockets.map((p) => ({
-                            id: p.id,
-                            name: p.name,
-                            balance: p.balance,
-                            icon: p.icon || 'Briefcase',
-                            color: p.color || Palette.primary,
-                            isMain: false as const,
-                          })),
-                        ].map((choice, idx, arr) => {
-                          const isSelected = choice.id === fromPocketId;
-                          const isLast = idx === arr.length - 1;
-                          const accentColor = choice.isMain ? Palette.primary : choice.color;
-                          return (
-                            <TouchableOpacity
-                              key={`from_pkt_${choice.id || 'main'}`}
-                              style={[
-                                styles.selectorListRow,
-                                !isLast && styles.selectorListRowBorder,
-                                isSelected && styles.selectorListRowActiveFrom,
-                              ]}
-                              onPress={() => {
-                                AppHaptics.selection();
-                                if (choice.isMain) {
-                                  setFromPocketId('');
-                                  if (isSameWallet && !toPocketId && fromWalletPockets.length > 0) {
-                                    setToPocketId(fromWalletPockets[0].id);
-                                  }
-                                } else {
-                                  setFromPocketId(choice.id);
-                                  if (isSameWallet && toPocketId === choice.id) {
-                                    const altPocket = fromWalletPockets.find((op) => op.id !== choice.id);
-                                    setToPocketId(altPocket ? altPocket.id : '');
-                                  }
-                                }
-                              }}
-                              activeOpacity={0.78}
-                              accessibilityRole="button"
-                              accessibilityLabel={`From ${choice.name}, balance ${formatCurrency(choice.balance, selectedFromWallet.currency, privacyMode)}`}
-                              accessibilityState={{ selected: isSelected }}
-                            >
-                              <View
-                                style={[
-                                  styles.selectorRowIconBox,
-                                  {
-                                    backgroundColor: isSelected
-                                      ? accentColor
-                                      : Palette.surfaceSoft,
-                                  },
-                                ]}
-                              >
-                                {choice.isMain ? (
-                                  <Layers
-                                    size={15}
-                                    color={isSelected ? Palette.white : Palette.primary}
-                                  />
-                                ) : (
-                                  <CategoryIcon
-                                    name={choice.icon}
-                                    size={15}
-                                    color={isSelected ? Palette.white : accentColor}
-                                  />
-                                )}
-                              </View>
-                              <View style={styles.selectorRowCenter}>
-                                <Text
-                                  style={[
-                                    styles.selectorRowName,
-                                    isSelected && styles.selectorRowNameActiveFrom,
-                                  ]}
-                                  numberOfLines={1}
-                                  adjustsFontSizeToFit
-                                  minimumFontScale={0.84}
-                                >
-                                  {choice.name}
-                                </Text>
-                                <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                                  {choice.isMain ? 'Unallocated balance' : 'Pocket'}
-                                </Text>
-                              </View>
-                              <View style={styles.selectorRowRight}>
-                                <Text
-                                  style={[
-                                    styles.selectorRowBalance,
-                                    isSelected && styles.selectorRowBalanceActiveFrom,
-                                  ]}
-                                  numberOfLines={1}
-                                  adjustsFontSizeToFit
-                                  minimumFontScale={0.8}
-                                >
-                                  {formatCurrency(choice.balance, selectedFromWallet.currency, privacyMode)}
-                                </Text>
-                              </View>
-                              <View
-                                style={[
-                                  styles.selectorRowRadio,
-                                  isSelected && styles.selectorRowRadioActiveFrom,
-                                ]}
-                              >
-                                {isSelected ? (
-                                  <Check size={10} color={Palette.white} strokeWidth={3} />
-                                ) : null}
-                              </View>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    </View>
-                  )}
+                  {quickPercentHint ? (
+                    <Text style={styles.quickPercentHint}>{quickPercentHint}</Text>
+                  ) : null}
                 </View>
 
-                {/* Transfer Direction Indicator & Swap Button */}
-                <View style={styles.swapDividerRow}>
-                  <View style={styles.swapLine} />
-                  <TouchableOpacity
-                    style={styles.swapIconButton}
-                    onPress={handleSwap}
-                    activeOpacity={0.85}
-                  >
-                    <ArrowDown size={18} color={Palette.ink} />
-                  </TouchableOpacity>
-                  <View style={styles.swapLine} />
-                </View>
-
-                {/* Destination Account Selector — Fixed Full-Width Ledger List */}
-                <View style={styles.fieldSection}>
-                  <Text style={styles.inputLabel}>
-                    To Account <Text style={styles.requiredStar}>*</Text>
-                  </Text>
-                  <View style={styles.selectorListCard}>
-                    {eligibleWallets.map((w, idx) => {
-                      const isSelected = w.id === toWalletId;
-                      const isLast = idx === eligibleWallets.length - 1;
-                      const isSource = w.id === fromWalletId;
-                      const canPickSameWallet =
-                        isSource && eligiblePockets.some((p) => p.walletId === w.id);
-                      const isDisabled = isSource && !canPickSameWallet;
-                      const AccIcon = getAccountTypeIcon(w.type);
-                      const accDisplayName =
-                        w.name?.trim() || (w.type ? `${w.type} Account` : 'Account');
-                      return (
-                        <TouchableOpacity
-                          key={`to_${w.id}`}
-                          style={[
-                            styles.selectorListRow,
-                            !isLast && styles.selectorListRowBorder,
-                            isSelected && styles.selectorListRowActiveTo,
-                            isDisabled && styles.selectorListRowDisabled,
-                          ]}
-                          disabled={isDisabled}
-                          onPress={() => {
-                            AppHaptics.selection();
-                            if (toWalletId !== w.id) {
-                              setToWalletId(w.id);
-                              if (w.id === fromWalletId) {
-                                const wPockets = eligiblePockets.filter((p) => p.walletId === w.id);
-                                if (!fromPocketId) {
-                                  setToPocketId(wPockets[0]?.id || '');
-                                } else {
-                                  const otherPocket = wPockets.find((p) => p.id !== fromPocketId);
-                                  setToPocketId(otherPocket ? otherPocket.id : '');
-                                }
-                              } else {
+                {/* 2. Unified From -> To Route Card */}
+                <View style={styles.routeCard}>
+                  {/* FROM */}
+                  <View style={styles.routeBlock}>
+                    <Text style={styles.routeEyebrow}>FROM</Text>
+                    <AnchoredDropdown
+                      value={fromWalletId}
+                      options={fromWalletDropdownOptions}
+                      onSelect={(nextWalletId) => {
+                        const w = eligibleWallets.find((item) => item.id === nextWalletId);
+                        if (!w) return;
+                        if (w.currency !== fromCurrency && amountStr) {
+                          setAmountStr(convertAmountInputForCurrency(amountStr, fromCurrency, w.currency, appliedRate));
+                        }
+                        if (fromWalletId !== w.id) {
+                          setFromWalletId(w.id);
+                          setFromPocketId('');
+                          setQuickPercentHint('');
+                          if (toWalletId === w.id) {
+                            const wPockets = eligiblePockets.filter((p) => p.walletId === w.id);
+                            if (wPockets.length > 0) {
+                              setToPocketId(wPockets[0].id);
+                            } else {
+                              const other = eligibleWallets.find((ow) => ow.id !== w.id);
+                              if (other) {
+                                setToWalletId(other.id);
                                 setToPocketId('');
                               }
                             }
+                          }
+                        }
+                      }}
+                      placeholder="Select source account"
+                      accessibilityLabel="From account"
+                      triggerStyle={styles.routeDropdownTrigger}
+                      showSelectedRightText
+                    />
+
+                    {fromWalletPockets.length > 0 && selectedFromWallet ? (
+                      <View style={styles.pocketSubSection}>
+                        <Text style={styles.pocketSubLabel}>Pocket</Text>
+                        <AnchoredDropdown
+                          value={fromPocketId}
+                          options={fromPocketDropdownOptions}
+                          onSelect={(nextPocketId) => {
+                            setQuickPercentHint('');
+                            if (!nextPocketId) {
+                              setFromPocketId('');
+                              if (isSameWallet && !toPocketId && fromWalletPockets.length > 0) {
+                                setToPocketId(fromWalletPockets[0].id);
+                              }
+                            } else {
+                              setFromPocketId(nextPocketId);
+                              if (isSameWallet && toPocketId === nextPocketId) {
+                                const altPocket = fromWalletPockets.find((op) => op.id !== nextPocketId);
+                                setToPocketId(altPocket ? altPocket.id : '');
+                              }
+                            }
                           }}
-                          activeOpacity={0.78}
-                          accessibilityRole="button"
-                          accessibilityLabel={`To account ${accDisplayName}, ${w.currency}, balance ${formatCurrency(w.balance, w.currency, privacyMode)}`}
-                          accessibilityState={{ selected: isSelected, disabled: isDisabled }}
-                        >
-                          <View
-                            style={[
-                              styles.selectorRowIconBox,
-                              isSelected && styles.selectorRowIconBoxActiveTo,
-                            ]}
-                          >
-                            <AccIcon
-                              size={16}
-                              color={isSelected ? Palette.white : Palette.accentTeal}
-                            />
-                          </View>
-                          <View style={styles.selectorRowCenter}>
-                            <Text
-                              style={[
-                                styles.selectorRowName,
-                                isSelected && styles.selectorRowNameActiveTo,
-                                isDisabled && styles.selectorRowTextDisabled,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.84}
-                            >
-                              {accDisplayName}
-                            </Text>
-                            <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                              {w.type ? `${w.type} · ${w.currency}` : w.currency}
-                            </Text>
-                          </View>
-                          <View style={styles.selectorRowRight}>
-                            <Text
-                              style={[
-                                styles.selectorRowBalance,
-                                isSelected && styles.selectorRowBalanceActiveTo,
-                                isDisabled && styles.selectorRowTextDisabled,
-                              ]}
-                              numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.8}
-                            >
-                              {formatCurrency(w.balance, w.currency, privacyMode)}
-                            </Text>
-                          </View>
-                          <View
-                            style={[
-                              styles.selectorRowRadio,
-                              isSelected && styles.selectorRowRadioActiveTo,
-                            ]}
-                          >
-                            {isSelected ? (
-                              <Check size={10} color={Palette.white} strokeWidth={3} />
-                            ) : null}
-                          </View>
-                        </TouchableOpacity>
-                      );
-                    })}
+                          placeholder="Main Balance"
+                          accessibilityLabel="Source pocket"
+                          triggerStyle={styles.routeDropdownTrigger}
+                          showSelectedRightText
+                        />
+                      </View>
+                    ) : null}
                   </View>
 
-                  {/* Destination Pocket Selector (shown when To Account has pockets) */}
-                  {toWalletPockets.length > 0 && selectedToWallet && (
-                    <View style={styles.pocketSubSection}>
-                      <Text style={styles.pocketSubLabel}>Destination Balance / Pocket</Text>
-                      <View style={styles.selectorListCard}>
-                        {[
-                          {
-                            id: '',
-                            name: isSameWallet && !fromPocketId ? 'Main Balance (Source)' : 'Main Balance',
-                            balance: toUnallocatedDisplay,
-                            icon: 'Wallet',
-                            color: Palette.accentTeal,
-                            isMain: true as const,
-                            disabled: isSameWallet && !fromPocketId,
-                          },
-                          ...toWalletPockets.map((p) => ({
-                            id: p.id,
-                            name: p.name,
-                            balance: p.balance,
-                            icon: p.icon || 'Briefcase',
-                            color: p.color || Palette.accentTeal,
-                            isMain: false as const,
-                            disabled: isSameWallet && p.id === fromPocketId,
-                          })),
-                        ].map((choice, idx, arr) => {
-                          const isSelected = choice.id === toPocketId;
-                          const isLast = idx === arr.length - 1;
-                          const accentColor = choice.isMain ? Palette.accentTeal : choice.color;
-                          return (
-                            <TouchableOpacity
-                              key={`to_pkt_${choice.id || 'main'}`}
-                              style={[
-                                styles.selectorListRow,
-                                !isLast && styles.selectorListRowBorder,
-                                isSelected && styles.selectorListRowActiveTo,
-                                choice.disabled && styles.selectorListRowDisabled,
-                              ]}
-                              disabled={choice.disabled}
-                              onPress={() => {
-                                AppHaptics.selection();
-                                setToPocketId(choice.id);
-                              }}
-                              activeOpacity={0.78}
-                              accessibilityRole="button"
-                              accessibilityLabel={`To ${choice.name}, balance ${formatCurrency(choice.balance, selectedToWallet.currency, privacyMode)}`}
-                              accessibilityState={{ selected: isSelected, disabled: choice.disabled }}
-                            >
-                              <View
-                                style={[
-                                  styles.selectorRowIconBox,
-                                  {
-                                    backgroundColor: isSelected
-                                      ? accentColor
-                                      : Palette.surfaceSoft,
-                                  },
-                                ]}
-                              >
-                                {choice.isMain ? (
-                                  <Layers
-                                    size={15}
-                                    color={isSelected ? Palette.white : Palette.accentTeal}
-                                  />
-                                ) : (
-                                  <CategoryIcon
-                                    name={choice.icon}
-                                    size={15}
-                                    color={isSelected ? Palette.white : accentColor}
-                                  />
-                                )}
-                              </View>
-                              <View style={styles.selectorRowCenter}>
-                                <Text
-                                  style={[
-                                    styles.selectorRowName,
-                                    isSelected && styles.selectorRowNameActiveTo,
-                                    choice.disabled && styles.selectorRowTextDisabled,
-                                  ]}
-                                  numberOfLines={1}
-                                  adjustsFontSizeToFit
-                                  minimumFontScale={0.84}
-                                >
-                                  {choice.name}
-                                </Text>
-                                <Text style={styles.selectorRowMeta} numberOfLines={1}>
-                                  {choice.isMain ? 'Unallocated balance' : 'Pocket'}
-                                </Text>
-                              </View>
-                              <View style={styles.selectorRowRight}>
-                                <Text
-                                  style={[
-                                    styles.selectorRowBalance,
-                                    isSelected && styles.selectorRowBalanceActiveTo,
-                                    choice.disabled && styles.selectorRowTextDisabled,
-                                  ]}
-                                  numberOfLines={1}
-                                  adjustsFontSizeToFit
-                                  minimumFontScale={0.8}
-                                >
-                                  {formatCurrency(choice.balance, selectedToWallet.currency, privacyMode)}
-                                </Text>
-                              </View>
-                              <View
-                                style={[
-                                  styles.selectorRowRadio,
-                                  isSelected && styles.selectorRowRadioActiveTo,
-                                ]}
-                              >
-                                {isSelected ? (
-                                  <Check size={10} color={Palette.white} strokeWidth={3} />
-                                ) : null}
-                              </View>
-                            </TouchableOpacity>
-                          );
-                        })}
+                  {/* Integrated Swap Connector */}
+                  <View style={styles.swapDividerRow}>
+                    <View style={styles.swapLine} />
+                    <TouchableOpacity
+                      style={styles.swapIconButton}
+                      onPress={handleSwap}
+                      activeOpacity={0.78}
+                      hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel="Swap source and destination"
+                    >
+                      <ArrowUpDown size={15} color={Palette.primary} strokeWidth={2.2} />
+                    </TouchableOpacity>
+                    <View style={styles.swapLine} />
+                  </View>
+
+                  {/* TO */}
+                  <View style={styles.routeBlock}>
+                    <Text style={styles.routeEyebrow}>TO</Text>
+                    <AnchoredDropdown
+                      value={toWalletId}
+                      options={toWalletDropdownOptions}
+                      onSelect={(nextWalletId) => {
+                        if (toWalletId === nextWalletId) return;
+                        setToWalletId(nextWalletId);
+                        if (nextWalletId === fromWalletId) {
+                          const wPockets = eligiblePockets.filter((p) => p.walletId === nextWalletId);
+                          if (!fromPocketId) {
+                            setToPocketId(wPockets[0]?.id || '');
+                          } else {
+                            const otherPocket = wPockets.find((p) => p.id !== fromPocketId);
+                            setToPocketId(otherPocket ? otherPocket.id : '');
+                          }
+                        } else {
+                          setToPocketId('');
+                        }
+                      }}
+                      placeholder="Select destination account"
+                      accessibilityLabel="To account"
+                      triggerStyle={styles.routeDropdownTrigger}
+                      showSelectedRightText
+                    />
+
+                    {toWalletPockets.length > 0 && selectedToWallet ? (
+                      <View style={styles.pocketSubSection}>
+                        <Text style={styles.pocketSubLabel}>Pocket</Text>
+                        <AnchoredDropdown
+                          value={toPocketId}
+                          options={toPocketDropdownOptions}
+                          onSelect={(nextPocketId) => setToPocketId(nextPocketId)}
+                          placeholder="Main Balance"
+                          accessibilityLabel="Destination pocket"
+                          triggerStyle={styles.routeDropdownTrigger}
+                          showSelectedRightText
+                        />
                       </View>
-                    </View>
-                  )}
+                    ) : null}
+                  </View>
                 </View>
 
-                {/* Cross-Currency FX Exchange Card */}
+                {/* 3. Cross-Currency FX Card (only when editing/transferring across currencies) */}
                 {isCrossCurrency && (
                   <View style={styles.fxCard}>
-                    <View style={styles.fxHeaderRow}>
-                      <Text style={styles.fxTitle}>Exchange Rate & Conversion</Text>
-                    </View>
-
                     <View style={styles.fxRateRow}>
-                      <Text style={styles.fxRateLabel}>Rate (1 USD):</Text>
+                      <Text style={styles.fxRateLabel}>Exchange Rate (1 USD)</Text>
                       <TouchableOpacity
                         style={styles.fxRatePickerBox}
                         onPress={() => {
@@ -1096,9 +944,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
                             : `Exchange rate, 1 USD equals ${appliedRateLabel} Rupiah. Tap to edit.`
                         }
                       >
-                        <View style={styles.fxRatePrefixTag}>
-                          <Text style={styles.fxRatePrefixText}>Rp</Text>
-                        </View>
+                        <Text style={styles.fxRatePrefixText}>Rp</Text>
                         <Text
                           style={styles.fxRatePickerValue}
                           numberOfLines={1}
@@ -1114,7 +960,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
                       <Text style={styles.fxLiveStatusText} numberOfLines={1}>
                         {rateInvalid
                           ? 'Invalid Rate · Adjust before transferring'
-                          : `${exchangeRateInfo?.isLive ? 'Live Market Rate' : 'Estimated Rate'} · $ 1 = Rp ${appliedRateLabel}`}
+                          : `${exchangeRateInfo?.isLive ? 'Live Rate' : 'Estimated Rate'} · $ 1 = Rp ${appliedRateLabel}`}
                       </Text>
                       {onRefreshExchangeRate ? (
                         <TouchableOpacity
@@ -1174,7 +1020,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
                           {formatCurrency(numericAmount, fromCurrency, privacyMode)}
                         </Text>
                       </View>
-                      <ArrowRight size={16} color={Palette.muted} style={{ marginHorizontal: 6 }} />
+                      <ArrowRight size={15} color={Palette.muted} style={{ marginHorizontal: 6 }} />
                       <View style={[styles.fxSummaryCol, { alignItems: 'flex-end' }]}>
                         <Text style={styles.fxSummaryLabel}>Recipient Gets ({toCurrency})</Text>
                         <Text
@@ -1190,100 +1036,12 @@ export const TransferModal = React.memo<TransferModalProps>(({
                   </View>
                 )}
 
-                {/* Transfer Amount Input with Calculator Modal */}
-                <View style={styles.fieldSection}>
-                  <Text style={styles.inputLabel}>
-                    Transfer Amount ({fromCurrency}) <Text style={styles.requiredStar}>*</Text>
-                  </Text>
-
-                  <TouchableOpacity
-                    style={styles.amountInputContainer}
-                    onPress={() => {
-                      AppHaptics.light();
-                      Keyboard.dismiss();
-                      setAmountModalVisible(true);
-                    }}
-                    activeOpacity={0.8}
-                    accessibilityRole="button"
-                    accessibilityLabel={
-                      privacyMode
-                        ? 'Transfer amount, hidden in privacy mode'
-                        : `Transfer amount, ${amountStr || '0'} ${fromCurrency}`
-                    }
-                  >
-                    <View style={styles.currencyPrefixBadge}>
-                      <Text style={styles.currencyPrefixText}>
-                        {fromCurrency === 'IDR' ? 'Rp' : '$'}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.amountDisplayText,
-                        !amountStr && styles.amountPlaceholderText,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.62}
-                    >
-                      {privacyMode && amountStr ? '••••••' : (amountStr || '0')}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {/* Quick percentage chips */}
-                  <View style={styles.quickPercentRow}>
-                    <TouchableOpacity
-                      style={[
-                        styles.quickPercentBtn,
-                        quickPercentUnavailable && styles.quickPercentBtnDimmed,
-                      ]}
-                      onPress={() => handleQuickPercent(0.25)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Use 25 percent of balance"
-                      accessibilityState={{ selected: false, disabled: quickPercentUnavailable }}
-                    >
-                      <Text style={styles.quickPercentText}>25%</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.quickPercentBtn,
-                        quickPercentUnavailable && styles.quickPercentBtnDimmed,
-                      ]}
-                      onPress={() => handleQuickPercent(0.5)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Use 50 percent of balance"
-                      accessibilityState={{ selected: false, disabled: quickPercentUnavailable }}
-                    >
-                      <Text style={styles.quickPercentText}>50%</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[
-                        styles.quickPercentBtn,
-                        quickPercentUnavailable && styles.quickPercentBtnDimmed,
-                      ]}
-                      onPress={() => handleQuickPercent(1.0)}
-                      accessibilityRole="button"
-                      accessibilityLabel="Use all available balance"
-                      accessibilityState={{ selected: false, disabled: quickPercentUnavailable }}
-                    >
-                      <Text style={styles.quickPercentText}>All Balance</Text>
-                    </TouchableOpacity>
-                  </View>
-
-                  <View style={styles.quickPercentHintSlot}>
-                    {quickPercentHint ? (
-                      <Text style={styles.quickPercentHint}>
-                        {quickPercentHint}
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-
-                {/* Optional Notes */}
-                <View style={styles.fieldSection}>
-                  <Text style={styles.inputLabel}>Notes</Text>
+                {/* 4. Clean Optional Note Field */}
+                <View style={styles.noteSection}>
+                  <Text style={styles.routeEyebrow}>NOTE</Text>
                   <StableTextInput
                     style={styles.textInputBox}
-                    placeholder="e.g. Allocation, Savings, Bill share"
+                    placeholder="Add a note (optional)"
                     placeholderTextColor={Palette.mutedSoft}
                     value={notes}
                     onChangeText={setNotes}
@@ -1296,13 +1054,13 @@ export const TransferModal = React.memo<TransferModalProps>(({
             )}
           </KeyboardSafeContainer>
 
-          {/* Sticky Bottom Action */}
+          {/* Sticky Warm Terracotta Primary CTA */}
           {(eligibleWallets.length >= 2 || hasSameAccountPockets) && !isKeyboardVisible && (
             <View
               style={[
                 styles.stickyFooter,
                 {
-                  paddingBottom: Math.max(insets.bottom, 14),
+                  paddingBottom: Math.max(insets.bottom, 16),
                 },
               ]}
             >
@@ -1318,13 +1076,9 @@ export const TransferModal = React.memo<TransferModalProps>(({
                 accessibilityLabel={editingTransfer ? 'Save transfer changes' : 'Transfer funds'}
                 accessibilityState={{ disabled: submitDisabled, busy: submitting }}
               >
-                <ArrowLeftRight size={18} color={Palette.white} style={{ marginRight: 8 }} />
-                <Text style={styles.confirmBtnText}>
-                  {submitting
-                    ? 'Processing...'
-                    : editingTransfer
-                      ? 'Save Changes'
-                      : 'Transfer Funds'}
+                <ArrowLeftRight size={17} color={Palette.white} style={{ marginRight: 8 }} />
+                <Text style={styles.confirmBtnText} numberOfLines={1}>
+                  {primaryCtaLabel}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1339,6 +1093,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
             : `Transfer Amount (${fromCurrency})`
         }
         initialAmount={amountStr}
+        privacyMode={privacyMode}
         currency={fromCurrency}
         onConfirm={(formatted) => {
           setAmountStr(formatted);
@@ -1353,6 +1108,7 @@ export const TransferModal = React.memo<TransferModalProps>(({
         subtitle="1 USD equivalent in IDR"
         initialAmount={appliedRateLabel}
         currency="IDR"
+        confirmLabel="Set Rate"
         allowZero={false}
         onConfirm={(formatted) => {
           // Keep the raw input so an unreadable rate surfaces the inline error
@@ -1378,195 +1134,174 @@ export const TransferModal = React.memo<TransferModalProps>(({
 TransferModal.displayName = 'TransferModal';
 
 const styles = StyleSheet.create({
-  fieldSection: {
-    marginBottom: 16,
+  sheetCanvas: {
+    backgroundColor: Palette.canvas,
   },
-  inputLabel: {
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 6,
+  },
+
+  /* ── 1. Amount-First Hero Stage ─────────────────────────────────────── */
+  amountHeroStage: {
+    alignItems: 'center',
+    paddingTop: 14,
+    paddingBottom: 22,
+  },
+  amountHeroEyebrow: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
+    letterSpacing: 0.9,
+    marginBottom: 8,
+  },
+  amountHeroTrigger: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+    maxWidth: '100%',
+  },
+  amountHeroCurrency: {
+    ...Typography.mono,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: '700',
+    color: Palette.muted,
+    includeFontPadding: false,
+  },
+  amountHeroValue: {
+    ...Typography.display,
+    fontSize: 38,
+    lineHeight: 44,
+    fontWeight: '700',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+    flexShrink: 1,
+  },
+  amountHeroPlaceholder: {
+    color: Palette.mutedSoft,
+    fontWeight: '600',
+  },
+  amountHeroError: {
+    color: Palette.error,
+  },
+  availableHintText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '600',
-    color: Palette.ink,
-    marginBottom: 6,
+    color: Palette.muted,
+    marginTop: 6,
   },
-  requiredStar: {
+  availableHintError: {
+    color: Palette.error,
+    fontWeight: '600',
+  },
+  quickPercentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+    marginTop: 14,
+  },
+  quickPercentLink: {
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+  },
+  quickPercentBtnDimmed: {
+    opacity: 0.4,
+  },
+  quickPercentText: {
+    ...Typography.caption,
+    fontSize: 13,
+    fontWeight: '600',
     color: Palette.primary,
+  },
+  quickPercentSep: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.hairline,
+  },
+  quickPercentHint: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    color: Palette.error,
+    marginTop: 8,
+    textAlign: 'center',
+  },
+
+  /* ── 2. Unified From -> To Route Card ───────────────────────────────── */
+  routeCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 16,
+    marginBottom: 16,
+  },
+  routeBlock: {
+    width: '100%',
+  },
+  routeEyebrow: {
+    ...Typography.caption,
+    fontSize: 10.5,
     fontWeight: '700',
+    color: Palette.muted,
+    letterSpacing: 0.7,
+    marginBottom: 8,
+  },
+  routeDropdownTrigger: {
+    backgroundColor: Palette.canvas,
   },
   pocketSubSection: {
     marginTop: 10,
-    paddingTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
   },
   pocketSubLabel: {
-    ...Typography.label,
-    fontSize: 10.5,
-    color: Palette.muted,
-    marginBottom: 8,
-  },
-  selectorListCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-  },
-  selectorListRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 58,
-    paddingHorizontal: 13,
-    gap: 10,
-    backgroundColor: Palette.white,
-  },
-  selectorListRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
-  },
-  selectorListRowActiveFrom: {
-    backgroundColor: Palette.tintExpense,
-  },
-  selectorListRowActiveTo: {
-    backgroundColor: Palette.tintIncome,
-  },
-  selectorListRowDisabled: {
-    opacity: 0.42,
-    backgroundColor: Palette.surfaceSoft,
-  },
-  selectorRowIconBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowIconBoxActiveFrom: {
-    backgroundColor: Palette.primary,
-  },
-  selectorRowIconBoxActiveTo: {
-    backgroundColor: Palette.accentTeal,
-  },
-  selectorRowCenter: {
-    flex: 1,
-    minWidth: 0,
-    justifyContent: 'center',
-  },
-  selectorRowName: {
-    ...Typography.body,
-    fontSize: 13.5,
-    lineHeight: 17,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  selectorRowNameActiveFrom: {
-    color: Palette.primary,
-    fontWeight: '700',
-  },
-  selectorRowNameActiveTo: {
-    color: Palette.ink,
-    fontWeight: '700',
-  },
-  selectorRowTextDisabled: {
-    color: Palette.mutedSoft,
-  },
-  selectorRowMeta: {
     ...Typography.caption,
     fontSize: 11,
-    lineHeight: 14,
-    color: Palette.muted,
-    marginTop: 1,
-  },
-  selectorRowRight: {
-    maxWidth: '42%',
-    alignItems: 'flex-end',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowBalance: {
-    ...Typography.mono,
-    fontSize: 12.5,
-    lineHeight: 16,
     fontWeight: '600',
-    color: Palette.bodyStrong,
-    textAlign: 'right',
-  },
-  selectorRowBalanceActiveFrom: {
-    color: Palette.primaryActive,
-    fontWeight: '700',
-  },
-  selectorRowBalanceActiveTo: {
-    color: Palette.ink,
-    fontWeight: '700',
-  },
-  selectorRowRadio: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    borderWidth: 1.5,
-    borderColor: Palette.hairline,
-    backgroundColor: Palette.canvas,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  selectorRowRadioActiveFrom: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
-  },
-  selectorRowRadioActiveTo: {
-    backgroundColor: Palette.accentTeal,
-    borderColor: Palette.accentTeal,
+    color: Palette.muted,
+    marginBottom: 5,
   },
   swapDividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: 4,
-    marginBottom: 12,
+    marginVertical: 14,
   },
   swapLine: {
     flex: 1,
-    height: 1,
+    height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
   },
   swapIconButton: {
     width: 36,
     height: 36,
     borderRadius: 18,
-    backgroundColor: Palette.surfaceSoft,
+    backgroundColor: Palette.canvas,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: Palette.hairline,
     marginHorizontal: 12,
   },
+
+  /* ── 3. Cross-Currency FX Card ──────────────────────────────────────── */
   fxCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
+    backgroundColor: Palette.white,
+    borderRadius: 16,
     padding: 14,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    marginTop: 4,
-    marginBottom: 14,
-  },
-  fxHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  fxTitle: {
-    ...Typography.subheading,
-    fontSize: 13,
-    fontWeight: '700',
-    color: Palette.ink,
+    marginBottom: 16,
   },
   fxRateRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 12,
+    marginBottom: 10,
   },
   fxRateLabel: {
     ...Typography.caption,
@@ -1577,44 +1312,36 @@ const styles = StyleSheet.create({
   fxRatePickerBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.canvas,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: Palette.hairline,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    gap: 6,
-  },
-  fxRatePrefixTag: {
-    backgroundColor: Palette.surfaceSoft,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 6,
+    gap: 5,
   },
   fxRatePrefixText: {
-    ...Typography.caption,
-    fontSize: 11,
+    ...Typography.mono,
+    fontSize: 12,
     fontWeight: '700',
     color: Palette.muted,
   },
   fxRatePickerValue: {
     ...Typography.mono,
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
     color: Palette.ink,
   },
   fxLiveStatusRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    height: 28,
-    marginTop: -4,
+    height: 26,
     marginBottom: 10,
-    paddingHorizontal: 2,
   },
   fxLiveStatusText: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.muted,
     flex: 1,
     marginRight: 8,
@@ -1632,136 +1359,64 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: Palette.error,
-    marginTop: -6,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   fxRateWarning: {
     ...Typography.caption,
     fontSize: 11,
     fontWeight: '600',
     color: Palette.accentAmber,
-    marginTop: -6,
-    marginBottom: 10,
+    marginBottom: 8,
   },
   fxSummaryBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: Palette.white,
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
   },
   fxSummaryCol: {
     flex: 1,
   },
   fxSummaryLabel: {
     ...Typography.caption,
-    fontSize: 10,
+    fontSize: 11,
     color: Palette.muted,
     marginBottom: 2,
   },
   fxSummaryValFrom: {
-    ...Typography.body,
-    fontSize: 13,
+    ...Typography.mono,
+    fontSize: 13.5,
     fontWeight: '700',
     color: Palette.ink,
   },
   fxSummaryValTo: {
-    ...Typography.body,
-    fontSize: 13,
+    ...Typography.mono,
+    fontSize: 13.5,
     fontWeight: '700',
     color: Palette.success,
   },
-  amountInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.white,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    overflow: 'hidden',
-    height: 48,
-  },
-  currencyPrefixBadge: {
-    width: 52,
-    height: '100%',
-    backgroundColor: '#EBE5DF',
-    borderRightWidth: 1,
-    borderRightColor: Palette.hairline,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  currencyPrefixText: {
-    ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  amountDisplayText: {
-    flex: 1,
-    ...Typography.heading,
-    fontSize: 18,
-    fontWeight: '700',
-    color: Palette.ink,
-    paddingHorizontal: 14,
-  },
-  amountPlaceholderText: {
-    color: Palette.muted,
-    fontWeight: '400',
-  },
-  quickPercentRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginTop: 8,
-  },
-  quickPercentBtn: {
-    flex: 1,
-    paddingVertical: 7,
-    borderRadius: 10,
-    backgroundColor: Palette.surfaceSoft,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    minHeight: 36,
-    justifyContent: 'center',
-  },
-  quickPercentBtnDimmed: {
-    opacity: 0.5,
-  },
-  quickPercentText: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '600',
-    color: Palette.ink,
-  },
-  quickPercentHintSlot: {
-    height: 18,
-    justifyContent: 'center',
-    marginTop: 4,
-    marginBottom: 2,
-  },
-  quickPercentHint: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.error,
+
+  /* ── 4. Optional Note & Empty Notice ────────────────────────────────── */
+  noteSection: {
+    marginBottom: 16,
   },
   textInputBox: {
     ...Typography.body,
     fontSize: 14,
     backgroundColor: Palette.white,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     borderWidth: 1,
     borderColor: Palette.hairline,
     color: Palette.ink,
   },
   noticeCard: {
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    padding: 20,
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    padding: 22,
     alignItems: 'center',
     marginVertical: 20,
     borderWidth: 1,
@@ -1779,7 +1434,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: Palette.muted,
     textAlign: 'center',
-    lineHeight: 18,
+    lineHeight: 19,
   },
   noticeActionBtn: {
     flexDirection: 'row',
@@ -1799,29 +1454,32 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: Palette.white,
   },
+
+  /* ── 5. Sticky Warm Terracotta CTA ──────────────────────────────────── */
   stickyFooter: {
     paddingHorizontal: 20,
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.canvas,
   },
   confirmBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Palette.ink,
-    paddingVertical: 13,
+    backgroundColor: Palette.primary,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
     borderRadius: 14,
-    minHeight: 44,
+    minHeight: 50,
   },
   confirmBtnDisabled: {
-    opacity: 0.45,
+    opacity: 0.42,
   },
   confirmBtnText: {
     ...Typography.body,
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '700',
     color: Palette.white,
   },
 });

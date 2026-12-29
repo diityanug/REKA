@@ -201,15 +201,6 @@ export function useUncompensatedKeyboardHeight(): number {
   return Platform.OS === 'ios' ? standaloneHeight : 0;
 }
 
-/**
- * Offset a sticky footer needs to clear the keyboard.
- * Uses measured uncompensated height so iOS and non-resizing Android layouts stay clear
- * without double-padding when Android adjustResize already shrinks the viewport.
- */
-export function useFooterKeyboardOffset(): number {
-  return useUncompensatedKeyboardHeight();
-}
-
 const styles = StyleSheet.create({
   root: {
     flex: 1,

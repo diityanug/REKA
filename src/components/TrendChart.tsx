@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, useWindowDimensions } from 'react-native';
 import Svg, { G, Rect, Line, Path, Circle, Text as SvgText } from 'react-native-svg';
 import { FontFamily, Palette, Typography } from '../theme/tokens';
 import { CurrencyType } from '../types';
@@ -21,6 +21,18 @@ export interface TrendChartProps {
   currency: CurrencyType;
   privacyMode: boolean;
   subtitle?: string;
+  /** Strips outer card chrome & mini ledger so TrendChart sits cleanly inside a parent card. */
+  embedded?: boolean;
+  /** Hides the built-in title / subtitle / mode-switch header row when parent renders its own. */
+  hideHeader?: boolean;
+  /** Bar pair order: default 'inc-exp' (Income left, Expense right). */
+  barOrder?: 'inc-exp' | 'exp-inc';
+  /** When true and selectedIndex is -1, renders all bars at full emphasis without a selection pill. */
+  allowNoHighlight?: boolean;
+  /** Optional custom empty state message. */
+  emptyText?: string;
+  selectedIndex?: number;
+  onSelectIndex?: (index: number) => void;
 }
 
 function formatCompactAxis(val: number, currency: CurrencyType): string {
@@ -47,17 +59,34 @@ export const TrendChart = React.memo<TrendChartProps>(({
   currency,
   privacyMode,
   subtitle = 'Last 6 months',
+  embedded = false,
+  hideHeader = false,
+  barOrder = 'inc-exp',
+  allowNoHighlight = false,
+  emptyText,
+  selectedIndex: controlledSelectedIndex,
+  onSelectIndex,
 }) => {
-  const [selectedIndex, setSelectedIndex] = useState<number>(Math.max(0, data.length - 1));
-  const [chartWidth, setChartWidth] = useState<number>(300);
+  const { width: windowWidth } = useWindowDimensions();
+  const [internalSelectedIndex, setInternalSelectedIndex] = useState<number>(
+    Math.max(0, data.length - 1)
+  );
+  const [chartWidth, setChartWidth] = useState<number>(() =>
+    Math.max(200, Math.round(windowWidth - (embedded ? 74 : 78)))
+  );
   const [mode, setMode] = useState<'bars' | 'net'>('bars');
 
-  const safeIndex = Math.min(Math.max(0, selectedIndex), Math.max(0, data.length - 1));
-  const activePoint = data[safeIndex] || null;
+  const rawSelectedIndex =
+    controlledSelectedIndex !== undefined ? controlledSelectedIndex : internalSelectedIndex;
+  const hasSelection = !(allowNoHighlight && rawSelectedIndex < 0);
+  const safeIndex = hasSelection
+    ? Math.min(Math.max(0, rawSelectedIndex), Math.max(0, data.length - 1))
+    : -1;
+  const activePoint = safeIndex >= 0 ? data[safeIndex] || null : null;
   const hasAnyActivity = data.some((d) => d.income > 0 || d.expense > 0);
   const activeNet = activePoint ? roundCurrencyAmount(activePoint.net, currency) : 0;
 
-  const chartHeight = 196;
+  const chartHeight = embedded ? 168 : 196;
   const padLeft = privacyMode ? 12 : 48;
   const padRight = 10;
   const padTop = 18;
@@ -92,60 +121,75 @@ export const TrendChart = React.memo<TrendChartProps>(({
       : '';
 
   return (
-    <View style={styles.card}>
-      <View style={styles.headerRow}>
-        <View style={styles.headerTextWrap}>
-          <Text style={styles.title}>Monthly Trend</Text>
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {subtitle}
-          </Text>
+    <View style={embedded ? styles.embeddedRoot : styles.card}>
+      {!hideHeader ? (
+        <View style={[styles.headerRow, embedded && styles.headerRowEmbedded]}>
+          <View style={styles.headerTextWrap}>
+            {embedded ? (
+              <Text style={styles.subtitleEmbedded} numberOfLines={1}>
+                {subtitle}
+              </Text>
+            ) : (
+              <>
+                <Text style={styles.title}>Monthly Trend</Text>
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {subtitle}
+                </Text>
+              </>
+            )}
+          </View>
+          <View style={styles.modeSwitch}>
+            <TouchableOpacity
+              style={[styles.modeBtn, embedded && styles.modeBtnCompact, mode === 'bars' && styles.modeBtnActive]}
+              onPress={() => {
+                AppHaptics.selection();
+                setMode('bars');
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Show income and expense bars"
+              accessibilityState={{ selected: mode === 'bars' }}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            >
+              <Text style={[styles.modeBtnText, mode === 'bars' && styles.modeBtnTextActive]}>
+                In / Out
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.modeBtn, embedded && styles.modeBtnCompact, mode === 'net' && styles.modeBtnActive]}
+              onPress={() => {
+                AppHaptics.selection();
+                setMode('net');
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="button"
+              accessibilityLabel="Show net cashflow trend"
+              accessibilityState={{ selected: mode === 'net' }}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+            >
+              <Text style={[styles.modeBtnText, mode === 'net' && styles.modeBtnTextActive]}>
+                Net
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
-        <View style={styles.modeSwitch}>
-          <TouchableOpacity
-            style={[styles.modeBtn, mode === 'bars' && styles.modeBtnActive]}
-            onPress={() => {
-              AppHaptics.selection();
-              setMode('bars');
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityLabel="Show income and expense bars"
-            accessibilityState={{ selected: mode === 'bars' }}
-            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          >
-            <Text style={[styles.modeBtnText, mode === 'bars' && styles.modeBtnTextActive]}>
-              In / Out
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.modeBtn, mode === 'net' && styles.modeBtnActive]}
-            onPress={() => {
-              AppHaptics.selection();
-              setMode('net');
-            }}
-            activeOpacity={0.75}
-            accessibilityRole="button"
-            accessibilityLabel="Show net cashflow trend"
-            accessibilityState={{ selected: mode === 'net' }}
-            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          >
-            <Text style={[styles.modeBtnText, mode === 'net' && styles.modeBtnTextActive]}>
-              Net
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
+      ) : null}
 
       {!hasAnyActivity ? (
-        <View style={styles.emptyBox}>
+        <View
+          style={[
+            styles.emptyBox,
+            embedded && [styles.emptyBoxEmbedded, { height: chartHeight }],
+          ]}
+        >
           <Text style={styles.emptyText}>
-            Record income or expenses across months to visualize your 6-month trend.
+            {emptyText || 'Record income or expenses across months to visualize your 6-month trend.'}
           </Text>
         </View>
       ) : (
         <>
-          {/* Selected Period Mini Ledger — Airy 3-row layout (handles Rp billions cleanly) */}
-          {activePoint ? (
+          {/* Selected Period Mini Ledger — Airy 3-row layout (skipped when embedded in parent summary) */}
+          {!embedded && activePoint ? (
             <View style={styles.detailCard}>
               <View style={styles.detailTopRow}>
                 <Text style={styles.detailPeriod}>
@@ -272,6 +316,19 @@ export const TrendChart = React.memo<TrendChartProps>(({
                       : Math.max(pt.expense > 0 ? 4 : 0, (pt.expense / maxBarVal) * plotHeight);
                     const baseY = padTop + plotHeight;
                     const gap = 4;
+                    const leftBarX = groupCenter - barWidth - gap / 2;
+                    const rightBarX = groupCenter + gap / 2;
+                    const incX = barOrder === 'exp-inc' ? rightBarX : leftBarX;
+                    const expX = barOrder === 'exp-inc' ? leftBarX : rightBarX;
+                    const barOpacity = !hasSelection
+                      ? privacyMode
+                        ? 0.65
+                        : 0.94
+                      : isSelected
+                        ? 1
+                        : privacyMode
+                          ? 0.5
+                          : 0.45;
 
                     return (
                       <G key={pt.periodKey}>
@@ -288,34 +345,34 @@ export const TrendChart = React.memo<TrendChartProps>(({
 
                         {/* Income Bar */}
                         <Rect
-                          x={groupCenter - barWidth - gap / 2}
+                          x={incX}
                           y={baseY - incH}
                           width={barWidth}
                           height={incH}
                           rx={4}
                           fill={privacyMode ? Palette.surfaceCreamStrong : Palette.accentTeal}
-                          opacity={isSelected ? 1 : privacyMode ? 0.55 : 0.68}
+                          opacity={barOpacity}
                         />
 
                         {/* Expense Bar */}
                         <Rect
-                          x={groupCenter + gap / 2}
+                          x={expX}
                           y={baseY - expH}
                           width={barWidth}
                           height={expH}
                           rx={4}
                           fill={privacyMode ? Palette.surfaceCreamStrong : Palette.primary}
-                          opacity={isSelected ? 1 : privacyMode ? 0.55 : 0.68}
+                          opacity={barOpacity}
                         />
 
                         {/* X-Axis Period Label */}
                         <SvgText
                           x={groupCenter}
                           y={chartHeight - 10}
-                          fontSize={11}
+                          fontSize={10.5}
                           fontFamily={FontFamily.sans}
                           fontWeight={isSelected ? '700' : '500'}
-                          fill={isSelected ? Palette.ink : Palette.muted}
+                          fill={isSelected || !hasSelection ? Palette.ink : Palette.muted}
                           textAnchor="middle"
                         >
                           {pt.label}
@@ -443,7 +500,8 @@ export const TrendChart = React.memo<TrendChartProps>(({
                   style={styles.touchColumn}
                   onPress={() => {
                     AppHaptics.selection();
-                    setSelectedIndex(idx);
+                    setInternalSelectedIndex(idx);
+                    onSelectIndex?.(idx);
                   }}
                   activeOpacity={1}
                   hitSlop={{ left: 6, right: 6, top: 6, bottom: 6 }}
@@ -472,12 +530,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Palette.hairline,
   },
+  embeddedRoot: {
+    paddingTop: 2,
+  },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
     marginBottom: 16,
+  },
+  headerRowEmbedded: {
+    marginBottom: 8,
   },
   headerTextWrap: {
     flex: 1,
@@ -498,6 +562,13 @@ const styles = StyleSheet.create({
     color: Palette.muted,
     marginTop: 2,
   },
+  subtitleEmbedded: {
+    fontFamily: FontFamily.sans,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    color: Palette.muted,
+  },
   modeSwitch: {
     flexDirection: 'row',
     backgroundColor: Palette.surfaceSoft,
@@ -513,6 +584,11 @@ const styles = StyleSheet.create({
     minHeight: 34,
     justifyContent: 'center',
     borderRadius: 8,
+  },
+  modeBtnCompact: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    minHeight: 28,
   },
   modeBtnActive: {
     backgroundColor: Palette.white,
@@ -635,6 +711,10 @@ const styles = StyleSheet.create({
     paddingVertical: 24,
     paddingHorizontal: 12,
     alignItems: 'center',
+  },
+  emptyBoxEmbedded: {
+    paddingVertical: 0,
+    justifyContent: 'center',
   },
   emptyText: {
     fontFamily: FontFamily.sans,

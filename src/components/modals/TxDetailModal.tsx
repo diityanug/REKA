@@ -190,17 +190,21 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       : [];
 
   const isExpense = currentTx.type === 'expense';
+  const isInvestmentTrade = Boolean(currentTx.investmentAssetId);
+  const isInvestmentSell =
+    isInvestmentTrade && (currentTx.investmentAction === 'sell' || !isExpense);
   const isTransfer =
-    isReservedTransferCategory(currentTx.category) ||
-    (currentTx.paymentMethod || '').trim().toLowerCase() === 'transfer' ||
-    Boolean(currentTx.transferPairId);
+    !isInvestmentTrade &&
+    (isReservedTransferCategory(currentTx.category) ||
+      (currentTx.paymentMethod || '').trim().toLowerCase() === 'transfer' ||
+      Boolean(currentTx.transferPairId));
 
   const currentWallet = wallets.find((w) => w.id === currentTx.walletId);
   const currentWalletName = currentTx.deletedWalletName
-    ? `${currentTx.deletedWalletName} (Deleted Acc)`
+    ? `${currentTx.deletedWalletName} (Deleted)`
     : currentWallet?.name || 'Account';
   const resolvedPocketName = currentTx.deletedPocketName
-    ? `${currentTx.deletedPocketName} (Deleted Pocket)`
+    ? `${currentTx.deletedPocketName} (Deleted)`
     : currentPocketName;
 
   let fromAccountName = '';
@@ -254,10 +258,10 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     if (!toWallet && !toDeletedName) toWallet = byName(parsedToName, currentWallet?.id);
 
     fromAccountName = fromDeletedName
-      ? `${fromDeletedName} (Deleted Acc)`
+      ? `${fromDeletedName} (Deleted)`
       : fromWallet?.name || parsedFromName;
     toAccountName = toDeletedName
-      ? `${toDeletedName} (Deleted Acc)`
+      ? `${toDeletedName} (Deleted)`
       : toWallet?.name || parsedToName;
 
     const fromPocketId = isIncoming
@@ -277,10 +281,10 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     const toPocket = toPocketId ? pockets.find((p) => p.id === toPocketId) : undefined;
 
     fromPocketLabel = fromDeletedPocketName
-      ? `${fromDeletedPocketName} (Deleted Pocket)`
+      ? `${fromDeletedPocketName} (Deleted)`
       : fromPocket?.name || '';
     toPocketLabel = toDeletedPocketName
-      ? `${toDeletedPocketName} (Deleted Pocket)`
+      ? `${toDeletedPocketName} (Deleted)`
       : toPocket?.name || '';
   }
 
@@ -314,8 +318,23 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     (pairedTransferTx && pairedTransferTx.currency !== currentTx.currency)
   );
 
-  // Extract clean user notes (strip any legacy auto-generated conversion/rate strings)
+  // Extract clean user notes (strip any legacy auto-generated conversion/rate/qty strings)
   const rawNotes = currentTx.notes || '';
+  const investmentNoteParts = isInvestmentTrade
+    ? rawNotes
+        .split(/\s*•\s*/)
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0)
+    : [];
+  const investmentRateNotePart = isInvestmentTrade
+    ? investmentNoteParts.find((part) => /^Rate:\s*/i.test(part)) || ''
+    : '';
+  const investmentQtyNotePart = isInvestmentTrade
+    ? investmentNoteParts.find(
+        (part) => /^Qty:\s*/i.test(part) || /^\d[\d.,]*\s+[A-Z]{3}$/.test(part)
+      ) || ''
+    : '';
+
   const cleanDisplayNotes = (
     isTransfer
       ? rawNotes
@@ -329,7 +348,17 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
               !/^Transfer\s+(to|from)\s+/i.test(part)
           )
           .join(' • ')
-      : rawNotes
+      : isInvestmentTrade
+        ? investmentNoteParts
+            .filter(
+              (part) =>
+                !/^Converted\s+(to|from)\s+(USD|IDR)$/i.test(part) &&
+                !/^Rate:\s*/i.test(part) &&
+                !/^Qty:\s*/i.test(part) &&
+                !/^\d[\d.,]*\s+[A-Z]{3}$/.test(part)
+            )
+            .join(' • ')
+        : rawNotes
   ).trim();
 
   // Resolve cross-currency conversion rate & amounts
@@ -390,6 +419,32 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
 
   // Ambient pastel theme + distinct semantic hero circle colors aligned with REKA's palette
   const heroTheme = (() => {
+    if (isInvestmentTrade) {
+      if (isInvestmentSell) {
+        return {
+          id: 'investment_sell',
+          circleBg: '#2FA36B',
+          miniIconColor: '#1E8754',
+          amountColor: '#1E8754',
+          washTop: '#E3F8EE',
+          washMid: '#F1FBF6',
+          pillBg: '#D9F2E6',
+          pillText: '#1D6B50',
+          pillIcon: '#268C69',
+        };
+      }
+      return {
+        id: 'investment_buy',
+        circleBg: '#3B82F6',
+        miniIconColor: '#2563EB',
+        amountColor: Palette.ink,
+        washTop: '#E9F2FF',
+        washMid: '#F4F8FF',
+        pillBg: '#DCEAFF',
+        pillText: '#1E4C9A',
+        pillIcon: '#2563EB',
+      };
+    }
     if (isTransfer) {
       return {
         id: 'transfer',
@@ -442,15 +497,19 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     };
   })();
 
-  const heroPillLabel = isTransfer
-    ? isCrossCurrency
-      ? `Cross-Currency · ${fromCurrency} → ${toCurrency}`
-      : 'Account Transfer'
-    : currentTx.isLent
-      ? currentTx.type === 'income'
-        ? 'Borrowed Money'
-        : 'Lent Money'
-      : currentTx.category;
+  const heroPillLabel = isInvestmentTrade
+    ? isInvestmentSell
+      ? 'Investment Sell'
+      : 'Investment Buy'
+    : isTransfer
+      ? isCrossCurrency
+        ? `Cross-Currency · ${fromCurrency} → ${toCurrency}`
+        : 'Account Transfer'
+      : currentTx.isLent
+        ? currentTx.type === 'income'
+          ? 'Borrowed Money'
+          : 'Lent Money'
+        : currentTx.category;
 
   const statusInfo = (() => {
     if (isArchived) return { label: 'Archived', color: Palette.muted };
@@ -462,23 +521,27 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     return { label: 'Completed', color: '#1F7A54' };
   })();
 
-  const typeDisplayLabel = isTransfer
-    ? isCrossCurrency
-      ? `Cross-Currency (${fromCurrency} → ${toCurrency})`
-      : isExpense
-        ? 'Transfer Out'
-        : 'Transfer In'
-    : currentTx.isLent
-      ? currentTx.type === 'income'
-        ? 'Borrowed Money'
-        : 'Lent Money'
-      : currentTx.lentParentTxId
-        ? currentTx.type === 'expense'
-          ? 'Debt Repayment'
-          : 'Loan Repayment'
+  const typeDisplayLabel = isInvestmentTrade
+    ? isInvestmentSell
+      ? 'Sell Investment'
+      : 'Buy Investment'
+    : isTransfer
+      ? isCrossCurrency
+        ? `Cross-Currency (${fromCurrency} → ${toCurrency})`
         : isExpense
-          ? 'Expense'
-          : 'Income';
+          ? 'Transfer Out'
+          : 'Transfer In'
+      : currentTx.isLent
+        ? currentTx.type === 'income'
+          ? 'Borrowed Money'
+          : 'Lent Money'
+        : currentTx.lentParentTxId
+          ? currentTx.type === 'expense'
+            ? 'Debt Repayment'
+            : 'Loan Repayment'
+          : isExpense
+            ? 'Expense'
+            : 'Income';
 
   // Card 1: Core transaction summary rows (matches reference top card)
   const summaryRows: DetailRowItem[] = [
@@ -514,19 +577,27 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   // Card 2: Account & Merchant / Payment details (matches reference second card for non-transfer)
   const channelRows: DetailRowItem[] = [];
   if (!isTransfer) {
+    const assetDisplayName = isInvestmentTrade
+      ? currentTx.merchantName.replace(/^(Buy|Sell)\s+/i, '').trim() || currentTx.merchantName
+      : currentTx.merchantName;
+
     channelRows.push({
       key: 'merchant',
-      label: isExpense ? 'Merchant' : 'Source',
+      label: isInvestmentTrade ? 'Asset' : isExpense ? 'Merchant' : 'Source',
       content: (
         <Text style={styles.detailValue}>
-          {currentTx.merchantName}
+          {assetDisplayName}
         </Text>
       ),
     });
 
     channelRows.push({
       key: 'account',
-      label: 'Account',
+      label: isInvestmentTrade
+        ? isInvestmentSell
+          ? 'Received Into'
+          : 'Paid From'
+        : 'Account',
       content: (
         <View style={styles.detailValueInline}>
           <View style={styles.inlineIconOffset}>
@@ -552,9 +623,36 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       });
     }
 
+    if (isInvestmentTrade && investmentQtyNotePart) {
+      channelRows.push({
+        key: 'investmentQty',
+        label: 'Quantity',
+        content: (
+          <Text style={styles.detailValue}>
+            {privacyMode ? '••••••' : investmentQtyNotePart.replace(/^Qty:\s*/i, '')}
+          </Text>
+        ),
+      });
+    }
+
+    if (isInvestmentTrade && (investmentRateNotePart || resolvedExchangeRate > 0)) {
+      const rateDisplay = investmentRateNotePart
+        ? investmentRateNotePart.replace(/^Rate:\s*/i, '')
+        : `1 USD = Rp ${resolvedExchangeRate.toLocaleString('id-ID')}`;
+      channelRows.push({
+        key: 'investmentRate',
+        label: 'Exchange Rate',
+        content: (
+          <Text style={styles.detailValue}>
+            {privacyMode ? '••••••' : rateDisplay}
+          </Text>
+        ),
+      });
+    }
+
     channelRows.push({
       key: 'paymentMethod',
-      label: 'Payment Channel',
+      label: isInvestmentTrade ? 'Channel' : 'Payment Channel',
       content: (
         <View style={styles.detailValueInline}>
           <View style={styles.inlineIconOffset}>
@@ -600,15 +698,16 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     currentTx.currency
   );
 
-  const canDuplicate = !isTransfer && !currentTx.isLent && !currentTx.lentParentTxId;
+  const canDuplicate =
+    !isTransfer && !isInvestmentTrade && !currentTx.isLent && !currentTx.lentParentTxId;
   const archivedReasonText =
     currentTx.deletedWalletName ||
     currentTx.pairedDeletedWalletName ||
     pairedTransferTx?.deletedWalletName ||
     parentLentTx?.deletedWalletName ||
     hasArchivedRepaymentWallet
-      ? 'Archived • Linked to a deleted account (read-only)'
-      : 'Archived • Linked to a deleted pocket (read-only)';
+      ? 'Account deleted · View only'
+      : 'Pocket deleted · View only';
 
   const topWashHeight = 310 + insets.top;
   const gradientId = `txDetailHeroWash_${heroTheme.id}`;
@@ -689,7 +788,9 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
                 },
               ]}
             >
-              {isTransfer ? (
+              {isInvestmentTrade ? (
+                <TrendingUp size={28} color={Palette.white} strokeWidth={2.1} />
+              ) : isTransfer ? (
                 <ArrowLeftRight size={28} color={Palette.white} strokeWidth={2.1} />
               ) : isExpense ? (
                 <ArrowUp size={30} color={Palette.white} strokeWidth={2.2} />
@@ -746,7 +847,9 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
               { backgroundColor: heroTheme.pillBg },
             ]}
           >
-            {isTransfer ? (
+            {isInvestmentTrade ? (
+              <TrendingUp size={14} color={heroTheme.pillIcon} />
+            ) : isTransfer ? (
               <ArrowLeftRight size={14} color={heroTheme.pillIcon} />
             ) : currentTx.isLent ? (
               <HandCoins size={14} color={heroTheme.pillIcon} />
@@ -1230,8 +1333,30 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       >
         {isArchived ? (
           <View style={styles.archivedNoticeBox}>
-            <Lock size={14} color={Palette.muted} style={{ marginRight: 8 }} />
+            <Lock size={14} color={Palette.muted} />
             <Text style={styles.archivedNoticeText}>{archivedReasonText}</Text>
+          </View>
+        ) : isInvestmentTrade ? (
+          <View style={styles.footerActionsRow}>
+            <View style={[styles.archivedNoticeBox, { flex: 1, height: 50 }]}>
+              <TrendingUp size={14} color={Palette.muted} />
+              <Text style={styles.archivedNoticeText} numberOfLines={1}>
+                Manage holding in Portfolio
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              style={styles.deleteIconBtn}
+              onPress={() => {
+                AppHaptics.light();
+                onDelete(currentTx);
+              }}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Delete investment entry"
+            >
+              <Trash2 size={18} color={Palette.error} />
+            </TouchableOpacity>
           </View>
         ) : (
           <View style={styles.footerActionsRow}>
@@ -2067,16 +2192,18 @@ const styles = StyleSheet.create({
   archivedNoticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 46,
     backgroundColor: SOFT_SURFACE,
     borderRadius: 14,
     paddingHorizontal: 14,
-    paddingVertical: 12,
   },
   archivedNoticeText: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
+    fontWeight: '600',
     color: Palette.muted,
-    flex: 1,
     lineHeight: 17,
   },
 });

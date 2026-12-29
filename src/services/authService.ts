@@ -574,14 +574,6 @@ export async function verifyPinDetailed(enteredPin: string): Promise<PinVerifica
 }
 
 /**
- * Verify whether an entered PIN matches the stored hash.
- */
-export async function verifyPin(enteredPin: string): Promise<boolean> {
-  const result = await verifyPinDetailed(enteredPin);
-  return result.ok;
-}
-
-/**
  * Enable or disable app lock. Requires a PIN to already be set when enabling.
  */
 export async function setLockEnabled(enabled: boolean): Promise<void> {

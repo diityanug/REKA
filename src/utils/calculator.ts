@@ -131,7 +131,7 @@ export function hasMathOperator(expr: string): boolean {
  * Normalizes expression spacing while preserving the trailing space after a trailing operator
  * (e.g. "50000 + " stays "50000 + ", and "50000 +2" becomes "50000 + 2").
  */
-export function normalizeExpressionSpacing(raw: string): string {
+function normalizeExpressionSpacing(raw: string): string {
   const trimmedStart = (raw || '').replace(/^\s+/, '');
   if (!trimmedStart) return '0';
 
@@ -547,26 +547,4 @@ export function calculateNextExpressionWithCursor(
   }
 
   return { nextExpr: expr, nextRawCursor: validCursor };
-}
-
-/**
- * Quick increment presets tailored to active currency
- */
-export function getQuickPresets(
-  currency: CurrencyType
-): { label: string; amount: number }[] {
-  if (currency === 'IDR') {
-    return [
-      { label: '+10k', amount: 10000 },
-      { label: '+50k', amount: 50000 },
-      { label: '+100k', amount: 100000 },
-      { label: '+500k', amount: 500000 },
-    ];
-  }
-  return [
-    { label: '+$5', amount: 5 },
-    { label: '+$10', amount: 10 },
-    { label: '+$25', amount: 25 },
-    { label: '+$50', amount: 50 },
-  ];
 }

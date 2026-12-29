@@ -84,7 +84,6 @@ interface SettingsModalProps {
   isLockEnabled?: boolean;
   isBiometricsEnabled?: boolean;
   biometricType?: BiometricType;
-  hasPin?: boolean;
   onToggleLock?: () => void;
   onChangePin?: () => void;
   onToggleBiometrics?: () => void;
@@ -98,10 +97,10 @@ const ToggleSwitch: React.FC<{ value: boolean }> = ({ value }) => {
   const [anim] = useState(() => new Animated.Value(value ? 1 : 0));
 
   useEffect(() => {
-    Animated.spring(anim, {
+    Animated.timing(anim, {
       toValue: value ? 1 : 0,
-      speed: 22,
-      bounciness: 6,
+      duration: 180,
+      easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start();
   }, [value, anim]);
@@ -167,7 +166,7 @@ const PRIVACY_SECTIONS: PrivacySection[] = [
       {
         key: 'fx',
         title: 'Exchange rate updates',
-        body: 'REKA fetches public USD/IDR reference rates to display multi-currency totals. No personal, account, or device information is sent.',
+        body: 'REKA fetches public exchange rates for Portfolio foreign currencies and USD investment conversions. No personal, account, or device information is sent.',
       },
     ],
   },
@@ -456,7 +455,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Keyboard.dismiss();
     showAlert(
       'Load Dummy Test Data',
-      'Replace current local data with 6 months of realistic test data (IDR & USD accounts, pockets, categories, budgets, transfers, loans, and archived deleted-account cases)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
+      'Replace current local data with 6 months of full-unit test data (all 6 account types, pockets, investments, foreign currencies, itemized receipts, transfers, loans, routines, budgets, and archived accounts)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -469,7 +468,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               AppHaptics.success();
               showAlert(
                 'Dummy Data Loaded',
-                'Sample data is ready to test across Overview, Accounts, History, and Analytics.',
+                'All-units sample data is ready across Home, Tracker, and Portfolio.',
                 [{ text: 'OK', onPress: () => onClose() }],
                 'success'
               );
@@ -1092,7 +1091,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </View>
                   <View style={styles.rowTextCol}>
                     <Text style={styles.rowTitle}>Load Dummy Test Data</Text>
-                    <Text style={styles.rowSubtitle}>6-month multi-currency sample set</Text>
+                    <Text style={styles.rowSubtitle}>6-month sample set across accounts</Text>
                   </View>
                   {seedingDummy ? (
                     <ActivityIndicator size="small" color={Palette.primary} />

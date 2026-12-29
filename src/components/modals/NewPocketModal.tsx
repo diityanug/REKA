@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import {
   View,
   Text,
+  Pressable,
   TouchableOpacity,
   ScrollView,
   StyleSheet,
@@ -11,11 +12,16 @@ import {
 } from 'react-native';
 import { StableTextInput } from '../StableTextInput';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Plus } from 'lucide-react-native';
+import { ChevronRight } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { Wallet, CurrencyType } from '../../types';
 import { POCKET_PRESETS } from '../../constants/presets';
-import { formatCurrency, parseAmount } from '../../utils/formatters';
+import {
+  formatCurrency,
+  formatCurrencyNumberForInput,
+  parseAmount,
+  roundCurrencyAmount,
+} from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
@@ -30,6 +36,7 @@ import {
   getIconDisplayName,
 } from '../CategoryIcon';
 import { BottomSheetModal } from '../BottomSheetModal';
+import { AnimatedDisclosure, AnimatedChevron } from '../MotionPrimitives';
 import { AmountInputModal } from './AmountInputModal';
 
 export type PocketIconCategory = IconCategoryGroup;
@@ -83,18 +90,24 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardHeight() > 0;
   const { width: screenWidth } = useWindowDimensions();
-  const [gridWidth, setGridWidth] = useState<number>(() => Math.max(screenWidth - 40 - 20, 260));
+  const [gridWidth, setGridWidth] = useState<number>(() => Math.max(screenWidth - 40 - 32 - 20, 240));
   const [amountModalType, setAmountModalType] = useState<'balance' | 'target' | null>(null);
   const activeModalType = useLastDefined(amountModalType);
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>('all');
+  const [iconPickerOpen, setIconPickerOpen] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
 
   useSyncOnChange([visible], () => {
     setAmountModalType(null);
     setSelectedGroupKey('all');
+    setIconPickerOpen(false);
     setSaving(false);
   });
+
   const selectedWallet = wallets.find((w) => w.id === selectedWalletId);
+  const selectedWalletName =
+    selectedWallet?.name?.trim() ||
+    (selectedWallet?.type ? `${selectedWallet.type} Account` : 'Selected Account');
   const effectiveAvailableAmount =
     useLastDefined(!saving && visible ? availableAmount : null) ?? availableAmount;
 
@@ -115,8 +128,8 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
   }, [displayedIcons]);
 
   const cellWidth = useMemo(() => {
-    const baseW = Math.max(gridWidth, 260);
-    return Math.max(Math.floor((baseW - 5 * 8) / 6), 36);
+    const baseW = Math.max(gridWidth, 240);
+    return Math.max(Math.floor((baseW - 5 * 8) / 6), 34);
   }, [gridWidth]);
 
   // Warn before submit; the hook still validates on its own (use USD epsilon for IEEE-754 drift).
@@ -124,6 +137,23 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
   const availableEps = currency === 'USD' ? 0.001 : 0;
   const exceedsAvailable =
     !!balance && !isNaN(allocatedValue) && allocatedValue > effectiveAvailableAmount + availableEps;
+
+  const handleQuickPercent = (pct: number) => {
+    if (effectiveAvailableAmount <= 0) {
+      AppHaptics.error();
+      return;
+    }
+    const targetVal =
+      pct >= 1
+        ? effectiveAvailableAmount
+        : roundCurrencyAmount(effectiveAvailableAmount * pct, currency);
+    if (targetVal <= 0) {
+      AppHaptics.error();
+      return;
+    }
+    AppHaptics.selection();
+    onChangeBalance(formatCurrencyNumberForInput(targetVal, currency));
+  };
 
   const canSubmit =
     !saving &&
@@ -142,355 +172,444 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
     }
   };
 
+  const parsedTarget = target ? parseAmount(target, currency) : 0;
+  const hasTarget = Number.isFinite(parsedTarget) && parsedTarget > 0;
+
   return (
     <BottomSheetModal
       visible={visible}
       onClose={onClose}
       fullPage={true}
+      sheetStyle={styles.sheetCanvas}
     >
       <ModalHeader
         title="New Pocket"
-        subtitle={
-          selectedWallet
-            ? `Inside ${selectedWallet.name?.trim() || (selectedWallet.type ? `${selectedWallet.type} Account` : 'Account')}`
-            : 'Allocate funds for specific goals'
-        }
+        subtitle={`Inside ${selectedWalletName}`}
         onClose={onClose}
         leadingIcon="close"
       />
 
-          <KeyboardSafeContainer extraBottomSpace={16}>
-              <Text style={styles.inputLabel}>
-                Account
-              </Text>
-              <View style={styles.targetAccountCard}>
-                <View style={styles.targetAccountLeft}>
-                  <View
-                    style={[
-                      styles.targetAccountColorDot,
-                      { backgroundColor: selectedWallet?.color || Palette.primary },
-                    ]}
-                  />
-                  <Text style={styles.targetAccountName} numberOfLines={1}>
-                    {selectedWallet?.name?.trim() || (selectedWallet?.type ? `${selectedWallet.type} Account` : 'Selected Account')}
-                  </Text>
-                </View>
-                <View style={styles.targetAccountBadge}>
-                  <Text style={styles.targetAccountBadgeText}>
-                    {selectedWallet?.currency || currency}
-                  </Text>
-                </View>
-              </View>
+      <KeyboardSafeContainer
+        style={styles.container}
+        contentContainerStyle={styles.scrollContent}
+        extraBottomSpace={24}
+      >
+        {/* 1. Centered Frameless Starting Allocation Hero (1:1 Transfer & AdjustPocket Style) */}
+        <View style={styles.amountHeroStage}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.heroIconAvatar,
+              pressed && styles.heroIconAvatarPressed,
+            ]}
+            onPress={() => {
+              AppHaptics.selection();
+              Keyboard.dismiss();
+              setIconPickerOpen((prev) => !prev);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`Pocket icon ${getIconDisplayName(icon)}. Tap to change icon`}
+          >
+            <CategoryIcon name={icon} size={24} color={Palette.primary} />
+          </Pressable>
 
-              <Text style={[styles.inputLabel, { marginTop: 14 }]}>
-                Pocket Name <Text style={styles.requiredStar}>*</Text>
-              </Text>
-              <StableTextInput
-                style={styles.textInputBox}
-                placeholder="e.g. Emergency Fund, Trip"
-                placeholderTextColor={Palette.mutedSoft}
-                value={name}
-                onChangeText={onChangeName}
-                returnKeyType="done"
-                onSubmitEditing={Keyboard.dismiss}
-                maxLength={30}
-              />
+          <Text style={styles.amountHeroEyebrow}>STARTING ALLOCATION</Text>
 
-              <View style={styles.chipsRow}>
-                {POCKET_PRESETS.map((preset) => (
-                  <TouchableOpacity
-                    key={preset}
-                    style={[
-                      styles.presetChip,
-                      name === preset && styles.presetChipActive,
-                    ]}
-                    onPress={() => {
-                      AppHaptics.selection();
-                      onChangeName(preset);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Pocket preset ${preset}`}
-                    accessibilityState={{ selected: name === preset }}
-                  >
-                    <Text
-                      style={[
-                        styles.presetChipText,
-                        name === preset && styles.presetChipTextActive,
-                      ]}
-                    >
-                      {preset}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+          <TouchableOpacity
+            style={styles.amountHeroTrigger}
+            onPress={() => {
+              AppHaptics.light();
+              Keyboard.dismiss();
+              setAmountModalType('balance');
+            }}
+            activeOpacity={0.75}
+            accessibilityRole="button"
+            accessibilityLabel={
+              privacyMode
+                ? 'Allocated balance, hidden in privacy mode'
+                : `Allocated balance, ${balance || '0'} ${currency}`
+            }
+          >
+            <Text style={styles.amountHeroCurrency}>
+              {currency === 'IDR' ? 'Rp' : '$'}
+            </Text>
+            <Text
+              style={[
+                styles.amountHeroValue,
+                !balance && styles.amountHeroPlaceholder,
+                exceedsAvailable && styles.amountHeroError,
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.55}
+            >
+              {!balance
+                ? currency === 'IDR'
+                  ? '0'
+                  : '0.00'
+                : privacyMode
+                  ? '••••••'
+                  : balance}
+            </Text>
+          </TouchableOpacity>
 
-              <Text style={[styles.inputLabel, { marginTop: 14 }]}>
-                Allocated Balance
-              </Text>
-              <TouchableOpacity
-                style={styles.amountPickerBox}
-                onPress={() => {
-                  AppHaptics.light();
-                  Keyboard.dismiss();
-                  setAmountModalType('balance');
-                }}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  privacyMode
-                    ? `Allocated balance, hidden in privacy mode`
-                    : `Allocated balance, ${balance || '0'} ${currency}`
-                }
-              >
-                <View style={styles.amountPrefixTag}>
-                  <Text style={styles.amountPrefixTagText}>
-                    {currency === 'IDR' ? 'Rp' : '$'}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    styles.amountPickerValue,
-                    !balance && styles.amountPickerPlaceholder,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {!balance
-                    ? currency === 'IDR'
-                      ? '0'
-                      : '0.00'
-                    : privacyMode
-                      ? '••••'
-                      : balance}
-                </Text>
-              </TouchableOpacity>
+          <Text
+            style={[
+              styles.availableHintText,
+              exceedsAvailable && styles.availableHintError,
+            ]}
+            numberOfLines={1}
+          >
+            {exceedsAvailable
+              ? `Exceeds available (${formatCurrency(effectiveAvailableAmount, currency, privacyMode)})`
+              : `Available in ${selectedWalletName} · ${formatCurrency(effectiveAvailableAmount, currency, privacyMode)}`}
+          </Text>
 
-              {/* The legal allocation ceiling, shown before submit */}
-              <Text style={styles.availableHint}>
-                Available to allocate: {formatCurrency(effectiveAvailableAmount, currency, privacyMode)}
-              </Text>
-              <View style={styles.inlineErrorSlot}>
-                {exceedsAvailable ? (
-                  <Text style={styles.inlineError} numberOfLines={1}>
-                    More than the available unallocated funds.
+          {/* Minimal Inline Quick-Percentage Links (25% | 50% | All) */}
+          <View style={styles.quickPercentRow}>
+            {(
+              [
+                { pct: 0.25, label: '25%', a11y: 'Allocate 25 percent of available balance' },
+                { pct: 0.5, label: '50%', a11y: 'Allocate 50 percent of available balance' },
+                { pct: 1.0, label: 'All', a11y: 'Allocate all available balance' },
+              ] as const
+            ).map((item, idx) => (
+              <React.Fragment key={item.label}>
+                {idx > 0 ? (
+                  <Text style={styles.quickPercentSep} accessibilityElementsHidden>
+                    |
                   </Text>
                 ) : null}
-              </View>
-
-              <Text style={[styles.inputLabel, { marginTop: 6 }]}>
-                Target Goal
-              </Text>
-              <TouchableOpacity
-                style={styles.amountPickerBox}
-                onPress={() => {
-                  AppHaptics.light();
-                  Keyboard.dismiss();
-                  setAmountModalType('target');
-                }}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel={
-                  privacyMode
-                    ? 'Target goal, hidden in privacy mode'
-                    : `Target goal, ${target || 'none'} ${currency}`
-                }
-              >
-                <View style={styles.amountPrefixTag}>
-                  <Text style={styles.amountPrefixTagText}>
-                    {currency === 'IDR' ? 'Rp' : '$'}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    styles.amountPickerValue,
-                    !target && styles.amountPickerPlaceholder,
-                  ]}
-                  numberOfLines={1}
-                >
-                  {!target
-                    ? currency === 'IDR'
-                      ? '0 (no target)'
-                      : '0.00 (no target)'
-                    : privacyMode
-                      ? '••••'
-                      : target}
-                </Text>
-              </TouchableOpacity>
-
-              <View style={styles.iconSectionHeader}>
-                <Text style={styles.inputLabel}>
-                  Pocket Icon <Text style={styles.requiredStar}>*</Text>
-                </Text>
-                <Text style={styles.iconCountTag}>
-                  {displayedIcons.length} available
-                </Text>
-              </View>
-
-              {/* Selected Icon Detail Card */}
-              <View style={styles.selectedIconCard}>
-                <View style={styles.selectedIconBadge}>
-                  <CategoryIcon name={icon} size={22} color={Palette.white} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.selectedIconName}>{getIconDisplayName(icon)}</Text>
-                  <Text style={styles.selectedIconCategory}>
-                    Category: {getCategoryForIcon(icon)}
-                  </Text>
-                </View>
-              </View>
-
-              {/* Category Filter Chips */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-                style={styles.categoryChipsScroll}
-                contentContainerStyle={styles.categoryChipsContent}
-              >
                 <TouchableOpacity
                   style={[
-                    styles.categoryFilterChip,
-                    selectedGroupKey === 'all' && styles.categoryFilterChipActive,
+                    styles.quickPercentLink,
+                    effectiveAvailableAmount <= 0 && styles.quickPercentDimmed,
+                  ]}
+                  onPress={() => handleQuickPercent(item.pct)}
+                  disabled={effectiveAvailableAmount <= 0}
+                  activeOpacity={0.65}
+                  hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.a11y}
+                  accessibilityState={{ disabled: effectiveAvailableAmount <= 0 }}
+                >
+                  <Text style={styles.quickPercentText}>{item.label}</Text>
+                </TouchableOpacity>
+              </React.Fragment>
+            ))}
+          </View>
+        </View>
+
+        {/* 2. Unified Warm-White Pocket Details Card (Grouped Form) */}
+        <View style={styles.detailsCard}>
+          <Text style={styles.fieldLabel}>
+            Pocket Name <Text style={styles.requiredStar}>*</Text>
+          </Text>
+          <StableTextInput
+            style={styles.textInput}
+            placeholder="e.g. Emergency Fund, Trip, Tax"
+            placeholderTextColor={Palette.mutedSoft}
+            value={name}
+            onChangeText={onChangeName}
+            returnKeyType="done"
+            onSubmitEditing={Keyboard.dismiss}
+            maxLength={30}
+          />
+
+          {/* Compact Single-Line Horizontal Presets Strip */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.chipsRow}
+          >
+            {POCKET_PRESETS.map((preset) => {
+              const selected = name === preset;
+              return (
+                <Pressable
+                  key={preset}
+                  style={({ pressed }) => [
+                    styles.presetChip,
+                    selected && styles.presetChipActive,
+                    pressed && !selected && styles.presetChipPressed,
                   ]}
                   onPress={() => {
                     AppHaptics.selection();
-                    setSelectedGroupKey('all');
+                    onChangeName(preset);
                   }}
-                  activeOpacity={0.7}
+                  hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Pocket preset ${preset}`}
+                  accessibilityState={{ selected }}
                 >
                   <Text
                     style={[
-                      styles.categoryFilterChipText,
-                      selectedGroupKey === 'all' && styles.categoryFilterChipTextActive,
+                      styles.presetChipText,
+                      selected && styles.presetChipTextActive,
                     ]}
                   >
-                    All
+                    {preset}
                   </Text>
-                </TouchableOpacity>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
 
-                {POCKET_ICON_CATEGORIES.map((cat) => {
-                  const isCatActive = selectedGroupKey === cat.key;
-                  return (
-                    <TouchableOpacity
-                      key={cat.key}
-                      style={[
-                        styles.categoryFilterChip,
-                        isCatActive && styles.categoryFilterChipActive,
-                      ]}
-                      onPress={() => {
-                        AppHaptics.selection();
-                        setSelectedGroupKey(cat.key);
-                      }}
-                      activeOpacity={0.7}
-                    >
-                      <Text
-                        style={[
-                          styles.categoryFilterChipText,
-                          isCatActive && styles.categoryFilterChipTextActive,
-                        ]}
-                      >
-                        {cat.name}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
+          <View style={styles.cardDivider} />
 
-              {/* Icon Grid Box (6 Columns per Row, Filling Width) */}
-              <View
-                style={styles.iconScrollBox}
-                onLayout={(e) => {
-                  const w = Math.round(e.nativeEvent.layout.width - 20);
-                  if (w > 0 && Math.abs(w - gridWidth) > 1) {
-                    setGridWidth(w);
-                  }
-                }}
+          {/* Clean Target Goal Row (Zero clunky gray Rp box) */}
+          <Pressable
+            style={({ pressed }) => [
+              styles.inlineActionRow,
+              pressed && styles.inlineActionRowPressed,
+            ]}
+            onPress={() => {
+              AppHaptics.light();
+              Keyboard.dismiss();
+              setAmountModalType('target');
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={
+              privacyMode
+                ? 'Target goal, hidden in privacy mode'
+                : `Target goal, ${hasTarget ? formatCurrency(parsedTarget, currency, false) : 'none'}`
+            }
+          >
+            <View style={styles.inlineActionLeft}>
+              <Text style={styles.inlineActionTitle}>Target Goal</Text>
+              <Text style={styles.inlineActionSub}>Optional savings milestone</Text>
+            </View>
+            <View style={styles.inlineActionRight}>
+              <Text
+                style={[
+                  styles.inlineActionValue,
+                  !hasTarget && styles.inlineActionValueMuted,
+                ]}
+                numberOfLines={1}
               >
-                <ScrollView
-                  style={styles.iconScrollView}
-                  contentContainerStyle={styles.iconGridContent}
-                  nestedScrollEnabled={true}
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                >
-                  {iconRows.map((row, rowIndex) => (
-                    <View key={`row-${rowIndex}`} style={styles.iconRow}>
-                      {row.map((ic) => {
-                        const active = icon === ic;
-                        return (
-                          <TouchableOpacity
-                            key={ic}
-                            style={[
-                              styles.iconCell,
-                              { width: cellWidth, height: cellWidth },
-                              active && styles.iconCellActive,
-                            ]}
-                            onPress={() => {
-                              AppHaptics.selection();
-                              onChangeIcon(ic);
-                            }}
-                            activeOpacity={0.7}
-                            accessibilityRole="button"
-                            accessibilityLabel={`${ic}, ${getCategoryForIcon(ic)}`}
-                            accessibilityState={{ selected: active }}
-                          >
-                            <CategoryIcon
-                              name={ic}
-                              size={Math.min(22, Math.floor(cellWidth * 0.48))}
-                              color={active ? Palette.white : Palette.ink}
-                            />
-                          </TouchableOpacity>
-                        );
-                      })}
-                      {row.length < 6 &&
-                        Array.from({ length: 6 - row.length }).map((_, i) => (
-                          <View
-                            key={`placeholder-${i}`}
-                            style={{ width: cellWidth, height: cellWidth }}
-                          />
-                        ))}
-                    </View>
-                  ))}
-                </ScrollView>
-              </View>
-            </KeyboardSafeContainer>
+                {hasTarget
+                  ? formatCurrency(parsedTarget, currency, privacyMode)
+                  : 'None'}
+              </Text>
+              <ChevronRight size={16} color={Palette.mutedSoft} />
+            </View>
+          </Pressable>
+        </View>
 
-            {!isKeyboardVisible && (
-              <View style={[styles.stickyFooter, { paddingBottom: Math.max(insets.bottom, 14) }]}>
-                <TouchableOpacity
-                  style={[styles.confirmBtn, !canSubmit && { opacity: 0.5 }]}
-                  onPress={submit}
-                  disabled={!canSubmit}
-                  activeOpacity={0.85}
-                  accessibilityRole="button"
-                  accessibilityLabel="Save pocket"
-                  accessibilityState={{ disabled: !canSubmit, busy: saving }}
-                >
-                  {saving ? (
-                    <>
-                      <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
-                      <Text style={styles.confirmBtnText}>Saving...</Text>
-                    </>
-                  ) : (
-                    <>
-                      <Plus size={18} color={Palette.white} style={{ marginRight: 8 }} />
-                      <Text style={styles.confirmBtnText}>Save Pocket</Text>
-                    </>
-                  )}
-                </TouchableOpacity>
+        {/* 3. Progressive Disclosure Card: Pocket Icon Picker */}
+        <View style={styles.disclosureCard}>
+          <Pressable
+            style={({ pressed }) => [
+              styles.disclosureRow,
+              pressed && styles.disclosureRowPressed,
+            ]}
+            onPress={() => {
+              AppHaptics.selection();
+              Keyboard.dismiss();
+              setIconPickerOpen((prev) => !prev);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel={`Pocket icon, ${getIconDisplayName(icon)}`}
+            accessibilityState={{ expanded: iconPickerOpen }}
+          >
+            <View style={styles.disclosureLeft}>
+              <View style={styles.disclosureIconBadge}>
+                <CategoryIcon name={icon} size={18} color={Palette.primary} />
               </View>
+              <View style={styles.disclosureTextCol}>
+                <Text style={styles.disclosureTitle}>Pocket Icon</Text>
+                <Text style={styles.disclosureSubtitle} numberOfLines={1}>
+                  {getIconDisplayName(icon)} · {getCategoryForIcon(icon)}
+                </Text>
+              </View>
+            </View>
+            <AnimatedChevron open={iconPickerOpen} size={18} color={Palette.muted} />
+          </Pressable>
+
+          {iconPickerOpen ? (
+            <AnimatedDisclosure>
+              <View style={styles.disclosureBody}>
+                {/* Flat Tonal Category Filter Chips */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  style={styles.categoryChipsScroll}
+                  contentContainerStyle={styles.categoryChipsContent}
+                >
+                  <Pressable
+                    style={[
+                      styles.categoryFilterChip,
+                      selectedGroupKey === 'all' && styles.categoryFilterChipActive,
+                    ]}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      setSelectedGroupKey('all');
+                    }}
+                  >
+                    <Text
+                      style={[
+                        styles.categoryFilterChipText,
+                        selectedGroupKey === 'all' && styles.categoryFilterChipTextActive,
+                      ]}
+                    >
+                      All ({AVAILABLE_ICONS.length})
+                    </Text>
+                  </Pressable>
+
+                  {POCKET_ICON_CATEGORIES.map((cat) => {
+                    const isCatActive = selectedGroupKey === cat.key;
+                    return (
+                      <Pressable
+                        key={cat.key}
+                        style={[
+                          styles.categoryFilterChip,
+                          isCatActive && styles.categoryFilterChipActive,
+                        ]}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          setSelectedGroupKey(cat.key);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.categoryFilterChipText,
+                            isCatActive && styles.categoryFilterChipTextActive,
+                          ]}
+                        >
+                          {cat.name}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+
+                {/* Clipped Fixed-Height 6-Column Icon Grid */}
+                <View
+                  style={styles.iconScrollBox}
+                  onLayout={(e) => {
+                    const w = Math.round(e.nativeEvent.layout.width - 16);
+                    if (w > 0 && Math.abs(w - gridWidth) > 1) {
+                      setGridWidth(w);
+                    }
+                  }}
+                >
+                  <ScrollView
+                    style={styles.iconScrollView}
+                    contentContainerStyle={styles.iconGridContent}
+                    nestedScrollEnabled={true}
+                    keyboardShouldPersistTaps="handled"
+                    showsVerticalScrollIndicator={false}
+                  >
+                    {iconRows.map((row, rowIndex) => (
+                      <View key={`row-${rowIndex}`} style={styles.iconRow}>
+                        {row.map((ic) => {
+                          const active = icon === ic;
+                          return (
+                            <Pressable
+                              key={ic}
+                              style={({ pressed }) => [
+                                styles.iconCell,
+                                { width: cellWidth, height: cellWidth },
+                                active && styles.iconCellActive,
+                                pressed && !active && styles.iconCellPressed,
+                              ]}
+                              onPress={() => {
+                                AppHaptics.selection();
+                                onChangeIcon(ic);
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={`${getIconDisplayName(ic)}, ${getCategoryForIcon(ic)}`}
+                              accessibilityState={{ selected: active }}
+                            >
+                              <CategoryIcon
+                                name={ic}
+                                size={Math.min(20, Math.floor(cellWidth * 0.46))}
+                                color={active ? Palette.white : Palette.ink}
+                              />
+                            </Pressable>
+                          );
+                        })}
+                        {row.length < 6 &&
+                          Array.from({ length: 6 - row.length }).map((_, i) => (
+                            <View
+                              key={`placeholder-${i}`}
+                              style={{ width: cellWidth, height: cellWidth }}
+                            />
+                          ))}
+                      </View>
+                    ))}
+                  </ScrollView>
+                </View>
+              </View>
+            </AnimatedDisclosure>
+          ) : null}
+        </View>
+      </KeyboardSafeContainer>
+
+      {!isKeyboardVisible && (
+        <View style={[styles.stickyFooter, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+          <TouchableOpacity
+            style={[styles.confirmBtn, !canSubmit && styles.confirmBtnDisabled]}
+            onPress={submit}
+            disabled={!canSubmit}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="Create pocket"
+            accessibilityState={{ disabled: !canSubmit, busy: saving }}
+          >
+            {saving ? (
+              <>
+                <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
+                <Text style={styles.confirmBtnText}>Saving...</Text>
+              </>
+            ) : (
+              <Text
+                style={[
+                  styles.confirmBtnText,
+                  !canSubmit && styles.confirmBtnTextDisabled,
+                ]}
+              >
+                Create Pocket
+              </Text>
             )}
+          </TouchableOpacity>
+        </View>
+      )}
 
       <AmountInputModal
         visible={!!amountModalType}
-        title={activeModalType === 'balance' ? 'Set Allocated Balance' : 'Set Target Goal'}
+        title={activeModalType === 'balance' ? 'Starting Allocation' : 'Target Goal'}
         subtitle={
           activeModalType === 'balance'
-            ? `Allocated from ${selectedWallet?.name?.trim() || (selectedWallet?.type ? `${selectedWallet.type} Account` : 'Account')}`
-            : 'Savings goal target'
+            ? `From ${selectedWalletName} Main`
+            : 'Enter 0 for no target'
         }
         initialAmount={activeModalType === 'balance' ? balance : target}
+        privacyMode={privacyMode}
         currency={currency}
         allowZero
+        validateAmount={
+          activeModalType === 'balance'
+            ? (num) => {
+                if (num > effectiveAvailableAmount + availableEps) {
+                  return {
+                    blocked: true,
+                    message: `Exceeds available (${formatCurrency(effectiveAvailableAmount, currency, privacyMode)})`,
+                  };
+                }
+                return null;
+              }
+            : undefined
+        }
+        renderLiveMeta={
+          activeModalType === 'balance'
+            ? () => (
+                <Text style={styles.calcAvailHint} numberOfLines={1}>
+                  Available {formatCurrency(effectiveAvailableAmount, currency, privacyMode)}
+                </Text>
+              )
+            : undefined
+        }
         onConfirm={(formatted) => {
           if (amountModalType === 'balance') {
             onChangeBalance(formatted);
@@ -506,154 +625,281 @@ export const NewPocketModal: React.FC<NewPocketModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  inputLabel: {
+  sheetCanvas: {
+    backgroundColor: Palette.canvas,
+  },
+  container: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingHorizontal: 20,
+    paddingTop: 6,
+    paddingBottom: 24,
+  },
+
+  /* ── 1. Centered Hero Allocation Stage ───────────────────────────────── */
+  amountHeroStage: {
+    alignItems: 'center',
+    paddingTop: 8,
+    paddingBottom: 20,
+  },
+  heroIconAvatar: {
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: Palette.tintExpense,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  heroIconAvatarPressed: {
+    backgroundColor: '#F3DDD4',
+  },
+  amountHeroEyebrow: {
+    ...Typography.caption,
+    fontSize: 11,
+    fontWeight: '600',
+    color: Palette.muted,
+    letterSpacing: 0.9,
+    marginBottom: 6,
+  },
+  amountHeroTrigger: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 2,
+    maxWidth: '100%',
+  },
+  amountHeroCurrency: {
+    ...Typography.mono,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: '700',
+    color: Palette.muted,
+    includeFontPadding: false,
+  },
+  amountHeroValue: {
+    ...Typography.display,
+    fontSize: 38,
+    lineHeight: 44,
+    fontWeight: '700',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+    flexShrink: 1,
+  },
+  amountHeroPlaceholder: {
+    color: Palette.mutedSoft,
+    fontWeight: '600',
+  },
+  amountHeroError: {
+    color: Palette.error,
+  },
+  availableHintText: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
+    marginTop: 6,
+    textAlign: 'center',
+  },
+  availableHintError: {
+    color: Palette.error,
+    fontWeight: '600',
+  },
+  quickPercentRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 14,
+    marginTop: 12,
+  },
+  quickPercentLink: {
+    paddingVertical: 4,
+    paddingHorizontal: 4,
+  },
+  quickPercentDimmed: {
+    opacity: 0.4,
+  },
+  quickPercentText: {
+    ...Typography.caption,
+    fontSize: 13,
+    fontWeight: '600',
+    color: Palette.primary,
+  },
+  quickPercentSep: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.hairline,
+  },
+
+  /* ── 2. Unified Warm-White Pocket Details Card ───────────────────────── */
+  detailsCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    padding: 16,
+    marginBottom: 14,
+  },
+  fieldLabel: {
     ...Typography.caption,
     fontSize: 12,
     fontWeight: '600',
-    color: Palette.ink,
-    marginBottom: 5,
+    color: Palette.muted,
+    marginBottom: 6,
   },
   requiredStar: {
     color: Palette.primary,
     fontWeight: '700',
   },
-  textInputBox: {
-    ...Typography.body,
-    fontSize: 14,
-    backgroundColor: Palette.white,
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+  textInput: {
+    backgroundColor: Palette.canvas,
     borderWidth: 1,
     borderColor: Palette.hairline,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    ...Typography.body,
+    fontSize: 14.5,
     color: Palette.ink,
   },
   chipsRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    marginTop: 6,
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 10,
+    paddingVertical: 2,
   },
   presetChip: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+  },
+  presetChipPressed: {
+    backgroundColor: Palette.surfaceCreamStrong,
   },
   presetChipActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
+    backgroundColor: Palette.ink,
   },
   presetChipText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '500',
-    color: Palette.ink,
+    fontWeight: '600',
+    color: Palette.bodyStrong,
   },
   presetChipTextActive: {
     color: Palette.white,
   },
-  availableHint: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-    marginTop: 6,
+  cardDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginVertical: 14,
   },
-  inlineErrorSlot: {
-    height: 18,
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  inlineError: {
-    ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '500',
-    color: Palette.error,
-  },
-  targetAccountCard: {
+  inlineActionRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    paddingVertical: 4,
+    marginHorizontal: -4,
+    paddingHorizontal: 4,
+    borderRadius: 10,
   },
-  targetAccountLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+  inlineActionRowPressed: {
+    backgroundColor: 'rgba(20, 20, 19, 0.035)',
+  },
+  inlineActionLeft: {
     flex: 1,
+    marginRight: 12,
   },
-  targetAccountColorDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-  },
-  targetAccountName: {
-    ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
-    color: Palette.ink,
-  },
-  targetAccountBadge: {
-    backgroundColor: Palette.white,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-  },
-  targetAccountBadgeText: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '700',
-    color: Palette.muted,
-  },
-  iconSectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 14,
-    marginBottom: 6,
-  },
-  iconCountTag: {
-    ...Typography.caption,
-    fontSize: 11,
-    color: Palette.muted,
-  },
-  selectedIconCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 14,
-    padding: 10,
-    marginBottom: 10,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-  },
-  selectedIconBadge: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: Palette.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  selectedIconName: {
+  inlineActionTitle: {
     ...Typography.body,
     fontSize: 14,
-    fontWeight: '700',
+    fontWeight: '600',
     color: Palette.ink,
+    lineHeight: 18,
   },
-  selectedIconCategory: {
+  inlineActionSub: {
     ...Typography.caption,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.muted,
     marginTop: 1,
+  },
+  inlineActionRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: '52%',
+  },
+  inlineActionValue: {
+    ...Typography.mono,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  inlineActionValueMuted: {
+    color: Palette.mutedSoft,
+    fontWeight: '500',
+  },
+
+  /* ── 3. Progressive Disclosure Card: Pocket Icon Picker ──────────────── */
+  disclosureCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    overflow: 'hidden',
+    marginBottom: 14,
+  },
+  disclosureRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  disclosureRowPressed: {
+    backgroundColor: 'rgba(20, 20, 19, 0.035)',
+  },
+  disclosureLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flex: 1,
+    marginRight: 10,
+  },
+  disclosureIconBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: Palette.tintExpense,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  disclosureTextCol: {
+    flex: 1,
+  },
+  disclosureTitle: {
+    ...Typography.body,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+    lineHeight: 18,
+  },
+  disclosureSubtitle: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
+    marginTop: 1,
+  },
+  disclosureBody: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 14,
   },
   categoryChipsScroll: {
     marginBottom: 10,
@@ -662,16 +908,13 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   categoryFilterChip: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 11,
     paddingVertical: 6,
     borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
   },
   categoryFilterChipActive: {
-    backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
+    backgroundColor: Palette.ink,
   },
   categoryFilterChipText: {
     ...Typography.caption,
@@ -683,14 +926,11 @@ const styles = StyleSheet.create({
     color: Palette.white,
   },
   iconScrollBox: {
-    height: 240,
-    maxHeight: 280,
-    backgroundColor: Palette.surfaceSoft,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    padding: 10,
-    marginBottom: 10,
+    height: 210,
+    backgroundColor: Palette.canvas,
+    borderRadius: 14,
+    padding: 8,
+    overflow: 'hidden',
   },
   iconScrollView: {
     flex: 1,
@@ -705,72 +945,49 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   iconCell: {
-    borderRadius: 12,
+    borderRadius: 11,
     backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  iconCellPressed: {
+    backgroundColor: Palette.surfaceSoft,
+  },
   iconCellActive: {
     backgroundColor: Palette.primary,
-    borderColor: Palette.primary,
   },
+  calcAvailHint: {
+    ...Typography.caption,
+    fontSize: 12,
+    color: Palette.muted,
+  },
+
+  /* ── 4. Sticky Bottom Footer ─────────────────────────────────────────── */
   stickyFooter: {
     paddingHorizontal: 20,
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
-    backgroundColor: Palette.white,
+    backgroundColor: Palette.canvas,
   },
   confirmBtn: {
+    height: 52,
+    borderRadius: 14,
+    backgroundColor: Palette.primary,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: Palette.primary,
-    paddingVertical: 13,
-    borderRadius: 14,
+  },
+  confirmBtnDisabled: {
+    backgroundColor: Palette.primaryDisabled,
   },
   confirmBtnText: {
     ...Typography.body,
     fontSize: 15,
-    fontWeight: '600',
+    fontWeight: '700',
     color: Palette.white,
   },
-  amountPickerBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: Palette.white,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-  },
-  amountPrefixTag: {
-    width: 44,
-    backgroundColor: Palette.surfaceSoft,
-    paddingVertical: 5,
-    borderRadius: 8,
-    marginRight: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  amountPrefixTagText: {
-    ...Typography.body,
-    fontWeight: '700',
-    color: Palette.ink,
-    fontSize: 14,
-  },
-  amountPickerValue: {
-    ...Typography.body,
-    fontWeight: '600',
-    color: Palette.ink,
-    fontSize: 16,
-    flex: 1,
-  },
-  amountPickerPlaceholder: {
-    color: Palette.mutedSoft,
-    fontWeight: '400',
+  confirmBtnTextDisabled: {
+    color: Palette.muted,
   },
 });
