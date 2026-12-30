@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Keyboard,
   StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
   View,
@@ -13,6 +14,7 @@ import {
   ArrowUpRight,
   Banknote,
   Building2,
+  Calendar,
   Check,
   CreditCard,
   Layers,
@@ -40,20 +42,41 @@ import {
   normalizeFxCode,
   roundFxRate,
 } from '../../constants/currencies';
+import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { useKeyboardHeight } from '../../hooks/useKeyboardHeight';
 import { useLocalAlert } from '../../hooks/useLocalAlert';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import {
   CreateAndBuyInvestmentParams,
   CreateAndBuyInvestmentResult,
+  DeleteInvestmentAssetOptions,
   SaveInvestmentAssetInput,
 } from '../../services/database';
 import { Palette, Typography } from '../../theme/tokens';
-import { CurrencyType, InvestmentAsset, InvestmentAssetType, Pocket, Wallet } from '../../types';
+import {
+  CurrencyType,
+  DepositRolloverMode,
+  InvestmentAsset,
+  InvestmentAssetType,
+  Pocket,
+  Transaction,
+  Wallet,
+} from '../../types';
+import {
+  DEPOSIT_ROLLOVER_OPTIONS,
+  DEPOSIT_TENOR_PRESETS,
+  DepositTenorPresetKey,
+  computeDepositMaturityDate,
+  computeDepositMetrics,
+  diffDaysBetweenDates,
+  getDefaultTaxRateForPrincipal,
+  inferTenorPresetKey,
+} from '../../utils/deposits';
 import {
   formatCurrency,
   formatCurrencyInput,
   formatCurrencyNumberForInput,
+  formatDate,
   roundCurrencyAmount,
 } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
@@ -63,6 +86,8 @@ import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { ModalHeader } from '../ModalHeader';
 import { StableTextInput } from '../StableTextInput';
 import { AmountInputModal } from './AmountInputModal';
+import { DatePickerModal } from './DatePickerModal';
+import { QuantityInputModal } from './QuantityInputModal';
 
 const DEFAULT_RATE = 16000;
 
@@ -83,6 +108,7 @@ interface InvestmentModalProps {
   initialFxCode?: string;
   wallets?: Wallet[];
   pockets?: Pocket[];
+  transactions?: Transaction[];
   getUnallocated?: (walletId: string) => number;
   initialExchangeRate?: number;
   fxRatesToIdr?: Record<string, number>;
@@ -93,7 +119,7 @@ interface InvestmentModalProps {
   onCreateAndBuy?: (
     params: CreateAndBuyInvestmentParams
   ) => Promise<CreateAndBuyInvestmentResult | null>;
-  onDelete?: (id: string) => Promise<boolean>;
+  onDelete?: (id: string, options?: DeleteInvestmentAssetOptions) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -104,6 +130,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
   initialFxCode,
   wallets = [],
   pockets = [],
+  transactions = [],
   getUnallocated,
   initialExchangeRate = DEFAULT_RATE,
   fxRatesToIdr,
@@ -117,6 +144,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const isKeyboardVisible = useKeyboardHeight() > 0;
+  const { todayStr } = useCurrentDate();
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
   const [createMode, setCreateMode] = useState<'buy' | 'existing'>('buy');
@@ -139,27 +167,59 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [showMoreDetails, setShowMoreDetails] = useState<boolean>(false);
   const [amountField, setAmountField] = useState<'current' | 'cost' | 'buy' | 'asset' | 'rate' | 'fxQty' | null>(null);
+  const [quantityModalTarget, setQuantityModalTarget] = useState<'fxHeld' | 'invQty' | 'depositRate' | null>(null);
+  const [depositRateStr, setDepositRateStr] = useState<string>('');
+  const [depositTaxEnabled, setDepositTaxEnabled] = useState<boolean>(false);
+  const [depositTaxManual, setDepositTaxManual] = useState<boolean>(false);
+  const [depositStartDate, setDepositStartDate] = useState<string>(todayStr);
+  const [depositMaturityDate, setDepositMaturityDate] = useState<string>(
+    computeDepositMaturityDate(todayStr, '1m')
+  );
+  const [depositTenorPreset, setDepositTenorPreset] = useState<DepositTenorPresetKey>('1m');
+  const [depositRolloverMode, setDepositRolloverMode] = useState<DepositRolloverMode>('non_aro');
+  const [depositDatePickerTarget, setDepositDatePickerTarget] = useState<'start' | 'maturity' | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
 
   const isEdit = Boolean(asset);
   const isFxMode = type === 'fx';
+  const isDepositMode = type === 'deposit';
   const selectableWallets = useMemo(
-    () => (isFxMode ? wallets.filter((w) => w.currency === 'IDR') : wallets),
-    [isFxMode, wallets]
+    () => (isFxMode || isDepositMode ? wallets.filter((w) => w.currency === 'IDR') : wallets),
+    [isFxMode, isDepositMode, wallets]
   );
   const canBuyNew = Boolean(onCreateAndBuy && selectableWallets.length > 0);
   const isBuyNow = !isEdit && canBuyNew && createMode === 'buy';
   const activeFxMeta = getFxCurrencyMeta(fxCode);
 
+  const linkedTrades = useMemo(
+    () => (asset ? transactions.filter((t) => t.investmentAssetId === asset.id) : []),
+    [asset, transactions]
+  );
+
+  const hasArchivedLinkedTrade = useMemo(
+    () =>
+      linkedTrades.some(
+        (t) =>
+          Boolean(t.deletedWalletName || t.deletedPocketName) ||
+          !wallets.some((w) => w.id === t.walletId) ||
+          (t.pocketId ? !pockets.some((p) => p.id === t.pocketId) : false)
+      ),
+    [linkedTrades, wallets, pockets]
+  );
+
   useSyncOnChange([visible, asset, initialType, initialFxCode], () => {
     if (!visible) {
       setAmountField(null);
+      setQuantityModalTarget(null);
+      setDepositDatePickerTarget(null);
       return;
     }
     setSaving(false);
     setDeleting(false);
     setAmountField(null);
+    setQuantityModalTarget(null);
+    setDepositDatePickerTarget(null);
     setFxQtyOverride(null);
     const safeUsdRate =
       Number.isFinite(initialExchangeRate) && initialExchangeRate > 0
@@ -168,12 +228,15 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
     if (asset) {
       const assetIsFx = asset.type === 'fx';
+      const assetIsDeposit = asset.type === 'deposit';
       const resolvedCode = normalizeFxCode(asset.unitLabel || asset.currency);
-      const hasOptional = Boolean(
-        (asset.platform && asset.platform.trim()) ||
-          (!assetIsFx && asset.quantity && asset.quantity > 0) ||
-          (asset.notes && asset.notes.trim())
-      );
+      const hasOptional = assetIsDeposit
+        ? Boolean(asset.notes && asset.notes.trim())
+        : Boolean(
+            (asset.platform && asset.platform.trim()) ||
+              (!assetIsFx && asset.quantity && asset.quantity > 0) ||
+              (asset.notes && asset.notes.trim())
+          );
       setCreateMode('existing');
       setType(asset.type);
       setFxCode(resolvedCode);
@@ -184,7 +247,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       );
       setName(asset.name);
       setPlatform(asset.platform || '');
-      setCurrency(assetIsFx ? 'IDR' : asset.currency);
+      setCurrency(assetIsFx || assetIsDeposit ? 'IDR' : asset.currency);
       setCurrentValue(asset.currentValue);
       setCostBasis(asset.costBasis);
       setBuyAmount(0);
@@ -193,15 +256,37 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       setUnitLabel(assetIsFx ? resolvedCode : asset.unitLabel || '');
       setNotes(asset.notes || '');
       setShowMoreDetails(hasOptional);
+      if (assetIsDeposit) {
+        const initStart = asset.startDate || todayStr;
+        const initMaturity =
+          asset.maturityDate || computeDepositMaturityDate(initStart, '1m');
+        setDepositRateStr(
+          asset.interestRate && asset.interestRate > 0 ? String(asset.interestRate) : ''
+        );
+        setDepositTaxEnabled((asset.taxRate ?? 0) > 0);
+        setDepositTaxManual(true);
+        setDepositStartDate(initStart);
+        setDepositMaturityDate(initMaturity);
+        setDepositTenorPreset(inferTenorPresetKey(initStart, initMaturity));
+        setDepositRolloverMode(asset.rolloverMode || 'non_aro');
+      } else {
+        setDepositRateStr('');
+        setDepositTaxEnabled(false);
+        setDepositTaxManual(false);
+        setDepositStartDate(todayStr);
+        setDepositMaturityDate(computeDepositMaturityDate(todayStr, '1m'));
+        setDepositTenorPreset('1m');
+        setDepositRolloverMode('non_aro');
+      }
     } else {
       const startType = initialType || 'gold';
       const startIsFx = startType === 'fx';
+      const startIsDeposit = startType === 'deposit';
       const startCode = normalizeFxCode(initialFxCode || 'USD');
       const startFxMeta = getFxCurrencyMeta(startCode);
       const defMeta = getInvestmentTypeMeta(startType);
-      const eligibleWallets = startIsFx
-        ? wallets.filter((w) => w.currency === 'IDR')
-        : wallets;
+      const eligibleWallets =
+        startIsFx || startIsDeposit ? wallets.filter((w) => w.currency === 'IDR') : wallets;
       const startCanBuy = Boolean(onCreateAndBuy && eligibleWallets.length > 0);
       setCreateMode(startCanBuy ? 'buy' : 'existing');
       setType(startType);
@@ -223,6 +308,13 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       setNotes('');
       setShowMoreDetails(false);
       setPocketId('');
+      setDepositRateStr('');
+      setDepositTaxEnabled(false);
+      setDepositTaxManual(false);
+      setDepositStartDate(todayStr);
+      setDepositMaturityDate(computeDepositMaturityDate(todayStr, '1m'));
+      setDepositTenorPreset('1m');
+      setDepositRolloverMode('non_aro');
       if (eligibleWallets.length > 0) {
         const idrWallet =
           eligibleWallets.find((w) => w.currency === 'IDR') ||
@@ -244,8 +336,38 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
     [pockets, selectedWallet]
   );
 
-  const wCurr: CurrencyType = selectedWallet?.currency || (isFxMode ? 'IDR' : currency);
-  const isCrossCurrency = Boolean(!isFxMode && isBuyNow && selectedWallet && selectedWallet.currency !== currency);
+  const wCurr: CurrencyType = selectedWallet?.currency || (isFxMode || isDepositMode ? 'IDR' : currency);
+  const isCrossCurrency = Boolean(
+    !isFxMode && !isDepositMode && isBuyNow && selectedWallet && selectedWallet.currency !== currency
+  );
+
+  const effectiveDepositPrincipal = isBuyNow ? buyAmount : currentValue;
+  const parsedDepositRate = depositRateStr.trim()
+    ? Number(depositRateStr.trim().replace(',', '.'))
+    : 0;
+  const safeDepositRate =
+    Number.isFinite(parsedDepositRate) && parsedDepositRate >= 0 ? parsedDepositRate : 0;
+  const depositTenorDays = diffDaysBetweenDates(depositStartDate, depositMaturityDate);
+  const depositPreviewMetrics = useMemo(() => {
+    if (!isDepositMode) return null;
+    return computeDepositMetrics({
+      principal: effectiveDepositPrincipal,
+      interestRate: safeDepositRate,
+      taxRate: depositTaxEnabled ? 20 : 0,
+      startDate: depositStartDate,
+      maturityDate: depositMaturityDate,
+      todayStr,
+      currency: 'IDR',
+    });
+  }, [
+    isDepositMode,
+    effectiveDepositPrincipal,
+    safeDepositRate,
+    depositTaxEnabled,
+    depositStartDate,
+    depositMaturityDate,
+    todayStr,
+  ]);
 
   const availableFunds = useMemo(() => {
     if (!selectedWallet) return 0;
@@ -310,14 +432,21 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
   }, [isFxMode, fxLiveValuationIdr, currentValue, costBasis, currency]);
 
   const optionalSummary = useMemo(() => {
+    if (isDepositMode) {
+      return notes.trim() ? 'Note added' : 'Optional';
+    }
     const parts: string[] = [];
     if (platform.trim()) parts.push(platform.trim());
     if (!isFxMode && quantityStr.trim()) {
-      parts.push(`${quantityStr.trim()}${unitLabel.trim() ? ` ${unitLabel.trim()}` : ''}`);
+      parts.push(
+        privacyMode
+          ? `••••${unitLabel.trim() ? ` ${unitLabel.trim()}` : ''}`
+          : `${quantityStr.trim()}${unitLabel.trim() ? ` ${unitLabel.trim()}` : ''}`
+      );
     }
     if (notes.trim()) parts.push('Note added');
     return parts.length > 0 ? parts.join(' · ') : 'Optional';
-  }, [isFxMode, platform, quantityStr, unitLabel, notes]);
+  }, [isDepositMode, isFxMode, platform, quantityStr, unitLabel, notes, privacyMode]);
 
   const typeDropdownOptions = useMemo<AnchoredDropdownOption[]>(
     () =>
@@ -437,10 +566,28 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
     }
   };
 
+  const syncDepositAutoTax = (principal: number) => {
+    if (isDepositMode && !depositTaxManual) {
+      setDepositTaxEnabled(getDefaultTaxRateForPrincipal(principal, 'IDR') > 0);
+    }
+  };
+
+  const handleSelectDepositTenor = (presetKey: DepositTenorPresetKey) => {
+    AppHaptics.selection();
+    setDepositTenorPreset(presetKey);
+    if (presetKey === 'custom') {
+      setDepositDatePickerTarget('maturity');
+      return;
+    }
+    setDepositMaturityDate(computeDepositMaturityDate(depositStartDate, presetKey));
+  };
+
   const applyQuickBuyRatio = (ratio: number) => {
     if (availableFunds <= 0) return;
     AppHaptics.selection();
-    setBuyAmount(roundCurrencyAmount(availableFunds * ratio, wCurr));
+    const nextVal = roundCurrencyAmount(availableFunds * ratio, wCurr);
+    setBuyAmount(nextVal);
+    syncDepositAutoTax(nextVal);
     setAssetAmountOverride(null);
     setFxQtyOverride(null);
   };
@@ -450,15 +597,28 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
     const trimmedName = name.trim();
     if (!trimmedName) {
       showAlert(
-        isFxMode ? 'Name Required' : 'Asset Name Required',
-        isFxMode ? 'Enter a label for this currency holding.' : 'Enter a name for this investment asset.',
+        isDepositMode ? 'Deposit Name Required' : isFxMode ? 'Name Required' : 'Asset Name Required',
+        isDepositMode
+          ? 'Enter a name for this time deposit (e.g. bluDeposit 3M).'
+          : isFxMode
+            ? 'Enter a label for this currency holding.'
+            : 'Enter a name for this investment asset.',
+        undefined,
+        'warning'
+      );
+      return;
+    }
+    if (isDepositMode && depositTenorDays <= 0) {
+      showAlert(
+        'Invalid Dates',
+        'Maturity date must be after the placement date.',
         undefined,
         'warning'
       );
       return;
     }
     const normalizedQty = Number(quantityStr.trim().replace(',', '.'));
-    if (quantityStr.trim() && (!Number.isFinite(normalizedQty) || normalizedQty < 0)) {
+    if (!isDepositMode && quantityStr.trim() && (!Number.isFinite(normalizedQty) || normalizedQty < 0)) {
       showAlert('Invalid Amount', 'Enter a valid non-negative number.', undefined, 'warning');
       return;
     }
@@ -469,7 +629,12 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
         return;
       }
       if (buyAmount <= 0) {
-        showAlert('Amount Required', 'Enter the purchase amount.', undefined, 'warning');
+        showAlert(
+          'Amount Required',
+          isDepositMode ? 'Enter the principal amount to place.' : 'Enter the purchase amount.',
+          undefined,
+          'warning'
+        );
         return;
       }
       if (isFxMode && computedFxBuyQty <= 0) {
@@ -492,15 +657,21 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           name: trimmedName,
           type,
           platform: platform.trim(),
-          currency: isFxMode ? 'IDR' : currency,
-          unitLabel: isFxMode ? fxCode : unitLabel.trim(),
+          currency: isFxMode || isDepositMode ? 'IDR' : currency,
+          unitLabel: isFxMode ? fxCode : isDepositMode ? '' : unitLabel.trim(),
           walletId: selectedWallet.id,
           pocketId: pocketId || undefined,
           walletAmount: buyAmount,
           assetAmount: isCrossCurrency ? computedAssetAmount : undefined,
           exchangeRate: isCrossCurrency || isFxMode ? exchangeRate : undefined,
-          quantity: isFxMode ? computedFxBuyQty : quantityStr.trim() ? normalizedQty : 0,
+          quantity: isDepositMode ? 0 : isFxMode ? computedFxBuyQty : quantityStr.trim() ? normalizedQty : 0,
           notes: notes.trim(),
+          interestRate: isDepositMode ? safeDepositRate : undefined,
+          taxRate: isDepositMode ? (depositTaxEnabled ? 20 : 0) : undefined,
+          startDate: isDepositMode ? depositStartDate : undefined,
+          maturityDate: isDepositMode ? depositMaturityDate : undefined,
+          tenorDays: isDepositMode ? depositTenorDays : undefined,
+          rolloverMode: isDepositMode ? depositRolloverMode : undefined,
         });
         if (res) onClose();
       } finally {
@@ -517,13 +688,19 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
         name: trimmedName,
         type,
         platform: platform.trim(),
-        currency: isFxMode ? 'IDR' : currency,
-        quantity: quantityStr.trim() ? normalizedQty : 0,
-        unitLabel: isFxMode ? fxCode : unitLabel.trim(),
-        costBasis,
+        currency: isFxMode || isDepositMode ? 'IDR' : currency,
+        quantity: isDepositMode ? 0 : quantityStr.trim() ? normalizedQty : 0,
+        unitLabel: isFxMode ? fxCode : isDepositMode ? '' : unitLabel.trim(),
+        costBasis: isDepositMode ? currentValue : costBasis,
         currentValue: isFxMode ? fxLiveValuationIdr : currentValue,
         linkedWalletId: '',
         notes: notes.trim(),
+        interestRate: isDepositMode ? safeDepositRate : undefined,
+        taxRate: isDepositMode ? (depositTaxEnabled ? 20 : 0) : undefined,
+        startDate: isDepositMode ? depositStartDate : undefined,
+        maturityDate: isDepositMode ? depositMaturityDate : undefined,
+        tenorDays: isDepositMode ? depositTenorDays : undefined,
+        rolloverMode: isDepositMode ? depositRolloverMode : undefined,
       });
       if (ok) onClose();
     } finally {
@@ -533,24 +710,95 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
   const handleConfirmDelete = () => {
     if (!asset || !onDelete || saving || deleting) return;
+    const title = isDepositMode
+      ? 'Delete Deposit'
+      : isFxMode
+        ? 'Delete Currency'
+        : 'Delete Asset';
+    const runDelete = async (revertTrades: boolean) => {
+      setDeleting(true);
+      try {
+        const ok = await onDelete(asset.id, { revertTrades });
+        if (ok) onClose();
+      } finally {
+        setDeleting(false);
+      }
+    };
+
+    if (linkedTrades.length === 0) {
+      showAlert(
+        title,
+        `Remove "${asset.name}" from your portfolio?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete',
+            style: 'destructive',
+            onPress: () => {
+              void runDelete(false);
+            },
+          },
+        ],
+        'warning'
+      );
+      return;
+    }
+
+    let tradeSummary = '';
+    if (linkedTrades.length === 1) {
+      const trade = linkedTrades[0];
+      const w = wallets.find((item) => item.id === trade.walletId);
+      const accountLabel = w?.name || trade.deletedWalletName || 'an account';
+      const tradeKind = trade.type === 'expense' ? 'Buy' : 'Sell';
+      const amtStr = formatCurrency(trade.amount, trade.currency, privacyMode);
+      tradeSummary = `1 linked trade (${tradeKind} ${amtStr} · ${accountLabel})`;
+    } else {
+      const buyCount = linkedTrades.filter((t) => t.type === 'expense').length;
+      const sellCount = linkedTrades.length - buyCount;
+      const parts: string[] = [];
+      if (buyCount > 0) parts.push(`${buyCount} ${buyCount === 1 ? 'buy' : 'buys'}`);
+      if (sellCount > 0) parts.push(`${sellCount} ${sellCount === 1 ? 'sell' : 'sells'}`);
+      tradeSummary = `${linkedTrades.length} linked trades (${parts.join(', ')})`;
+    }
+
+    if (hasArchivedLinkedTrade) {
+      showAlert(
+        title,
+        `"${asset.name}" has ${tradeSummary}. Automatic balance reversal is unavailable because a linked account or pocket was deleted.\n\nYou can still remove this asset while keeping your transaction history.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Delete Asset Only',
+            style: 'destructive',
+            onPress: () => {
+              void runDelete(false);
+            },
+          },
+        ],
+        'warning'
+      );
+      return;
+    }
+
     showAlert(
-      'Delete Asset',
-      `Remove "${asset.name}" from your portfolio?`,
+      title,
+      `"${asset.name}" has ${tradeSummary}.\n\nDelete those trade records and restore your account balance, or remove the asset only?`,
       [
-        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete',
+          text: 'Delete & Revert Balance',
           style: 'destructive',
-          onPress: async () => {
-            setDeleting(true);
-            try {
-              const ok = await onDelete(asset.id);
-              if (ok) onClose();
-            } finally {
-              setDeleting(false);
-            }
+          onPress: () => {
+            void runDelete(true);
           },
         },
+        {
+          text: 'Delete Asset Only',
+          style: 'secondary',
+          onPress: () => {
+            void runDelete(false);
+          },
+        },
+        { text: 'Cancel', style: 'cancel' },
       ],
       'warning'
     );
@@ -560,36 +808,53 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
     !saving &&
     !deleting &&
     Boolean(name.trim()) &&
+    (!isDepositMode || depositTenorDays > 0) &&
     (!isBuyNow || (Boolean(selectedWallet) && buyAmount > 0 && !exceedsAvailable && (!isFxMode || computedFxBuyQty > 0)));
   const activeMeta = getInvestmentTypeMeta(type);
 
   const primaryCtaLabel = isEdit
     ? 'Save Changes'
     : isBuyNow
-      ? isFxMode
-        ? computedFxBuyQty > 0
-          ? `Buy ${formatForeignAmount(computedFxBuyQty, fxCode, privacyMode)}`
-          : `Buy ${fxCode}`
-        : buyAmount > 0
-          ? `Buy ${formatCurrency(buyAmount, wCurr, privacyMode)}`
-          : 'Buy Investment'
-      : isFxMode
-        ? 'Save Currency'
-        : 'Save Holding';
+      ? isDepositMode
+        ? buyAmount > 0
+          ? `Place ${formatCurrency(buyAmount, 'IDR', privacyMode)}`
+          : 'Place Deposit'
+        : isFxMode
+          ? computedFxBuyQty > 0
+            ? `Buy ${formatForeignAmount(computedFxBuyQty, fxCode, privacyMode)}`
+            : `Buy ${fxCode}`
+          : buyAmount > 0
+            ? `Buy ${formatCurrency(buyAmount, wCurr, privacyMode)}`
+            : 'Buy Investment'
+      : isDepositMode
+        ? 'Save Deposit'
+        : isFxMode
+          ? 'Save Currency'
+          : 'Save Holding';
 
-  const modalTitle = isFxMode
+  const modalTitle = isDepositMode
     ? isEdit
-      ? 'Edit Currency'
+      ? 'Edit Deposit'
       : isBuyNow
-        ? `Buy ${fxCode}`
-        : 'Add Currency'
-    : isEdit
-      ? 'Edit Investment'
-      : isBuyNow
-        ? 'Buy Investment'
-        : 'Add Holding';
+        ? 'Place Deposit'
+        : 'Add Deposit'
+    : isFxMode
+      ? isEdit
+        ? 'Edit Currency'
+        : isBuyNow
+          ? `Buy ${fxCode}`
+          : 'Add Currency'
+      : isEdit
+        ? 'Edit Investment'
+        : isBuyNow
+          ? 'Buy Investment'
+          : 'Add Holding';
 
-  const heroDisplayCurr: CurrencyType = isBuyNow ? wCurr : isFxMode ? 'IDR' : currency;
+  const heroDisplayCurr: CurrencyType = isBuyNow
+    ? wCurr
+    : isFxMode || isDepositMode
+      ? 'IDR'
+      : currency;
   const heroNumericVal = isBuyNow
     ? buyAmount
     : isFxMode
@@ -623,13 +888,16 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           extraBottomSpace={28}
           contentContainerStyle={styles.scrollContent}
         >
-          {/* 1. Create Mode Toggle: Buy Now | Existing Holding */}
+          {/* 1. Create Mode Toggle: Buy/Place Now | Existing Holding/Deposit */}
           {!isEdit && canBuyNew ? (
             <View style={styles.segmentTrack}>
               {(
                 [
-                  { key: 'buy', label: 'Buy Now' },
-                  { key: 'existing', label: 'Existing Holding' },
+                  { key: 'buy', label: isDepositMode ? 'Place Now' : 'Buy Now' },
+                  {
+                    key: 'existing',
+                    label: isDepositMode ? 'Existing Deposit' : 'Existing Holding',
+                  },
                 ] as const
               ).map(({ key, label }) => {
                 const active = createMode === key;
@@ -730,7 +998,15 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
               </>
             ) : (
               <>
-                {isFxMode ? (
+                {isDepositMode ? (
+                  <Text style={styles.metaText} numberOfLines={1}>
+                    {depositPreviewMetrics && depositPreviewMetrics.netInterest > 0
+                      ? privacyMode
+                        ? 'Principal (IDR)'
+                        : `Principal · +${formatCurrency(depositPreviewMetrics.netInterest, 'IDR', false)} est. net`
+                      : 'Principal (IDR)'}
+                  </Text>
+                ) : isFxMode ? (
                   <Text style={styles.metaText} numberOfLines={1}>
                     {`Live value · 1 ${fxCode} = ${formatFxRateIdr(exchangeRate)}`}
                   </Text>
@@ -744,7 +1020,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                   </Text>
                 )}
 
-                {pnlInfo ? (
+                {!isDepositMode && pnlInfo ? (
                   <View style={styles.pnlInlineRow}>
                     {!privacyMode ? (
                       pnlInfo.diff >= 0 ? (
@@ -778,7 +1054,223 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
           {/* 3. Unified Warm-White Details Card */}
           <View style={styles.detailsCard}>
-            {isFxMode ? (
+            {isDepositMode ? (
+              <>
+                <Text style={styles.fieldLabel}>Deposit Name</Text>
+                <StableTextInput
+                  style={styles.textInput}
+                  value={name}
+                  onChangeText={setName}
+                  placeholder="e.g. bluDeposit 3M, Krom Max 6M"
+                  placeholderTextColor={Palette.mutedSoft}
+                  maxLength={80}
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                />
+
+                <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Bank / Platform</Text>
+                <StableTextInput
+                  style={styles.textInput}
+                  value={platform}
+                  onChangeText={setPlatform}
+                  placeholder="e.g. blu, Krom Bank, Bank Jago, BCA"
+                  placeholderTextColor={Palette.mutedSoft}
+                  maxLength={60}
+                  returnKeyType="done"
+                  onSubmitEditing={Keyboard.dismiss}
+                />
+
+                <View style={[styles.rowTwo, { marginTop: 14 }]}>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.fieldLabel}>Interest (% p.a.)</Text>
+                    <TouchableOpacity
+                      style={styles.tapValueField}
+                      onPress={() => {
+                        AppHaptics.light();
+                        Keyboard.dismiss();
+                        setQuantityModalTarget('depositRate');
+                      }}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel="Set annual interest rate"
+                    >
+                      <Text
+                        style={[
+                          styles.tapValueText,
+                          safeDepositRate <= 0 && styles.tapValuePlaceholder,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {safeDepositRate > 0 ? `${safeDepositRate}% p.a.` : 'e.g. 5.5%'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={styles.halfCol}>
+                    <Text style={styles.fieldLabel}>PPh Final (20%)</Text>
+                    <View style={styles.taxToggleRow}>
+                      <Text style={styles.taxToggleLabel} numberOfLines={1}>
+                        {depositTaxEnabled ? '20% tax' : 'Tax-free'}
+                      </Text>
+                      <Switch
+                        value={depositTaxEnabled}
+                        onValueChange={(val) => {
+                          AppHaptics.selection();
+                          setDepositTaxManual(true);
+                          setDepositTaxEnabled(val);
+                        }}
+                        trackColor={{ false: Palette.hairline, true: `${Palette.primary}55` }}
+                        thumbColor={depositTaxEnabled ? Palette.primary : Palette.white}
+                      />
+                    </View>
+                  </View>
+                </View>
+                <Text style={styles.depositHintText}>
+                  Auto-enabled above Rp 7.5M principal (PP 131/2000).
+                </Text>
+
+                <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Tenor</Text>
+                <View style={styles.tenorChipRow}>
+                  {DEPOSIT_TENOR_PRESETS.map((preset) => {
+                    const active = depositTenorPreset === preset.key;
+                    return (
+                      <TouchableOpacity
+                        key={preset.key}
+                        style={[styles.tenorChip, active && styles.tenorChipActive]}
+                        onPress={() => handleSelectDepositTenor(preset.key)}
+                        activeOpacity={0.75}
+                      >
+                        <Text
+                          style={[
+                            styles.tenorChipText,
+                            active && styles.tenorChipTextActive,
+                          ]}
+                        >
+                          {preset.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={[styles.rowTwo, { marginTop: 12 }]}>
+                  <View style={styles.halfCol}>
+                    <Text style={styles.microLabel}>Placed Date</Text>
+                    <TouchableOpacity
+                      style={[styles.tapValueField, styles.tapDateRow]}
+                      onPress={() => {
+                        AppHaptics.light();
+                        Keyboard.dismiss();
+                        setDepositDatePickerTarget('start');
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Calendar size={13} color={Palette.muted} />
+                      <Text style={styles.tapValueText} numberOfLines={1}>
+                        {formatDate(depositStartDate)}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={styles.halfCol}>
+                    <Text style={styles.microLabel}>Maturity Date</Text>
+                    <TouchableOpacity
+                      style={[styles.tapValueField, styles.tapDateRow]}
+                      onPress={() => {
+                        AppHaptics.light();
+                        Keyboard.dismiss();
+                        setDepositDatePickerTarget('maturity');
+                      }}
+                      activeOpacity={0.75}
+                    >
+                      <Calendar size={13} color={Palette.primary} />
+                      <Text style={styles.tapValueText} numberOfLines={1}>
+                        {formatDate(depositMaturityDate)}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                <Text style={[styles.fieldLabel, { marginTop: 14 }]}>At Maturity</Text>
+                <View style={styles.inlineSegmentTrack}>
+                  {DEPOSIT_ROLLOVER_OPTIONS.map((opt) => {
+                    const selected = depositRolloverMode === opt.value;
+                    return (
+                      <TouchableOpacity
+                        key={opt.value}
+                        style={[styles.inlineSegmentBtn, selected && styles.inlineSegmentBtnActive]}
+                        onPress={() => {
+                          AppHaptics.selection();
+                          setDepositRolloverMode(opt.value);
+                        }}
+                        activeOpacity={0.78}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected }}
+                      >
+                        <Text
+                          style={[
+                            styles.inlineSegmentText,
+                            selected && styles.inlineSegmentTextActive,
+                          ]}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                <Text style={styles.depositHintText}>
+                  {DEPOSIT_ROLLOVER_OPTIONS.find((o) => o.value === depositRolloverMode)?.shortDesc}
+                </Text>
+
+                {depositPreviewMetrics &&
+                effectiveDepositPrincipal > 0 &&
+                depositPreviewMetrics.grossInterest > 0 ? (
+                  <View style={styles.depositPreviewCard}>
+                    <View style={styles.depositPreviewRow}>
+                      <Text style={styles.depositPreviewLabel}>
+                        Est. Gross ({depositPreviewMetrics.tenorDays}d)
+                      </Text>
+                      <Text style={styles.depositPreviewVal}>
+                        {formatCurrency(depositPreviewMetrics.grossInterest, 'IDR', privacyMode)}
+                      </Text>
+                    </View>
+                    <View style={styles.depositPreviewRow}>
+                      <Text style={styles.depositPreviewLabel}>
+                        {depositTaxEnabled ? 'PPh Final (20%)' : 'Tax (0%)'}
+                      </Text>
+                      <Text style={styles.depositPreviewVal}>
+                        {depositTaxEnabled && depositPreviewMetrics.taxAmount > 0
+                          ? privacyMode
+                            ? '••••••'
+                            : `-${formatCurrency(depositPreviewMetrics.taxAmount, 'IDR', false)}`
+                          : 'Rp 0'}
+                      </Text>
+                    </View>
+                    <View style={styles.depositPreviewRow}>
+                      <Text style={styles.depositPreviewLabel}>Est. Net Interest</Text>
+                      <Text
+                        style={[
+                          styles.depositPreviewVal,
+                          { color: privacyMode ? Palette.muted : Palette.success },
+                        ]}
+                      >
+                        {privacyMode
+                          ? '••••••'
+                          : `+${formatCurrency(depositPreviewMetrics.netInterest, 'IDR', false)}`}
+                      </Text>
+                    </View>
+                    <View style={styles.depositPreviewDivider} />
+                    <View style={styles.depositPreviewRow}>
+                      <Text style={styles.depositPreviewTotalLabel}>At Maturity</Text>
+                      <Text style={styles.depositPreviewTotalVal}>
+                        {formatCurrency(depositPreviewMetrics.maturityValue, 'IDR', privacyMode)}
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+              </>
+            ) : isFxMode ? (
               <>
                 <Text style={styles.fieldLabel}>
                   {isEdit ? 'Currency (Locked)' : 'Currency'}
@@ -873,11 +1365,13 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             )}
 
             {/* Hairline Divider into Purchase Source OR Cost Basis / Quantity */}
-            <View style={styles.cardDivider} />
+            {!isDepositMode || isBuyNow ? <View style={styles.cardDivider} /> : null}
 
             {isBuyNow ? (
               <>
-                <Text style={styles.fieldLabel}>Pay From Account</Text>
+                <Text style={styles.fieldLabel}>
+                  {isDepositMode ? 'Fund From Account' : 'Pay From Account'}
+                </Text>
                 <AnchoredDropdown
                   value={selectedWallet?.id || ''}
                   options={walletDropdownOptions}
@@ -892,7 +1386,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                       setBuyAmount(0);
                     }
                   }}
-                  placeholder={isFxMode ? 'No IDR account available' : 'Select account'}
+                  placeholder={isFxMode || isDepositMode ? 'No IDR account available' : 'Select account'}
                   disabled={selectableWallets.length === 0}
                   accessibilityLabel="Pay from account"
                   showSelectedRightText
@@ -985,15 +1479,31 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             ) : isFxMode ? (
               <>
                 <Text style={styles.fieldLabel}>{`Amount Held (${fxCode})`}</Text>
-                <StableTextInput
-                  style={styles.textInput}
-                  value={quantityStr}
-                  onChangeText={setQuantityStr}
-                  placeholder={`e.g. ${activeFxMeta.decimals === 0 ? '50000' : '500'}`}
-                  placeholderTextColor={Palette.mutedSoft}
-                  keyboardType="decimal-pad"
-                  maxLength={20}
-                />
+                <TouchableOpacity
+                  style={styles.tapValueField}
+                  onPress={() => {
+                    AppHaptics.light();
+                    Keyboard.dismiss();
+                    setQuantityModalTarget('fxHeld');
+                  }}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Set amount held in ${fxCode}`}
+                >
+                  <Text
+                    style={[
+                      styles.tapValueText,
+                      !quantityStr.trim() && styles.tapValuePlaceholder,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {quantityStr.trim()
+                      ? privacyMode
+                        ? '••••••'
+                        : `${quantityStr.trim()} ${fxCode}`
+                      : `e.g. ${activeFxMeta.decimals === 0 ? '50000' : '500'}`}
+                  </Text>
+                </TouchableOpacity>
 
                 <Text style={[styles.fieldLabel, { marginTop: 14 }]}>
                   Cost Basis in IDR (optional)
@@ -1019,7 +1529,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                   </Text>
                 </TouchableOpacity>
               </>
-            ) : (
+            ) : isDepositMode ? null : (
               <>
                 <Text style={styles.fieldLabel}>Cost Basis (optional)</Text>
                 <TouchableOpacity
@@ -1075,29 +1585,49 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
             {showMoreDetails ? (
               <AnimatedDisclosure>
                 <View style={styles.optionalBody}>
-                  <Text style={styles.fieldLabel}>Platform</Text>
-                  <StableTextInput
-                    style={styles.textInput}
-                    value={platform}
-                    onChangeText={setPlatform}
-                    placeholder={isFxMode ? 'e.g. bluValas, BCA, Cash' : 'e.g. Bibit, Pegadaian'}
-                    placeholderTextColor={Palette.mutedSoft}
-                    maxLength={60}
-                  />
+                  {!isDepositMode ? (
+                    <>
+                      <Text style={styles.fieldLabel}>Platform</Text>
+                      <StableTextInput
+                        style={styles.textInput}
+                        value={platform}
+                        onChangeText={setPlatform}
+                        placeholder={isFxMode ? 'e.g. bluValas, BCA, Cash' : 'e.g. Bibit, Pegadaian'}
+                        placeholderTextColor={Palette.mutedSoft}
+                        maxLength={60}
+                      />
+                    </>
+                  ) : null}
 
-                  {!isFxMode ? (
+                  {!isFxMode && !isDepositMode ? (
                     <View style={[styles.rowTwo, { marginTop: 14 }]}>
                       <View style={styles.halfCol}>
                         <Text style={styles.fieldLabel}>Quantity</Text>
-                        <StableTextInput
-                          style={styles.textInput}
-                          value={quantityStr}
-                          onChangeText={setQuantityStr}
-                          placeholder="0"
-                          placeholderTextColor={Palette.mutedSoft}
-                          keyboardType="decimal-pad"
-                          maxLength={20}
-                        />
+                        <TouchableOpacity
+                          style={styles.tapValueField}
+                          onPress={() => {
+                            AppHaptics.light();
+                            Keyboard.dismiss();
+                            setQuantityModalTarget('invQty');
+                          }}
+                          activeOpacity={0.75}
+                          accessibilityRole="button"
+                          accessibilityLabel="Set investment quantity"
+                        >
+                          <Text
+                            style={[
+                              styles.tapValueText,
+                              !quantityStr.trim() && styles.tapValuePlaceholder,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {quantityStr.trim()
+                              ? privacyMode
+                                ? '••••••'
+                                : quantityStr.trim()
+                              : '0'}
+                          </Text>
+                        </TouchableOpacity>
                       </View>
 
                       <View style={{ width: 110 }}>
@@ -1114,12 +1644,16 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                     </View>
                   ) : null}
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Notes</Text>
+                  <Text style={[styles.fieldLabel, !isDepositMode && { marginTop: 14 }]}>Notes</Text>
                   <StableTextInput
                     style={[styles.textInput, styles.notesInput]}
                     value={notes}
                     onChangeText={setNotes}
-                    placeholder="Broker ref, maturity date, etc."
+                    placeholder={
+                      isDepositMode
+                        ? 'Bilyet number, promo rate, branch contact'
+                        : 'Broker ref, maturity date, etc.'
+                    }
                     placeholderTextColor={Palette.mutedSoft}
                     multiline
                     maxLength={300}
@@ -1145,7 +1679,13 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                 <Trash2 size={15} color={Palette.error} />
               )}
               <Text style={styles.deleteInlineText}>
-                {deleting ? 'Deleting...' : isFxMode ? 'Delete Currency' : 'Delete Asset'}
+                {deleting
+                  ? 'Deleting...'
+                  : isDepositMode
+                    ? 'Delete Deposit'
+                    : isFxMode
+                      ? 'Delete Currency'
+                      : 'Delete Asset'}
               </Text>
             </TouchableOpacity>
           ) : null}
@@ -1256,7 +1796,9 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
         allowZero={amountField === 'current' || amountField === 'cost'}
         onConfirm={(_fmt, val) => {
           if (amountField === 'buy') {
-            setBuyAmount(roundCurrencyAmount(Math.max(0, val), wCurr));
+            const clean = roundCurrencyAmount(Math.max(0, val), wCurr);
+            setBuyAmount(clean);
+            syncDepositAutoTax(clean);
             setAssetAmountOverride(null);
             setFxQtyOverride(null);
           } else if (amountField === 'rate') {
@@ -1279,11 +1821,78 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           } else if (amountField === 'cost') {
             setCostBasis(roundCurrencyAmount(Math.max(0, val), isFxMode ? 'IDR' : currency));
           } else {
-            setCurrentValue(roundCurrencyAmount(Math.max(0, val), currency));
+            const clean = roundCurrencyAmount(Math.max(0, val), isDepositMode ? 'IDR' : currency);
+            setCurrentValue(clean);
+            syncDepositAutoTax(clean);
           }
           setAmountField(null);
         }}
         onClose={() => setAmountField(null)}
+      />
+
+      <QuantityInputModal
+        visible={quantityModalTarget !== null}
+        title={
+          quantityModalTarget === 'depositRate'
+            ? 'Interest Rate (% p.a.)'
+            : quantityModalTarget === 'fxHeld'
+              ? `Amount Held (${fxCode})`
+              : unitLabel.trim()
+                ? `Quantity (${unitLabel.trim()})`
+                : 'Quantity'
+        }
+        subtitle={name.trim() || (isFxMode ? activeFxMeta.name : activeMeta.label)}
+        initialValue={quantityModalTarget === 'depositRate' ? depositRateStr : quantityStr}
+        unitLabel={
+          quantityModalTarget === 'depositRate'
+            ? '% p.a.'
+            : quantityModalTarget === 'fxHeld'
+              ? fxCode
+              : unitLabel.trim()
+        }
+        maxDecimals={
+          quantityModalTarget === 'depositRate'
+            ? 2
+            : quantityModalTarget === 'fxHeld'
+              ? activeFxMeta.decimals === 0
+                ? 0
+                : 4
+              : 6
+        }
+        maxIntegerDigits={quantityModalTarget === 'depositRate' ? 2 : 12}
+        allowZero
+        privacyMode={quantityModalTarget === 'depositRate' ? false : privacyMode}
+        onConfirm={(normalizedStr) => {
+          if (quantityModalTarget === 'depositRate') {
+            setDepositRateStr(normalizedStr);
+          } else {
+            setQuantityStr(normalizedStr);
+          }
+          setQuantityModalTarget(null);
+        }}
+        onClose={() => setQuantityModalTarget(null)}
+      />
+
+      <DatePickerModal
+        visible={depositDatePickerTarget !== null}
+        selectedDate={
+          depositDatePickerTarget === 'start' ? depositStartDate : depositMaturityDate
+        }
+        onSelectDate={(selected) => {
+          if (depositDatePickerTarget === 'start') {
+            setDepositStartDate(selected);
+            if (depositTenorPreset !== 'custom') {
+              setDepositMaturityDate(computeDepositMaturityDate(selected, depositTenorPreset));
+            } else if (diffDaysBetweenDates(selected, depositMaturityDate) <= 0) {
+              setDepositMaturityDate(computeDepositMaturityDate(selected, '1m'));
+            }
+          } else {
+            setDepositMaturityDate(selected);
+            setDepositTenorPreset(inferTenorPresetKey(depositStartDate, selected));
+          }
+          setDepositDatePickerTarget(null);
+        }}
+        onClose={() => setDepositDatePickerTarget(null)}
       />
 
       <CustomAlertModal
@@ -1536,6 +2145,108 @@ const styles = StyleSheet.create({
   },
   tapValuePlaceholder: {
     color: Palette.mutedSoft,
+  },
+  tapDateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  taxToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: Palette.canvas,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    borderRadius: 11,
+    paddingLeft: 12,
+    paddingRight: 6,
+    minHeight: 42,
+  },
+  taxToggleLabel: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Palette.ink,
+    flexShrink: 1,
+  },
+  depositHintText: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16,
+    fontWeight: '400',
+    color: Palette.muted,
+    marginTop: 6,
+  },
+  tenorChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  tenorChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: 9,
+    backgroundColor: Palette.surfaceSoft,
+  },
+  tenorChipActive: {
+    backgroundColor: Palette.primary,
+  },
+  tenorChipText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '400',
+    color: Palette.bodyStrong,
+  },
+  tenorChipTextActive: {
+    color: Palette.white,
+    fontWeight: '500',
+  },
+  depositPreviewCard: {
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: Palette.canvas,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    gap: 6,
+  },
+  depositPreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  depositPreviewLabel: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '400',
+    color: Palette.muted,
+  },
+  depositPreviewVal: {
+    ...Typography.mono,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+  },
+  depositPreviewDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginVertical: 2,
+  },
+  depositPreviewTotalLabel: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '500',
+    color: Palette.ink,
+  },
+  depositPreviewTotalVal: {
+    ...Typography.mono,
+    fontSize: 14,
+    fontWeight: '600',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
   },
 
   /* ── 4. Optional Disclosure Card ───────────────────────────────────── */

@@ -58,6 +58,8 @@ export type InvestmentAssetType =
   | 'fx'
   | 'other';
 
+export type DepositRolloverMode = 'non_aro' | 'aro' | 'aro_plus';
+
 export interface InvestmentAsset {
   id: string;
   name: string;
@@ -71,6 +73,13 @@ export interface InvestmentAsset {
   linkedWalletId?: string;
   notes?: string;
   updatedAt: string;
+  /** Time Deposit fields (only populated when type === 'deposit') */
+  interestRate?: number;
+  taxRate?: number;
+  startDate?: string;
+  maturityDate?: string;
+  tenorDays?: number;
+  rolloverMode?: DepositRolloverMode;
 }
 
 export interface Category {
@@ -829,7 +838,13 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           current_value REAL NOT NULL DEFAULT 0,
           linked_wallet_id TEXT DEFAULT '',
           notes TEXT DEFAULT '',
-          updated_at TEXT NOT NULL
+          updated_at TEXT NOT NULL,
+          interest_rate REAL DEFAULT 0,
+          tax_rate REAL DEFAULT 0,
+          start_date TEXT DEFAULT '',
+          maturity_date TEXT DEFAULT '',
+          tenor_days INTEGER DEFAULT 0,
+          rollover_mode TEXT DEFAULT 'non_aro'
         );
       `);
 
@@ -867,6 +882,12 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
       await ensureColumn(db, 'transactions', 'investment_asset_id', 'TEXT DEFAULT NULL');
       await ensureColumn(db, 'transactions', 'investment_action', 'TEXT DEFAULT NULL');
       await ensureColumn(db, 'investment_assets', 'linked_wallet_id', "TEXT DEFAULT ''");
+      await ensureColumn(db, 'investment_assets', 'interest_rate', 'REAL DEFAULT 0');
+      await ensureColumn(db, 'investment_assets', 'tax_rate', 'REAL DEFAULT 0');
+      await ensureColumn(db, 'investment_assets', 'start_date', "TEXT DEFAULT ''");
+      await ensureColumn(db, 'investment_assets', 'maturity_date', "TEXT DEFAULT ''");
+      await ensureColumn(db, 'investment_assets', 'tenor_days', 'INTEGER DEFAULT 0');
+      await ensureColumn(db, 'investment_assets', 'rollover_mode', "TEXT DEFAULT 'non_aro'");
 
       await ensureColumn(db, 'pockets', 'target_amount', 'REAL NOT NULL DEFAULT 0');
       await ensureColumn(db, 'pockets', 'icon', "TEXT NOT NULL DEFAULT 'Briefcase'");
@@ -3351,6 +3372,7 @@ export async function deleteSetting(key: string): Promise<void> {
 
 const SENSITIVE_OR_INTERNAL_SETTING_KEYS = new Set([
   '__pre_restore_snapshot',
+  '__pre_restore_reason',
   'ai_disclosure_accepted',
   'app_lock_enabled',
   'app_lock_pin_hash',
@@ -3358,7 +3380,11 @@ const SENSITIVE_OR_INTERNAL_SETTING_KEYS = new Set([
 ]);
 
 function isExcludedBackupSetting(key: string): boolean {
-  return SENSITIVE_OR_INTERNAL_SETTING_KEYS.has(key) || key.startsWith('app_lock_');
+  return (
+    SENSITIVE_OR_INTERNAL_SETTING_KEYS.has(key) ||
+    key.startsWith('app_lock_') ||
+    key.startsWith('auto_backup_')
+  );
 }
 
 // Budgeting & Spending Limits
@@ -3961,31 +3987,105 @@ function normalizeInvestmentType(raw: unknown): InvestmentAssetType {
   return 'other';
 }
 
+function normalizeDepositRolloverModeDb(raw?: string | null): DepositRolloverMode {
+  const clean = (raw || '').trim().toLowerCase();
+  if (clean === 'aro') return 'aro';
+  if (clean === 'aro_plus' || clean === 'aro+') return 'aro_plus';
+  return 'non_aro';
+}
+
+function sanitizeDepositIsoDate(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return '';
+  const check = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== mo - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
+function sanitizeDepositRate(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.round(Math.min(100, n) * 10000) / 10000;
+}
+
+function sanitizeDepositTenorDays(raw: unknown, startDate?: string, maturityDate?: string): number {
+  if (startDate && maturityDate) {
+    const [sy, sm, sd] = startDate.split('-').map(Number);
+    const [my, mm, md] = maturityDate.split('-').map(Number);
+    const diff = Math.round((Date.UTC(my, mm - 1, md) - Date.UTC(sy, sm - 1, sd)) / 86_400_000);
+    if (Number.isFinite(diff) && diff > 0 && diff <= 36500) {
+      return diff;
+    }
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(36500, Math.round(n));
+}
+
+async function resolveDepositInterestCategory(db: SQLite.SQLiteDatabase): Promise<string> {
+  const preferred = await db.getFirstAsync<{ name: string }>(
+    `SELECT name FROM categories
+     WHERE type = 'income' AND LOWER(TRIM(name)) IN ('interest', 'investments')
+     ORDER BY CASE WHEN LOWER(TRIM(name)) = 'interest' THEN 0 ELSE 1 END
+     LIMIT 1`
+  );
+  if (preferred?.name) return preferred.name;
+  const fallback = await db.getFirstAsync<{ name: string }>(
+    `SELECT name FROM categories
+     WHERE type = 'income' AND LOWER(TRIM(name)) != 'transfer'
+     LIMIT 1`
+  );
+  return fallback?.name || 'Interest';
+}
+
 export async function getInvestmentAssets(): Promise<InvestmentAsset[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<any>(
     'SELECT * FROM investment_assets ORDER BY current_value DESC, name ASC'
   );
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    type: normalizeInvestmentType(r.type),
-    platform: r.platform || '',
-    currency: r.currency === 'USD' ? 'USD' : 'IDR',
-    quantity: Number.isFinite(Number(r.quantity)) ? Number(r.quantity) : 0,
-    unitLabel: r.unit_label || '',
-    costBasis: roundForCurrency(
-      Number.isFinite(Number(r.cost_basis)) ? Math.max(0, Number(r.cost_basis)) : 0,
-      r.currency === 'USD' ? 'USD' : 'IDR'
-    ),
-    currentValue: roundForCurrency(
-      Number.isFinite(Number(r.current_value)) ? Math.max(0, Number(r.current_value)) : 0,
-      r.currency === 'USD' ? 'USD' : 'IDR'
-    ),
-    linkedWalletId: r.linked_wallet_id || '',
-    notes: r.notes || '',
-    updatedAt: r.updated_at || new Date().toISOString(),
-  }));
+  return rows.map((r) => {
+    const curr: CurrencyType = r.currency === 'USD' ? 'USD' : 'IDR';
+    const startDate = sanitizeDepositIsoDate(r.start_date);
+    const maturityDate = sanitizeDepositIsoDate(r.maturity_date);
+    return {
+      id: r.id,
+      name: r.name,
+      type: normalizeInvestmentType(r.type),
+      platform: r.platform || '',
+      currency: curr,
+      quantity: Number.isFinite(Number(r.quantity)) ? Number(r.quantity) : 0,
+      unitLabel: r.unit_label || '',
+      costBasis: roundForCurrency(
+        Number.isFinite(Number(r.cost_basis)) ? Math.max(0, Number(r.cost_basis)) : 0,
+        curr
+      ),
+      currentValue: roundForCurrency(
+        Number.isFinite(Number(r.current_value)) ? Math.max(0, Number(r.current_value)) : 0,
+        curr
+      ),
+      linkedWalletId: r.linked_wallet_id || '',
+      notes: r.notes || '',
+      updatedAt: r.updated_at || new Date().toISOString(),
+      interestRate: sanitizeDepositRate(r.interest_rate),
+      taxRate: sanitizeDepositRate(r.tax_rate),
+      startDate,
+      maturityDate,
+      tenorDays: sanitizeDepositTenorDays(r.tenor_days, startDate, maturityDate),
+      rolloverMode: normalizeDepositRolloverModeDb(r.rollover_mode),
+    };
+  });
 }
 
 export interface SaveInvestmentAssetInput {
@@ -4000,6 +4100,12 @@ export interface SaveInvestmentAssetInput {
   currentValue: number;
   linkedWalletId?: string;
   notes?: string;
+  interestRate?: number;
+  taxRate?: number;
+  startDate?: string;
+  maturityDate?: string;
+  tenorDays?: number;
+  rolloverMode?: DepositRolloverMode;
 }
 
 export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Promise<string> {
@@ -4007,7 +4113,9 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
   if (!name) {
     throw new Error('Asset name is required.');
   }
-  const currency: CurrencyType = input.currency === 'USD' ? 'USD' : 'IDR';
+  const safeType = normalizeInvestmentType(input.type);
+  const currency: CurrencyType =
+    safeType === 'deposit' ? 'IDR' : input.currency === 'USD' ? 'USD' : 'IDR';
   const rawCurrent = Number(input.currentValue);
   const rawCost = Number(input.costBasis ?? 0);
   const rawQty = Number(input.quantity ?? 0);
@@ -4021,7 +4129,6 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
     throw new Error('Quantity must be a valid non-negative number.');
   }
 
-  const safeType = normalizeInvestmentType(input.type);
   const safePlatform = (input.platform || '').trim().slice(0, 60);
   const safeUnit = (input.unitLabel || '').trim().slice(0, 20);
   const safeNotes = (input.notes || '').trim().slice(0, 300);
@@ -4029,6 +4136,21 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
   const safeCost = roundForCurrency(rawCost, currency);
   const safeCurrent = roundForCurrency(rawCurrent, currency);
   const safeQty = rawQty > 0 ? Math.round(rawQty * 1e6) / 1e6 : 0;
+  const safeInterestRate = safeType === 'deposit' ? sanitizeDepositRate(input.interestRate) : 0;
+  const safeTaxRate = safeType === 'deposit' ? sanitizeDepositRate(input.taxRate) : 0;
+  const safeStartDate = safeType === 'deposit' ? sanitizeDepositIsoDate(input.startDate) : '';
+  const safeMaturityDate = safeType === 'deposit' ? sanitizeDepositIsoDate(input.maturityDate) : '';
+  const safeTenorDays =
+    safeType === 'deposit'
+      ? sanitizeDepositTenorDays(input.tenorDays, safeStartDate, safeMaturityDate)
+      : 0;
+  const safeRolloverMode: DepositRolloverMode =
+    safeType === 'deposit' ? normalizeDepositRolloverModeDb(input.rolloverMode) : 'non_aro';
+
+  if (safeType === 'deposit' && safeStartDate && safeMaturityDate && safeTenorDays <= 0) {
+    throw new Error('Maturity date must be after the placement date.');
+  }
+
   const updatedAt = new Date().toISOString();
   const id =
     input.id && input.id.trim()
@@ -4039,8 +4161,8 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
   await runSerializedWrite(async () => {
     await db.runAsync(
       `INSERT INTO investment_assets
-         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at, interest_rate, tax_rate, start_date, maturity_date, tenor_days, rollover_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          name = excluded.name,
          type = excluded.type,
@@ -4052,7 +4174,13 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
          current_value = excluded.current_value,
          linked_wallet_id = excluded.linked_wallet_id,
          notes = excluded.notes,
-         updated_at = excluded.updated_at`,
+         updated_at = excluded.updated_at,
+         interest_rate = excluded.interest_rate,
+         tax_rate = excluded.tax_rate,
+         start_date = excluded.start_date,
+         maturity_date = excluded.maturity_date,
+         tenor_days = excluded.tenor_days,
+         rollover_mode = excluded.rollover_mode`,
       id,
       name,
       safeType,
@@ -4064,7 +4192,13 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
       safeCurrent,
       safeLinkedWalletId,
       safeNotes,
-      updatedAt
+      updatedAt,
+      safeInterestRate,
+      safeTaxRate,
+      safeStartDate,
+      safeMaturityDate,
+      safeTenorDays,
+      safeRolloverMode
     );
   });
   return id;
@@ -4319,6 +4453,12 @@ export interface CreateAndBuyInvestmentParams {
   exchangeRate?: number;
   quantity?: number;
   notes?: string;
+  interestRate?: number;
+  taxRate?: number;
+  startDate?: string;
+  maturityDate?: string;
+  tenorDays?: number;
+  rolloverMode?: DepositRolloverMode;
 }
 
 export interface CreateAndBuyInvestmentResult {
@@ -4329,8 +4469,8 @@ export interface CreateAndBuyInvestmentResult {
 }
 
 /**
- * Atomically creates a new investment asset AND executes its initial Buy from the selected
- * account (and optional pocket) in a single SQLite transaction.
+ * Atomically creates a new investment/deposit asset AND executes its initial Buy/Placement
+ * from the selected account (and optional pocket) in a single SQLite transaction.
  */
 export async function createAndBuyInvestmentAsset(
   params: CreateAndBuyInvestmentParams
@@ -4348,11 +4488,27 @@ export async function createAndBuyInvestmentAsset(
     throw new Error('Quantity must be a valid non-negative number.');
   }
   const safeType = normalizeInvestmentType(params.type);
+  const isDepositAsset = safeType === 'deposit';
   const safePlatform = (params.platform || '').trim().slice(0, 60);
-  const aCurr: CurrencyType = params.currency === 'USD' ? 'USD' : 'IDR';
+  const aCurr: CurrencyType = isDepositAsset ? 'IDR' : params.currency === 'USD' ? 'USD' : 'IDR';
   const safeUnit = (params.unitLabel || '').trim().slice(0, 20);
   const safeNotes = (params.notes || '').trim().slice(0, 300);
   const safeQty = qtyRaw > 0 ? Math.round(qtyRaw * 1e6) / 1e6 : 0;
+
+  const safeInterestRate = isDepositAsset ? sanitizeDepositRate(params.interestRate) : 0;
+  const safeTaxRate = isDepositAsset ? sanitizeDepositRate(params.taxRate) : 0;
+  const safeStartDate = isDepositAsset ? sanitizeDepositIsoDate(params.startDate) : '';
+  const safeMaturityDate = isDepositAsset ? sanitizeDepositIsoDate(params.maturityDate) : '';
+  const safeTenorDays = isDepositAsset
+    ? sanitizeDepositTenorDays(params.tenorDays, safeStartDate, safeMaturityDate)
+    : 0;
+  const safeRolloverMode: DepositRolloverMode = isDepositAsset
+    ? normalizeDepositRolloverModeDb(params.rolloverMode)
+    : 'non_aro';
+
+  if (isDepositAsset && safeStartDate && safeMaturityDate && safeTenorDays <= 0) {
+    throw new Error('Maturity date must be after the placement date.');
+  }
 
   const db = await getDatabase();
 
@@ -4379,6 +4535,9 @@ export async function createAndBuyInvestmentAsset(
     const isFxAsset = safeType === 'fx';
     if (isFxAsset && wCurr !== 'IDR') {
       throw new Error('Foreign currency trades must be settled using an IDR account.');
+    }
+    if (isDepositAsset && wCurr !== 'IDR') {
+      throw new Error('Time deposits must be placed using an IDR account.');
     }
     const fxCode = (safeUnit || 'USD').trim().toUpperCase();
     let safeRate = 0;
@@ -4433,8 +4592,8 @@ export async function createAndBuyInvestmentAsset(
 
     await db.runAsync(
       `INSERT INTO investment_assets
-         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+         (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at, interest_rate, tax_rate, start_date, maturity_date, tenor_days, rollover_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
       assetId,
       safeName,
       safeType,
@@ -4445,7 +4604,13 @@ export async function createAndBuyInvestmentAsset(
       assetAmount,
       assetAmount,
       safeNotes,
-      updatedAt
+      updatedAt,
+      safeInterestRate,
+      safeTaxRate,
+      safeStartDate,
+      safeMaturityDate,
+      safeTenorDays,
+      safeRolloverMode
     );
 
     await applyBalanceDeltasBatch(
@@ -4455,18 +4620,21 @@ export async function createAndBuyInvestmentAsset(
     );
 
     const txId = `tx_inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const merchant = `Buy ${safeName}`.slice(0, 120);
+    const merchant = `${isDepositAsset ? 'Place' : 'Buy'} ${safeName}`.slice(0, 120);
     const noteParts: string[] = [];
     if (safeNotes) {
       noteParts.push(safeNotes.slice(0, 260));
     }
-    if (wCurr !== aCurr) {
+    if (isDepositAsset) {
+      if (safeInterestRate > 0) noteParts.push(`${safeInterestRate}% p.a.`);
+      if (safeMaturityDate) noteParts.push(`Matures ${safeMaturityDate}`);
+    } else if (wCurr !== aCurr) {
       noteParts.push(`Converted to ${aCurr}`);
       noteParts.push(`Rate: 1 USD = ${safeRate.toLocaleString('en-US')} IDR`);
     } else if (isFxAsset && safeRate > 0) {
       noteParts.push(`Rate: 1 ${fxCode} = ${safeRate.toLocaleString('en-US')} IDR`);
     }
-    if (safeQty > 0) {
+    if (!isDepositAsset && safeQty > 0) {
       noteParts.push(isFxAsset ? `${safeQty} ${fxCode}` : `Qty: ${safeQty}`);
     }
 
@@ -4481,7 +4649,7 @@ export async function createAndBuyInvestmentAsset(
       walletAmount,
       wCurr,
       updatedAt,
-      noteParts.join(' • '),
+      noteParts.join(' • ').slice(0, 500),
       safeRate,
       assetId
     );
@@ -4495,13 +4663,412 @@ export async function createAndBuyInvestmentAsset(
   });
 }
 
-export async function deleteInvestmentAsset(id: string): Promise<void> {
+export interface DisburseDepositParams {
+  assetId: string;
+  walletId: string;
+  pocketId?: string;
+  principalReturned?: number;
+  netInterest: number;
+  earlyBreak?: boolean;
+  notes?: string;
+}
+
+export interface DisburseDepositResult {
+  principalTxId: string | null;
+  interestTxId: string | null;
+  principalReturned: number;
+  netInterest: number;
+  totalDisbursed: number;
+}
+
+/**
+ * Atomically disburses a Time Deposit into the chosen IDR account/pocket:
+ * - Principal returns as a neutral non-income Transfer ('Investment' channel)
+ * - Net interest logs as real Income under 'Interest' (counts toward Tracker cashflow)
+ * - Removes the completed deposit contract from active Deposits.
+ */
+export async function disburseDepositAsset(
+  params: DisburseDepositParams
+): Promise<DisburseDepositResult> {
+  const cleanAssetId = (params.assetId || '').trim();
+  if (!cleanAssetId) throw new Error('Deposit asset was not found.');
+
+  const db = await getDatabase();
+  return withSerializedTransaction(db, async () => {
+    const asset = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      type: string;
+      currency: CurrencyType;
+      current_value: number;
+      interest_rate?: number;
+      tax_rate?: number;
+    }>(
+      'SELECT id, name, type, currency, current_value, interest_rate, tax_rate FROM investment_assets WHERE id = ?',
+      cleanAssetId
+    );
+    if (!asset || normalizeInvestmentType(asset.type) !== 'deposit') {
+      throw new Error('Selected time deposit was not found.');
+    }
+
+    const wallet = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      balance: number;
+      currency: CurrencyType;
+    }>(
+      'SELECT id, name, balance, currency FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+      params.walletId
+    );
+    if (!wallet) {
+      throw new Error('Destination account was not found.');
+    }
+    const wCurr: CurrencyType = wallet.currency === 'USD' ? 'USD' : 'IDR';
+    if (wCurr !== 'IDR') {
+      throw new Error('Time deposits must be disbursed into an IDR account.');
+    }
+
+    const pocketId = (params.pocketId || '').trim();
+    if (pocketId) {
+      const pocket = await db.getFirstAsync<{ id: string; wallet_id: string }>(
+        'SELECT id, wallet_id FROM pockets WHERE id = ?',
+        pocketId
+      );
+      if (!pocket || pocket.wallet_id !== wallet.id) {
+        throw new Error('Selected pocket does not belong to this account.');
+      }
+    }
+
+    const rawPrincipal =
+      params.principalReturned !== undefined ? Number(params.principalReturned) : Number(asset.current_value);
+    const rawInterest = Number(params.netInterest ?? 0);
+    if (!Number.isFinite(rawPrincipal) || rawPrincipal < 0 || rawPrincipal > 1e14) {
+      throw new Error('Principal amount must be a valid non-negative number.');
+    }
+    if (!Number.isFinite(rawInterest) || rawInterest < 0 || rawInterest > 1e14) {
+      throw new Error('Net interest must be a valid non-negative number.');
+    }
+
+    const safePrincipal = roundForCurrency(rawPrincipal, 'IDR');
+    const safeInterest = roundForCurrency(rawInterest, 'IDR');
+    const totalDisbursed = roundForCurrency(safePrincipal + safeInterest, 'IDR');
+    if (totalDisbursed <= 0) {
+      throw new Error('Disbursement total must be greater than zero.');
+    }
+
+    await applyBalanceDeltasBatch(db, [
+      { walletId: wallet.id, pocketId, delta: totalDisbursed },
+    ]);
+
+    const nowMs = Date.now();
+    const principalTs = new Date(nowMs).toISOString();
+    const interestTs = new Date(nowMs + 1000).toISOString();
+    const cleanNote = (params.notes || '').trim().slice(0, 260);
+    let principalTxId: string | null = null;
+    let interestTxId: string | null = null;
+
+    if (safePrincipal > 0) {
+      principalTxId = `tx_dep_p_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+      const merchant = `${params.earlyBreak ? 'Early Break' : 'Disburse'} ${asset.name}`.slice(0, 120);
+      const pNotes = [
+        cleanNote,
+        params.earlyBreak ? 'Early redemption principal' : 'Deposit principal returned',
+      ]
+        .filter(Boolean)
+        .join(' • ')
+        .slice(0, 500);
+      await db.runAsync(
+        `INSERT INTO transactions
+           (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
+         VALUES (?, ?, ?, ?, 'Transfer', 'income', ?, 'IDR', 0, 0, ?, 'Investment', ?, '', NULL, 0, ?, 'sell')`,
+        principalTxId,
+        wallet.id,
+        pocketId,
+        merchant,
+        safePrincipal,
+        principalTs,
+        pNotes,
+        asset.id
+      );
+    }
+
+    if (safeInterest > 0) {
+      const interestCategory = await resolveDepositInterestCategory(db);
+      interestTxId = `tx_dep_i_${nowMs}_${Math.random().toString(36).slice(2, 7)}`;
+      const merchant = `Interest · ${asset.name}`.slice(0, 120);
+      const taxRate = sanitizeDepositRate(asset.tax_rate);
+      const iNotes = [
+        cleanNote,
+        taxRate > 0 ? `Net after ${taxRate}% tax` : 'Deposit interest payout',
+      ]
+        .filter(Boolean)
+        .join(' • ')
+        .slice(0, 500);
+      await db.runAsync(
+        `INSERT INTO transactions
+           (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
+         VALUES (?, ?, ?, ?, ?, 'income', ?, 'IDR', 0, 0, ?, 'Bank Transfer', ?, '', NULL, 0, ?, 'sell')`,
+        interestTxId,
+        wallet.id,
+        pocketId,
+        merchant,
+        interestCategory,
+        safeInterest,
+        interestTs,
+        iNotes,
+        asset.id
+      );
+    }
+
+    await db.runAsync('DELETE FROM investment_assets WHERE id = ?', asset.id);
+
+    return {
+      principalTxId,
+      interestTxId,
+      principalReturned: safePrincipal,
+      netInterest: safeInterest,
+      totalDisbursed,
+    };
+  });
+}
+
+export interface RolloverDepositParams {
+  assetId: string;
+  mode: 'aro' | 'aro_plus';
+  nextStartDate: string;
+  nextMaturityDate: string;
+  nextInterestRate?: number;
+  nextTaxRate?: number;
+  netInterest: number;
+  walletId?: string;
+  pocketId?: string;
+  notes?: string;
+}
+
+export interface RolloverDepositResult {
+  interestTxId: string | null;
+  newPrincipal: number;
+  netInterest: number;
+  nextStartDate: string;
+  nextMaturityDate: string;
+}
+
+/**
+ * Atomically rolls over a Time Deposit into a new cycle:
+ * - ARO: principal stays constant; net interest is disbursed as real Income ('Interest') to account/pocket
+ * - ARO+: net interest compounds into the new deposit principal (no wallet movement)
+ */
+export async function rolloverDepositAsset(
+  params: RolloverDepositParams
+): Promise<RolloverDepositResult> {
+  const cleanAssetId = (params.assetId || '').trim();
+  if (!cleanAssetId) throw new Error('Deposit asset was not found.');
+
+  const safeStart = sanitizeDepositIsoDate(params.nextStartDate);
+  const safeMaturity = sanitizeDepositIsoDate(params.nextMaturityDate);
+  const nextTenorDays = sanitizeDepositTenorDays(0, safeStart, safeMaturity);
+  if (!safeStart || !safeMaturity || nextTenorDays <= 0) {
+    throw new Error('New maturity date must be after the new start date.');
+  }
+
+  const rawInterest = Number(params.netInterest ?? 0);
+  if (!Number.isFinite(rawInterest) || rawInterest < 0 || rawInterest > 1e14) {
+    throw new Error('Net interest must be a valid non-negative number.');
+  }
+  const safeInterest = roundForCurrency(rawInterest, 'IDR');
+
+  const db = await getDatabase();
+  return withSerializedTransaction(db, async () => {
+    const asset = await db.getFirstAsync<{
+      id: string;
+      name: string;
+      type: string;
+      current_value: number;
+      interest_rate?: number;
+      tax_rate?: number;
+    }>(
+      'SELECT id, name, type, current_value, interest_rate, tax_rate FROM investment_assets WHERE id = ?',
+      cleanAssetId
+    );
+    if (!asset || normalizeInvestmentType(asset.type) !== 'deposit') {
+      throw new Error('Selected time deposit was not found.');
+    }
+
+    const nextRate =
+      params.nextInterestRate !== undefined
+        ? sanitizeDepositRate(params.nextInterestRate)
+        : sanitizeDepositRate(asset.interest_rate);
+    const nextTax =
+      params.nextTaxRate !== undefined
+        ? sanitizeDepositRate(params.nextTaxRate)
+        : sanitizeDepositRate(asset.tax_rate);
+
+    const updatedAt = new Date().toISOString();
+    const cleanNote = (params.notes || '').trim().slice(0, 260);
+    let interestTxId: string | null = null;
+    let newPrincipal = roundForCurrency(asset.current_value, 'IDR');
+
+    if (params.mode === 'aro_plus') {
+      newPrincipal = roundForCurrency(asset.current_value + safeInterest, 'IDR');
+    } else if (safeInterest > 0) {
+      if (!params.walletId) {
+        throw new Error('Select an IDR account to receive the interest payout.');
+      }
+      const wallet = await db.getFirstAsync<{
+        id: string;
+        name: string;
+        balance: number;
+        currency: CurrencyType;
+      }>(
+        'SELECT id, name, balance, currency FROM wallets WHERE id = ? AND COALESCE(is_deleted, 0) = 0',
+        params.walletId
+      );
+      if (!wallet) {
+        throw new Error('Destination account was not found.');
+      }
+      if ((wallet.currency === 'USD' ? 'USD' : 'IDR') !== 'IDR') {
+        throw new Error('Interest payouts must be deposited into an IDR account.');
+      }
+      const pocketId = (params.pocketId || '').trim();
+      if (pocketId) {
+        const pocket = await db.getFirstAsync<{ id: string; wallet_id: string }>(
+          'SELECT id, wallet_id FROM pockets WHERE id = ?',
+          pocketId
+        );
+        if (!pocket || pocket.wallet_id !== wallet.id) {
+          throw new Error('Selected pocket does not belong to this account.');
+        }
+      }
+
+      await applyBalanceDeltasBatch(db, [
+        { walletId: wallet.id, pocketId, delta: safeInterest },
+      ]);
+
+      const interestCategory = await resolveDepositInterestCategory(db);
+      interestTxId = `tx_dep_aro_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const merchant = `Interest · ${asset.name}`.slice(0, 120);
+      const iNotes = [cleanNote, `ARO rollover · Matures ${safeMaturity}`]
+        .filter(Boolean)
+        .join(' • ')
+        .slice(0, 500);
+      await db.runAsync(
+        `INSERT INTO transactions
+           (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
+         VALUES (?, ?, ?, ?, ?, 'income', ?, 'IDR', 0, 0, ?, 'Bank Transfer', ?, '', NULL, 0, ?, 'sell')`,
+        interestTxId,
+        wallet.id,
+        pocketId,
+        merchant,
+        interestCategory,
+        safeInterest,
+        updatedAt,
+        iNotes,
+        asset.id
+      );
+    }
+
+    await db.runAsync(
+      `UPDATE investment_assets
+       SET cost_basis = ?,
+           current_value = ?,
+           interest_rate = ?,
+           tax_rate = ?,
+           start_date = ?,
+           maturity_date = ?,
+           tenor_days = ?,
+           rollover_mode = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      newPrincipal,
+      newPrincipal,
+      nextRate,
+      nextTax,
+      safeStart,
+      safeMaturity,
+      nextTenorDays,
+      params.mode,
+      updatedAt,
+      asset.id
+    );
+
+    return {
+      interestTxId,
+      newPrincipal,
+      netInterest: safeInterest,
+      nextStartDate: safeStart,
+      nextMaturityDate: safeMaturity,
+    };
+  });
+}
+
+export interface DeleteInvestmentAssetOptions {
+  revertTrades?: boolean;
+}
+
+export async function deleteInvestmentAsset(
+  id: string,
+  options?: DeleteInvestmentAssetOptions
+): Promise<void> {
   const cleanId = (id || '').trim();
   if (!cleanId) return;
   const db = await getDatabase();
-  await runSerializedWrite(async () => {
+  const revertTrades = Boolean(options?.revertTrades);
+  const imagesToDelete: string[] = [];
+
+  await withSerializedTransaction(db, async () => {
+    if (revertTrades) {
+      const linkedRows = await db.getAllAsync<{
+        id: string;
+        wallet_id: string;
+        pocket_id: string;
+        type: TransactionType;
+        amount: number;
+        image_uri?: string;
+        deleted_wallet_name?: string;
+        deleted_pocket_name?: string;
+      }>(
+        `SELECT id, wallet_id, pocket_id, type, amount, image_uri, deleted_wallet_name, deleted_pocket_name
+         FROM transactions
+         WHERE investment_asset_id = ?`,
+        cleanId
+      );
+
+      if (linkedRows.length > 0) {
+        const hasArchived = linkedRows.some(
+          (row) => Boolean(row.deleted_wallet_name || row.deleted_pocket_name)
+        );
+        if (hasArchived) {
+          throw new Error(
+            'Cannot revert trades because one or more linked entries belong to a deleted account or pocket. Choose "Delete Asset Only" instead.'
+          );
+        }
+
+        // Reverse all linked buy (+amount) and sell (-amount) legs atomically
+        await applyBalanceDeltasBatch(
+          db,
+          linkedRows.map((row) => ({
+            walletId: row.wallet_id,
+            pocketId: row.pocket_id || '',
+            delta: row.type === 'expense' ? row.amount : -row.amount,
+          }))
+        );
+
+        for (const row of linkedRows) {
+          await db.runAsync('DELETE FROM transaction_items WHERE transaction_id = ?', row.id);
+          await db.runAsync('DELETE FROM transactions WHERE id = ?', row.id);
+          if (row.image_uri) {
+            imagesToDelete.push(row.image_uri);
+          }
+        }
+      }
+    }
+
     await db.runAsync('DELETE FROM investment_assets WHERE id = ?', cleanId);
   });
+
+  for (const uri of imagesToDelete) {
+    await deleteReceiptImageIfLocal(uri);
+  }
 }
 
 export interface AppExportData {
@@ -4958,10 +5525,15 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
 
   // Keep the pre-restore data so the user can undo an accidental restore
   let previousSnapshot = '';
+  let previousReason: 'restore' | 'wipe' = 'restore';
   try {
     previousSnapshot = options.skipSnapshot
       ? await getSetting(PRE_RESTORE_KEY, '')
       : await exportAllData();
+    if (options.skipSnapshot) {
+      const storedReason = await getSetting(PRE_RESTORE_REASON_KEY, 'restore');
+      previousReason = storedReason === 'wipe' ? 'wipe' : 'restore';
+    }
   } catch {
     previousSnapshot = '';
   }
@@ -4969,14 +5541,14 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
   const db = await getDatabase();
   try {
     await withSerializedTransaction(db, async () => {
-      // Clear current database contents cleanly while preserving device-local security/disclosure keys
+      // Clear current database contents cleanly while preserving device-local security/auto-backup/disclosure keys
       await db.runAsync('DELETE FROM transaction_items');
       await db.runAsync('DELETE FROM transactions');
       await db.runAsync('DELETE FROM pockets');
       await db.runAsync('DELETE FROM wallets');
       await db.runAsync('DELETE FROM investment_assets');
       await db.runAsync(
-        "DELETE FROM app_settings WHERE key NOT LIKE 'app_lock_%' AND key != 'ai_disclosure_accepted'"
+        "DELETE FROM app_settings WHERE key NOT LIKE 'app_lock_%' AND key NOT LIKE 'auto_backup_%' AND key != 'ai_disclosure_accepted'"
       );
 
       // Restore strictly allowlisted and structure-validated settings only
@@ -5145,16 +5717,23 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
 
       // Restore investment assets (optional for backwards compatibility with older backups)
       for (const inv of investmentAssets) {
-        const invCurr = sanitizeImportCurrency(inv.currency);
+        const invType = normalizeInvestmentType(inv.type);
+        const invCurr = invType === 'deposit' ? 'IDR' : sanitizeImportCurrency(inv.currency);
         const rawLinkedId = typeof inv.linkedWalletId === 'string' ? clampImportStr(inv.linkedWalletId, 120) : '';
         const safeLinkedId = rawLinkedId && walletIds.has(rawLinkedId) ? rawLinkedId : '';
+        const safeStartDate = invType === 'deposit' ? sanitizeDepositIsoDate(inv.startDate) : '';
+        const safeMaturityDate = invType === 'deposit' ? sanitizeDepositIsoDate(inv.maturityDate) : '';
+        const safeTenorDays =
+          invType === 'deposit'
+            ? sanitizeDepositTenorDays(inv.tenorDays, safeStartDate, safeMaturityDate)
+            : 0;
         await db.runAsync(
           `INSERT INTO investment_assets
-             (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at, interest_rate, tax_rate, start_date, maturity_date, tenor_days, rollover_mode)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           clampImportStr(inv.id, 120),
           clampImportStr(inv.name.trim(), 80, 'Asset'),
-          normalizeInvestmentType(inv.type),
+          invType,
           clampImportStr(inv.platform || '', 60),
           invCurr,
           sanitizeImportNonNegative(inv.quantity ?? 0, 'USD'),
@@ -5163,7 +5742,13 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           sanitizeImportNonNegative(inv.currentValue ?? 0, invCurr),
           safeLinkedId,
           clampImportStr(inv.notes || '', 300),
-          clampImportStr(inv.updatedAt || new Date().toISOString(), 64, new Date().toISOString())
+          clampImportStr(inv.updatedAt || new Date().toISOString(), 64, new Date().toISOString()),
+          invType === 'deposit' ? sanitizeDepositRate(inv.interestRate) : 0,
+          invType === 'deposit' ? sanitizeDepositRate(inv.taxRate) : 0,
+          safeStartDate,
+          safeMaturityDate,
+          safeTenorDays,
+          invType === 'deposit' ? normalizeDepositRolloverModeDb(inv.rolloverMode) : 'non_aro'
         );
       }
 
@@ -5176,6 +5761,11 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
           'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
           PRE_RESTORE_KEY,
           previousSnapshot
+        );
+        await db.runAsync(
+          'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+          PRE_RESTORE_REASON_KEY,
+          previousReason
         );
       }
     });
@@ -5190,9 +5780,40 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
   }
 }
 
-// Wipe all user transactions, accounts, and pockets, resetting to fresh state
+// Wipe all user transactions, accounts, and pockets, resetting to fresh state.
+// Preserves a pre-wipe recovery snapshot (unless DB is already empty, in which case any existing
+// recovery snapshot is preserved) and keeps device-local auto-backup config + empty-guard metadata intact.
 export async function wipeAllData(): Promise<void> {
   const db = await getDatabase();
+  let preWipeSnapshot = '';
+  let existingSnapshot = '';
+  let existingReason: 'restore' | 'wipe' = 'restore';
+
+  try {
+    const [wallets, pockets, transactions, investmentAssets, prevSnap, prevReason] =
+      await Promise.all([
+        getWallets(),
+        getPockets(),
+        getTransactions(),
+        getInvestmentAssets(),
+        getSetting(PRE_RESTORE_KEY, ''),
+        getSetting(PRE_RESTORE_REASON_KEY, 'restore'),
+      ]);
+    existingSnapshot = prevSnap;
+    existingReason = prevReason === 'wipe' ? 'wipe' : 'restore';
+    const hasMeaningfulData =
+      transactions.length > 0 ||
+      investmentAssets.length > 0 ||
+      pockets.length > 0 ||
+      wallets.length > 1 ||
+      wallets.some((w) => Math.abs(Number(w.balance) || 0) >= 0.01);
+    if (hasMeaningfulData) {
+      preWipeSnapshot = await exportAllData();
+    }
+  } catch {
+    preWipeSnapshot = '';
+  }
+
   await withSerializedTransaction(db, async () => {
     await db.runAsync('DELETE FROM transaction_items');
     await db.runAsync('DELETE FROM transactions');
@@ -5200,7 +5821,9 @@ export async function wipeAllData(): Promise<void> {
     await db.runAsync('DELETE FROM wallets');
     await db.runAsync('DELETE FROM categories');
     await db.runAsync('DELETE FROM investment_assets');
-    await db.runAsync("DELETE FROM app_settings WHERE key != 'ai_disclosure_accepted'");
+    await db.runAsync(
+      "DELETE FROM app_settings WHERE key != 'ai_disclosure_accepted' AND key NOT LIKE 'auto_backup_%'"
+    );
 
     // Restore factory categories and a clean default account
     await seedDefaultCategories(db, true);
@@ -5212,19 +5835,51 @@ export async function wipeAllData(): Promise<void> {
        VALUES (?, 'Main Account', 'bank', 0, 'IDR', '#CC785C', '')`,
       defaultWalletId
     );
+
+    const snapshotToKeep = preWipeSnapshot || existingSnapshot;
+    const reasonToKeep: 'restore' | 'wipe' = preWipeSnapshot ? 'wipe' : existingReason;
+    if (snapshotToKeep) {
+      await db.runAsync(
+        'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+        PRE_RESTORE_KEY,
+        snapshotToKeep
+      );
+      await db.runAsync(
+        'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)',
+        PRE_RESTORE_REASON_KEY,
+        reasonToKeep
+      );
+    }
   });
   await clearAllReceiptImages();
 }
 
 // ---------------------------------------------------------------
-// Restore safety net: keep the data that existed right before an import
-// so an accidental restore can be undone from Settings.
+// Restore & Wipe safety net: keep the data that existed right before
+// an import or wipe so accidental resets can be undone from Settings.
 // ---------------------------------------------------------------
 const PRE_RESTORE_KEY = '__pre_restore_snapshot';
+const PRE_RESTORE_REASON_KEY = '__pre_restore_reason';
+
+export interface PreRestoreSnapshotInfo {
+  available: boolean;
+  reason: 'restore' | 'wipe';
+}
+
+export async function getPreRestoreSnapshotInfo(): Promise<PreRestoreSnapshotInfo> {
+  const [snapshot, rawReason] = await Promise.all([
+    getSetting(PRE_RESTORE_KEY, ''),
+    getSetting(PRE_RESTORE_REASON_KEY, 'restore'),
+  ]);
+  return {
+    available: snapshot.trim().length > 2,
+    reason: rawReason === 'wipe' ? 'wipe' : 'restore',
+  };
+}
 
 export async function hasPreRestoreSnapshot(): Promise<boolean> {
-  const snapshot = await getSetting(PRE_RESTORE_KEY, '');
-  return snapshot.trim().length > 2;
+  const info = await getPreRestoreSnapshotInfo();
+  return info.available;
 }
 
 export async function restorePreRestoreSnapshot(): Promise<void> {

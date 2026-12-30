@@ -346,9 +346,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
     ? 'Logging...'
     : checkedItems.length === 0
       ? 'Select an item'
-      : privacyMode
-        ? `Log ${checkedItems.length} ${checkedItems.length === 1 ? 'Item' : 'Items'}`
-        : `Log ${checkedItems.length} ${checkedItems.length === 1 ? 'Item' : 'Items'} · ${formattedTotal}`;
+      : `Log ${checkedItems.length} ${checkedItems.length === 1 ? 'Item' : 'Items'}`;
 
   const overrideWallet = lastOverrideItem ? walletById.get(lastOverrideItem.walletId) : undefined;
   const overrideCurrency: CurrencyType = overrideWallet?.currency || 'IDR';
@@ -359,7 +357,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
       onClose={onClose}
       sheetStyle={styles.sheetSurface}
     >
-      {/* Clean Total-First Editorial Header (max 2 trailing actions) */}
+      {/* Slim Editorial Header — saves vertical space for the checklist */}
       <View style={styles.sheetHeader}>
         <View style={styles.dragHandleWrap}>
           <View
@@ -373,7 +371,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
           <View style={styles.routineIconCircle}>
             <CategoryIcon
               name={currentRoutine.icon || 'Bus'}
-              size={19}
+              size={17}
               color={Palette.primary}
             />
           </View>
@@ -388,7 +386,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
               </Text>
               {alreadyLoggedOnDate ? (
                 <View style={styles.doneInline}>
-                  <CheckCircle2 size={12} color={Palette.success} strokeWidth={2.3} />
+                  <CheckCircle2 size={11.5} color={Palette.success} strokeWidth={2.2} />
                   <Text style={styles.doneInlineText} numberOfLines={1}>
                     Done {targetDateLabel}
                   </Text>
@@ -399,48 +397,35 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
 
           <View style={styles.headerActions}>
             <TouchableOpacity
-              style={styles.headerCircleBtn}
+              style={styles.headerIconBtn}
               onPress={() => {
                 AppHaptics.light();
                 onEditRoutine(currentRoutine);
               }}
-              activeOpacity={0.75}
+              activeOpacity={0.72}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
               accessibilityRole="button"
               accessibilityLabel="Edit routine"
             >
-              <Edit3 size={15} color={Palette.ink} strokeWidth={2} />
+              <Edit3 size={15} color={Palette.ink} strokeWidth={1.9} />
             </TouchableOpacity>
             <TouchableOpacity
-              style={styles.headerCircleBtn}
+              style={styles.headerIconBtn}
               onPress={() => {
                 AppHaptics.light();
                 onClose();
               }}
-              activeOpacity={0.75}
+              activeOpacity={0.72}
               hitSlop={{ top: 8, bottom: 8, left: 6, right: 8 }}
               accessibilityRole="button"
               accessibilityLabel="Close"
             >
-              <X size={16} color={Palette.muted} strokeWidth={2.1} />
+              <X size={16} color={Palette.muted} strokeWidth={2} />
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* Total-First Display */}
-        <Text
-          style={[
-            styles.heroTotalAmount,
-            !privacyMode && isIncomeOnlySelection && { color: Palette.success },
-          ]}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.68}
-        >
-          {formattedTotal}
-        </Text>
-
-        {/* Inline Text Date Switcher + Select All (zero boxy segmented pill clutter) */}
+        {/* Inline Date Switcher + Select All */}
         <View style={styles.controlsStrip}>
           <View style={styles.dateInlineRow}>
             <TouchableOpacity
@@ -505,7 +490,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
               <Calendar
                 size={12}
                 color={isCustomDate ? Palette.primary : Palette.muted}
-                strokeWidth={2.1}
+                strokeWidth={1.9}
               />
               <Text
                 style={[
@@ -574,15 +559,13 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
                   accessibilityLabel={`${item.merchantName}, ${wallet ? formatCurrency(effectiveAmount, wallet.currency, privacyMode) : 'account removed'}`}
                 >
                   <View style={[styles.checkCircle, checked && styles.checkCircleActive]}>
-                    {checked ? <Check size={12} color={Palette.white} strokeWidth={2.8} /> : null}
+                    {checked ? <Check size={11} color={Palette.white} strokeWidth={2.6} /> : null}
                   </View>
 
                   <View style={styles.rowCenter}>
-                    <View style={styles.rowTitleLine}>
-                      <Text style={styles.rowTitle} numberOfLines={1}>
-                        {item.merchantName}
-                      </Text>
-                    </View>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {item.merchantName}
+                    </Text>
 
                     {isMissingWallet ? (
                       <View style={styles.missingRow}>
@@ -594,7 +577,7 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
                         <CategoryIcon
                           name={resolvedIconName}
                           size={11}
-                          color={isIncome ? Palette.success : Palette.muted}
+                          color={isIncome ? Palette.success : Palette.mutedSoft}
                         />
                         <Text style={styles.rowMeta} numberOfLines={1}>
                           {wallet.name}
@@ -651,8 +634,22 @@ export const RunRoutineModal: React.FC<RunRoutineModalProps> = ({
         })}
       </ScrollView>
 
-      {/* Compact Sticky Primary CTA */}
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      {/* Compact Footer: Live Total Strip + Clean CTA */}
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+        <View style={styles.footerTotalRow}>
+          <Text style={styles.footerTotalLabel}>Total</Text>
+          <Text
+            style={[
+              styles.footerTotalValue,
+              !privacyMode && isIncomeOnlySelection && { color: Palette.success },
+            ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.72}
+          >
+            {formattedTotal}
+          </Text>
+        </View>
         <TouchableOpacity
           style={[
             styles.logBtn,
@@ -732,30 +729,30 @@ const styles = StyleSheet.create({
   sheetHeader: {
     paddingHorizontal: 20,
     paddingTop: 10,
-    paddingBottom: 14,
+    paddingBottom: 12,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: Palette.hairline,
     backgroundColor: Palette.canvas,
   },
   dragHandleWrap: {
     alignItems: 'center',
-    marginBottom: 12,
+    marginBottom: 10,
   },
   dragHandle: {
-    width: 36,
-    height: 4,
+    width: 34,
+    height: 3.5,
     borderRadius: 2,
     backgroundColor: Palette.hairline,
   },
   identityBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 11,
   },
   routineIconCircle: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     backgroundColor: Palette.tintExpense,
     alignItems: 'center',
     justifyContent: 'center',
@@ -767,8 +764,9 @@ const styles = StyleSheet.create({
   },
   routineTitle: {
     ...Typography.editorialTitle,
-    fontSize: 18.5,
-    lineHeight: 24,
+    fontSize: 17.5,
+    lineHeight: 22,
+    fontWeight: '500',
     color: Palette.ink,
   },
   metaInlineRow: {
@@ -776,11 +774,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     flexWrap: 'wrap',
     gap: 8,
-    marginTop: 2,
+    marginTop: 1,
   },
   routineMeta: {
     ...Typography.caption,
     fontSize: 12,
+    fontWeight: '400',
     color: Palette.muted,
   },
   doneInline: {
@@ -791,33 +790,22 @@ const styles = StyleSheet.create({
   doneInlineText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '500',
     color: Palette.success,
   },
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexShrink: 0,
   },
-  headerCircleBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+  headerIconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  heroTotalAmount: {
-    ...Typography.display,
-    fontSize: 28,
-    lineHeight: 34,
-    fontWeight: '700',
-    color: Palette.ink,
-    marginTop: 16,
-    includeFontPadding: false,
   },
   controlsStrip: {
     flexDirection: 'row',
@@ -835,12 +823,12 @@ const styles = StyleSheet.create({
   dateLinkText: {
     ...Typography.caption,
     fontSize: 12.5,
-    fontWeight: '500',
+    fontWeight: '400',
     color: Palette.muted,
   },
   dateLinkTextActive: {
     color: Palette.primary,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   inlineSep: {
     ...Typography.caption,
@@ -856,24 +844,24 @@ const styles = StyleSheet.create({
   toggleAllText: {
     ...Typography.caption,
     fontSize: 12.5,
-    fontWeight: '600',
+    fontWeight: '500',
     color: Palette.primary,
   },
   scroll: {
-    maxHeight: 380,
+    maxHeight: 420,
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingVertical: 6,
+    paddingVertical: 4,
   },
   itemRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 62,
-    paddingVertical: 12,
+    minHeight: 50,
+    paddingVertical: 10,
   },
   itemRowUnchecked: {
-    opacity: 0.45,
+    opacity: 0.42,
   },
   itemToggleArea: {
     flex: 1,
@@ -883,15 +871,15 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   checkCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     borderWidth: 1.5,
     borderColor: Palette.hairline,
     backgroundColor: Palette.white,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
+    marginRight: 12,
     flexShrink: 0,
   },
   checkCircleActive: {
@@ -902,16 +890,11 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  rowTitleLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
   rowTitle: {
-    ...Typography.subheading,
-    fontSize: 14.5,
-    lineHeight: 20,
-    fontWeight: '600',
+    ...Typography.body,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '500',
     color: Palette.ink,
   },
   rowMetaLine: {
@@ -924,6 +907,7 @@ const styles = StyleSheet.create({
     ...Typography.caption,
     fontSize: 12,
     lineHeight: 16,
+    fontWeight: '400',
     color: Palette.muted,
     flexShrink: 1,
   },
@@ -936,14 +920,15 @@ const styles = StyleSheet.create({
   missingText: {
     ...Typography.caption,
     fontSize: 11.5,
-    fontWeight: '600',
+    fontWeight: '500',
     color: Palette.error,
   },
   rowNote: {
     ...Typography.caption,
     fontSize: 11.5,
+    fontWeight: '400',
     color: Palette.mutedSoft,
-    marginTop: 2,
+    marginTop: 1,
   },
   rowAmountTap: {
     alignItems: 'flex-end',
@@ -953,9 +938,9 @@ const styles = StyleSheet.create({
   },
   rowAmount: {
     ...Typography.mono,
-    fontSize: 14,
-    lineHeight: 19,
-    fontWeight: '700',
+    fontSize: 13.5,
+    lineHeight: 18,
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
     textAlign: 'right',
   },
@@ -965,39 +950,62 @@ const styles = StyleSheet.create({
   overrideTag: {
     ...Typography.caption,
     fontSize: 10.5,
-    fontWeight: '600',
+    fontWeight: '400',
     color: Palette.primary,
     marginTop: 1,
   },
   insetDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
-    marginLeft: 36,
+    marginLeft: 32,
   },
   footer: {
     paddingHorizontal: 20,
-    paddingTop: 14,
+    paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
     backgroundColor: Palette.canvas,
+  },
+  footerTotalRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+    gap: 12,
+  },
+  footerTotalLabel: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '400',
+    color: Palette.muted,
+  },
+  footerTotalValue: {
+    ...Typography.mono,
+    fontSize: 16,
+    lineHeight: 20,
+    fontWeight: '600',
+    color: Palette.ink,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'right',
+    flexShrink: 1,
   },
   logBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    borderRadius: 14,
-    minHeight: 50,
+    borderRadius: 13,
+    minHeight: 46,
     paddingHorizontal: 18,
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
   logBtnDisabled: {
     backgroundColor: Palette.primaryDisabled,
   },
   logBtnText: {
     ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Palette.white,
   },
 });

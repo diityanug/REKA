@@ -1306,7 +1306,7 @@ const styles = StyleSheet.create({
   categoryGridRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 8,
+    gap: 4,
   },
   categoryCell: {
     flex: 1,
@@ -1329,15 +1329,15 @@ const styles = StyleSheet.create({
   },
   categoryLabel: {
     ...Typography.caption,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: 10.5,
+    lineHeight: 13.5,
     fontWeight: '500',
     color: Palette.muted,
     textAlign: 'center',
   },
   categoryLabelActive: {
     color: Palette.ink,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   expandCategoriesBtn: {
     flexDirection: 'row',

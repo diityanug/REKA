@@ -33,6 +33,7 @@ import {
   ChevronDown,
   Fingerprint,
   Mail,
+  HardDrive,
 } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { AppHaptics } from '../../utils/haptics';
@@ -59,6 +60,29 @@ import { saveTextFileDirectly, pickBackupFile } from '../../utils/fileStorage';
 import { getTodayDateStr } from '../../utils/formatters';
 import { toUserFriendlyErrorMessage } from '../../utils/errorHandling';
 import { BiometricType } from '../../services/authService';
+import {
+  getAutoBackupStatus,
+  pickAndConfigureAutoBackupFolder,
+  runAutoBackupNow,
+  setAutoBackupEnabled,
+  type AutoBackupStatus,
+} from '../../services/autoBackupService';
+
+function formatAutoBackupTime(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return '';
+  const now = new Date();
+  const isSameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  if (isSameDay) return `Today, ${hh}:${mm}`;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}, ${hh}:${mm}`;
+}
 
 const PRIVACY_POLICY_URL = (process.env.EXPO_PUBLIC_PRIVACY_POLICY_URL || '').trim();
 const HAS_VALID_PRIVACY_URL = /^https:\/\/.+/i.test(PRIVACY_POLICY_URL);
@@ -72,6 +96,7 @@ interface SettingsModalProps {
   onImportBackup: (jsonString: string) => Promise<void>;
   onWipeAllData: () => Promise<boolean | void>;
   canUndoRestore?: boolean;
+  undoRestoreReason?: 'restore' | 'wipe';
   onUndoRestore?: () => Promise<void>;
   exchangeRate?: number;
   exchangeRateInfo?: {
@@ -196,6 +221,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onImportBackup,
   onWipeAllData,
   canUndoRestore = false,
+  undoRestoreReason = 'restore',
   onUndoRestore,
   exchangeRate = 16000,
   exchangeRateInfo,
@@ -223,6 +249,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [refreshingRate, setRefreshingRate] = useState<boolean>(false);
   const [cycleExpanded, setCycleExpanded] = useState<boolean>(false);
   const [privacySheetVisible, setPrivacySheetVisible] = useState<boolean>(false);
+  const [autoBackupStatus, setAutoBackupStatus] = useState<AutoBackupStatus>({
+    supported: Platform.OS === 'android',
+    enabled: false,
+    directoryUri: '',
+    directoryLabel: '',
+    lastBackupAt: '',
+    lastCheckedAt: '',
+    lastStatus: '',
+    lastError: '',
+  });
+  const [autoBackupBusy, setAutoBackupBusy] = useState<boolean>(false);
   const [spinAnim] = useState(() => new Animated.Value(0));
   const [cycleChevronAnim] = useState(() => new Animated.Value(0));
   const spinLoopRef = useRef<Animated.CompositeAnimation | null>(null);
@@ -235,7 +272,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     wiping ||
     exporting ||
     exportingCSV ||
-    exportingPDF;
+    exportingPDF ||
+    autoBackupBusy;
+
+  useEffect(() => {
+    if (!visible) return;
+    let cancelled = false;
+    getAutoBackupStatus()
+      .then((st) => {
+        if (!cancelled) setAutoBackupStatus(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [visible]);
 
   useSyncOnChange([visible], () => {
     if (!visible) {
@@ -455,7 +506,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Keyboard.dismiss();
     showAlert(
       'Load Dummy Test Data',
-      'Replace current local data with 6 months of full-unit test data (all 6 account types, pockets, investments, foreign currencies, itemized receipts, transfers, loans, routines, budgets, and archived accounts)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
+      'Replace current local data with 6 months of full-unit test data (all 6 account types, pockets, investments, diverse time deposits, foreign currencies, itemized receipts, transfers, loans, routines, budgets, and archived accounts)?\n\nYour previous data is saved automatically so you can use "Undo Last Restore" anytime.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -485,16 +536,116 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     );
   };
 
+  const handlePickAutoBackupFolder = async () => {
+    if (isDbBusy) return;
+    Keyboard.dismiss();
+    setAutoBackupBusy(true);
+    try {
+      const res = await pickAndConfigureAutoBackupFolder();
+      if (res.status) setAutoBackupStatus(res.status);
+      if (res.cancelled) return;
+      if (!res.configured) {
+        AppHaptics.error();
+        showAlert(
+          'Auto-Backup Notice',
+          res.error || 'Could not configure your backup folder.',
+          undefined,
+          'error'
+        );
+        return;
+      }
+      AppHaptics.success();
+      showAlert(
+        'Auto-Backup Active',
+        `Daily backups (rolling 2 files) are now saved in "${res.status?.directoryLabel || 'selected folder'}".`,
+        undefined,
+        'success'
+      );
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const handleToggleAutoBackup = async () => {
+    if (isDbBusy) return;
+    Keyboard.dismiss();
+    if (!autoBackupStatus.enabled) {
+      if (!autoBackupStatus.directoryUri) {
+        await handlePickAutoBackupFolder();
+        return;
+      }
+      setAutoBackupBusy(true);
+      try {
+        triggerSmoothLayout();
+        const next = await setAutoBackupEnabled(true);
+        setAutoBackupStatus(next);
+        AppHaptics.light();
+      } finally {
+        setAutoBackupBusy(false);
+      }
+      return;
+    }
+
+    setAutoBackupBusy(true);
+    try {
+      triggerSmoothLayout();
+      const next = await setAutoBackupEnabled(false);
+      setAutoBackupStatus(next);
+      AppHaptics.light();
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const handleRunAutoBackupNow = async () => {
+    if (isDbBusy) return;
+    if (!autoBackupStatus.directoryUri) {
+      await handlePickAutoBackupFolder();
+      return;
+    }
+    Keyboard.dismiss();
+    setAutoBackupBusy(true);
+    try {
+      const res = await runAutoBackupNow({ force: true, trigger: 'manual' });
+      setAutoBackupStatus(res.status);
+      if (res.outcome === 'written') {
+        AppHaptics.success();
+        showAlert(
+          'Backup Updated',
+          res.rotatedPrevious
+            ? `Saved "reka-auto-latest.json" and kept your previous copy in "${res.status.directoryLabel}".`
+            : `Saved "reka-auto-latest.json" in "${res.status.directoryLabel}".`,
+          undefined,
+          'success'
+        );
+      } else {
+        AppHaptics.error();
+        showAlert(
+          'Auto-Backup Notice',
+          res.error || 'Could not update the backup file.',
+          undefined,
+          'error'
+        );
+      }
+    } finally {
+      setAutoBackupBusy(false);
+    }
+  };
+
+  const isUndoWipe = undoRestoreReason === 'wipe';
+
   const handleUndoRestore = () => {
     if (!onUndoRestore || isDbBusy) return;
     Keyboard.dismiss();
     showAlert(
-      'Undo Last Restore',
-      'Restore the data that existed before your last restore?',
+      isUndoWipe ? 'Undo Last Wipe' : 'Undo Last Restore',
+      isUndoWipe
+        ? 'Recover all accounts, pockets, and history from right before your last wipe?'
+        : 'Restore the data that existed before your last restore?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Undo Restore',
+          text: isUndoWipe ? 'Recover Data' : 'Undo Restore',
           style: 'destructive',
           onPress: async () => {
             setUndoing(true);
@@ -502,8 +653,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               await onUndoRestore();
               AppHaptics.success();
               showAlert(
-                'Restore Undone',
-                'The data from before your last restore is back.',
+                isUndoWipe ? 'Data Recovered' : 'Restore Undone',
+                isUndoWipe
+                  ? 'Your accounts, pockets, and history from before the wipe are back.'
+                  : 'The data from before your last restore is back.',
                 [
                   {
                     text: 'OK',
@@ -514,7 +667,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               );
             } catch (err: any) {
               AppHaptics.error();
-              showAlert('Undo Failed', err.message || 'Could not undo the last restore.', undefined, 'error');
+              showAlert(
+                isUndoWipe ? 'Recovery Failed' : 'Undo Failed',
+                err.message || 'Could not restore the previous snapshot.',
+                undefined,
+                'error'
+              );
             } finally {
               setUndoing(false);
             }
@@ -534,7 +692,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       AppHaptics.heavy();
       showAlert(
         'Database Reset',
-        'All data has been cleared successfully.',
+        'All data has been cleared. If this was accidental, use "Undo Last Wipe" in Settings to recover it.',
         [
           {
             text: 'OK',
@@ -556,20 +714,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     Keyboard.dismiss();
     showAlert(
       'Wipe All Data',
-      'This will permanently delete all transactions, accounts, and pockets. This cannot be undone.',
+      'All accounts, pockets, and transactions will be cleared. A local snapshot will stay available under "Undo Last Wipe", or you can export a portable backup first.',
       [
-        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Continue',
+          text: 'Export Backup First',
+          style: 'default',
+          onPress: () => {
+            void handleExport();
+          },
+        },
+        {
+          text: 'Continue to Wipe',
           style: 'destructive',
           onPress: () =>
             showAlert(
-              'Are you absolutely sure?',
-              'This deletes every account, transaction and pocket on this device.',
+              'Confirm Wipe',
+              'Clear every account, transaction, and pocket on this device now? Your local auto-backup folder will stay untouched.',
               [
                 { text: 'Cancel', style: 'cancel' },
                 {
-                  text: 'Delete Everything',
+                  text: 'Wipe Data',
                   style: 'destructive',
                   onPress: runWipe,
                 },
@@ -577,6 +741,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               'error'
             ),
         },
+        { text: 'Cancel', style: 'cancel' },
       ],
       'confirm'
     );
@@ -925,6 +1090,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <StaggeredReveal visible={visible} index={2}>
           <Text style={styles.groupLabel}>Data & Exports</Text>
           <View style={styles.groupCard}>
+            {autoBackupStatus.supported ? (
+              <>
+                <ScalePressable
+                  contentStyle={[
+                    styles.rowItem,
+                    !autoBackupStatus.directoryUri && styles.rowBorder,
+                  ]}
+                  scaleTo={0.985}
+                  onPress={handleToggleAutoBackup}
+                  disabled={isDbBusy}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: autoBackupStatus.enabled }}
+                >
+                  <View style={[styles.iconTile, { backgroundColor: Palette.tintIncome }]}>
+                    <HardDrive size={16} color={Palette.accentTeal} />
+                  </View>
+                  <View style={styles.rowTextCol}>
+                    <Text style={styles.rowTitle}>Daily Auto-Backup</Text>
+                    <Text style={styles.rowSubtitle} numberOfLines={1}>
+                      {autoBackupStatus.enabled
+                        ? `${autoBackupStatus.directoryLabel || 'Local folder'} · Rolling 2 files`
+                        : autoBackupStatus.directoryUri
+                          ? `Paused · ${autoBackupStatus.directoryLabel || 'Local folder'}`
+                          : 'Save 2 rolling files daily to a folder'}
+                    </Text>
+                  </View>
+                  {autoBackupBusy ? (
+                    <ActivityIndicator size="small" color={Palette.primary} />
+                  ) : (
+                    <ToggleSwitch value={autoBackupStatus.enabled} />
+                  )}
+                </ScalePressable>
+
+                {autoBackupStatus.directoryUri ? (
+                  <View style={[styles.autoBackupDrawer, styles.rowBorder]}>
+                    <Text
+                      style={[
+                        styles.autoBackupMeta,
+                        (autoBackupStatus.lastStatus === 'error' ||
+                          autoBackupStatus.lastStatus === 'skipped_wipe_guard') &&
+                          styles.autoBackupMetaWarn,
+                      ]}
+                    >
+                      {autoBackupStatus.lastError
+                        ? autoBackupStatus.lastError
+                        : autoBackupStatus.lastBackupAt
+                          ? `Last saved ${formatAutoBackupTime(autoBackupStatus.lastBackupAt)} · latest & previous`
+                          : 'Ready — saves automatically every 24 hours'}
+                    </Text>
+                    <View style={styles.autoBackupActions}>
+                      <ScalePressable
+                        style={styles.autoBackupBtnWrap}
+                        contentStyle={styles.autoBackupBtn}
+                        scaleTo={0.97}
+                        onPress={handlePickAutoBackupFolder}
+                        disabled={isDbBusy}
+                      >
+                        <Text style={styles.autoBackupBtnText}>Change Folder</Text>
+                      </ScalePressable>
+                      <ScalePressable
+                        style={styles.autoBackupBtnWrap}
+                        contentStyle={[styles.autoBackupBtn, styles.autoBackupBtnPrimary]}
+                        scaleTo={0.97}
+                        onPress={handleRunAutoBackupNow}
+                        disabled={isDbBusy}
+                      >
+                        <Text style={[styles.autoBackupBtnText, styles.autoBackupBtnTextPrimary]}>
+                          Back Up Now
+                        </Text>
+                      </ScalePressable>
+                    </View>
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+
             <ScalePressable
               contentStyle={[styles.rowItem, styles.rowBorder]}
               scaleTo={0.985}
@@ -976,8 +1217,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <Undo2 size={16} color={Palette.accentAmber} />
                 </View>
                 <View style={styles.rowTextCol}>
-                  <Text style={styles.rowTitle}>Undo Last Restore</Text>
-                  <Text style={styles.rowSubtitle}>Revert previous import</Text>
+                  <Text style={styles.rowTitle}>
+                    {isUndoWipe ? 'Undo Last Wipe' : 'Undo Last Restore'}
+                  </Text>
+                  <Text style={styles.rowSubtitle}>
+                    {isUndoWipe ? 'Recover data cleared before wipe' : 'Revert previous import'}
+                  </Text>
                 </View>
                 {undoing ? (
                   <ActivityIndicator size="small" color={Palette.primary} />
@@ -1371,6 +1616,51 @@ const styles = StyleSheet.create({
     backgroundColor: Palette.canvas,
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  autoBackupDrawer: {
+    backgroundColor: Palette.canvas,
+    paddingHorizontal: 14,
+    paddingTop: 9,
+    paddingBottom: 12,
+  },
+  autoBackupMeta: {
+    ...Typography.caption,
+    fontSize: 11.5,
+    lineHeight: 16.5,
+    color: Palette.muted,
+    marginBottom: 10,
+  },
+  autoBackupMetaWarn: {
+    color: Palette.accentAmber,
+  },
+  autoBackupActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  autoBackupBtnWrap: {
+    flex: 1,
+  },
+  autoBackupBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+  },
+  autoBackupBtnPrimary: {
+    backgroundColor: Palette.ink,
+    borderColor: Palette.ink,
+  },
+  autoBackupBtnText: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '600',
+    color: Palette.ink,
+  },
+  autoBackupBtnTextPrimary: {
+    color: Palette.white,
   },
   presetRow: {
     flexDirection: 'row',

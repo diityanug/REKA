@@ -13,6 +13,7 @@ import {
 import { Palette, Typography } from '../../theme/tokens';
 import { AppHaptics } from '../../utils/haptics';
 import { BottomSheetModal } from '../BottomSheetModal';
+import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 
 interface TransactionActionSheetProps {
   visible: boolean;
@@ -22,6 +23,7 @@ interface TransactionActionSheetProps {
   onScanReceipt: () => void;
   onPickFromGallery: () => void;
   onImportStatement?: () => void;
+  onCheckEmoney?: () => void;
   onClose: () => void;
 }
 
@@ -33,6 +35,7 @@ export const TransactionActionSheet: React.FC<TransactionActionSheetProps> = ({
   onScanReceipt,
   onPickFromGallery,
   onImportStatement,
+  onCheckEmoney,
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
@@ -89,6 +92,20 @@ export const TransactionActionSheet: React.FC<TransactionActionSheetProps> = ({
             iconColor: Palette.ink,
             disabled: scanning,
             onPress: onImportStatement,
+          },
+        ]
+      : []),
+    ...(onCheckEmoney
+      ? [
+          {
+            key: 'emoney_nfc',
+            label: 'Check E-Money Card',
+            subtitle: 'Tap NFC card to view balance',
+            Icon: ContactlessCardIcon,
+            iconBg: Palette.tintInfo,
+            iconColor: '#0284C7',
+            disabled: false,
+            onPress: onCheckEmoney,
           },
         ]
       : []),

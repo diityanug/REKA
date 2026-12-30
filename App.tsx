@@ -43,6 +43,7 @@ import {
   setSetting,
 } from './src/services/database';
 import { extractReceiptFromBase64, isReceiptScannerConfigured } from './src/services/receiptScanner';
+import { maybeRunScheduledForegroundAutoBackup } from './src/services/autoBackupService';
 import {
   pickStatementFile,
   extractStatementFromFile,
@@ -110,6 +111,7 @@ import { AdjustPocketModal } from './src/components/modals/AdjustPocketModal';
 import { AccountDetailModal } from './src/components/modals/AccountDetailModal';
 import { TransferModal } from './src/components/modals/TransferModal';
 import { SettingsModal } from './src/components/modals/SettingsModal';
+import { NfcEmoneyModal } from './src/components/modals/NfcEmoneyModal';
 import { MonthPickerModal } from './src/components/modals/MonthPickerModal';
 import { SetBudgetModal } from './src/components/modals/SetBudgetModal';
 import { AllocationPlanModal } from './src/components/modals/AllocationPlanModal';
@@ -122,6 +124,7 @@ import { TransactionActionSheet } from './src/components/modals/TransactionActio
 import { InvestmentModal } from './src/components/modals/InvestmentModal';
 import { InvestmentDetailModal } from './src/components/modals/InvestmentDetailModal';
 import { InvestmentTradeModal } from './src/components/modals/InvestmentTradeModal';
+import { DepositActionModal } from './src/components/modals/DepositActionModal';
 import { CustomAlertModal } from './src/components/CustomAlertModal';
 import { AnimatedSplashScreen } from './src/components/AnimatedSplashScreen';
 import { ErrorBoundary } from './src/components/ErrorBoundary';
@@ -226,6 +229,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     portfolio: false,
   });
   const [transactionSheetVisible, setTransactionSheetVisible] = useState<boolean>(false);
+  const [nfcModalVisible, setNfcModalVisible] = useState<boolean>(false);
   const [historySelectionActive, setHistorySelectionActive] = useState<boolean>(false);
   const [splashFinished, setSplashFinished] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
@@ -306,6 +310,28 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const handleCloseInvestmentTrade = useCallback(() => {
     setTradeModalVisible(false);
     setTradeAsset(null);
+  }, []);
+
+  const [depositActionVisible, setDepositActionVisible] = useState<boolean>(false);
+  const [depositActionAsset, setDepositActionAsset] = useState<InvestmentAsset | null>(null);
+  const [depositActionMode, setDepositActionMode] = useState<'disburse' | 'rollover'>('disburse');
+
+  const handleOpenDepositAction = useCallback(
+    (asset: InvestmentAsset, mode: 'disburse' | 'rollover') => {
+      setInvestmentModalVisible(false);
+      setEditingInvestment(null);
+      setInvestmentInitialType(undefined);
+      setInvestmentInitialFxCode(undefined);
+      setDepositActionAsset(asset);
+      setDepositActionMode(mode);
+      setDepositActionVisible(true);
+    },
+    []
+  );
+
+  const handleCloseDepositAction = useCallback(() => {
+    setDepositActionVisible(false);
+    setDepositActionAsset(null);
   }, []);
 
   const modals = useAppModals();
@@ -598,14 +624,23 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     }
   }, [pinModalMode, settlePendingReauth]);
 
-  // Whether a "undo last restore" snapshot is available
-  const [canUndoRestore, setCanUndoRestore] = useState<boolean>(false);
+  // Smart foreground daily auto-backup check (complements Android WorkManager background task)
+  useEffect(() => {
+    if (!finance.initialAppReady || isAppLocked || !isAppActive) return;
+    void maybeRunScheduledForegroundAutoBackup();
+  }, [finance.initialAppReady, isAppLocked, isAppActive]);
+
+  // Whether an "Undo Last Restore" or "Undo Last Wipe" recovery snapshot is available
+  const [undoSnapshot, setUndoSnapshot] = useState<{
+    available: boolean;
+    reason: 'restore' | 'wipe';
+  }>({ available: false, reason: 'restore' });
   useEffect(() => {
     if (!settingsModalVisible) return;
     let cancelled = false;
     checkPreRestoreSnapshot()
-      .then((available) => {
-        if (!cancelled) setCanUndoRestore(available);
+      .then((info) => {
+        if (!cancelled) setUndoSnapshot(info);
       })
       .catch(() => {});
     return () => {
@@ -1852,6 +1887,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     setTransactionSheetVisible(false);
   }, []);
 
+  const handleOpenNfcEmoney = useCallback(() => {
+    setNfcModalVisible(true);
+  }, []);
+
+  const handleCloseNfcEmoney = useCallback(() => {
+    setNfcModalVisible(false);
+  }, []);
+
   const handleOpenOverviewMonthPicker = useCallback(() => {
     openMonthPicker('overview');
   }, [openMonthPicker]);
@@ -2174,7 +2217,14 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onScanReceipt={handleScanReceipt}
         onPickFromGallery={handlePickFromGallery}
         onImportStatement={handlePickStatementForTab}
+        onCheckEmoney={handleOpenNfcEmoney}
         onClose={handleCloseTransactionSheet}
+      />
+
+      {/* Standalone Read-Only NFC E-Money Balance Checker */}
+      <NfcEmoneyModal
+        visible={nfcModalVisible}
+        onClose={handleCloseNfcEmoney}
       />
 
       {/* Scanning Receipt In-Progress Custom Modal */}
@@ -2304,6 +2354,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         privacyMode={privacyMode}
         getCategoryIconName={finance.getCategoryIconName}
         onOpenTrade={handleOpenInvestmentTrade}
+        onOpenDepositAction={handleOpenDepositAction}
         onEdit={handleOpenEditInvestment}
         onSelectTransaction={(tx) => modals.setSelectedTx(tx)}
         onRefreshExchangeRate={finance.handleRefreshExchangeRate}
@@ -2644,7 +2695,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         onImportBackup={async (jsonString) => {
           await finance.handleImportBackup(jsonString);
           await reloadPrivacyMode();
-          setCanUndoRestore(await checkPreRestoreSnapshot());
+          setUndoSnapshot(await checkPreRestoreSnapshot());
         }}
         onWipeAllData={async () => {
           const verified = await requestSecurityReauth(
@@ -2655,14 +2706,15 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           await finance.handleWipeAllData();
           await reloadPrivacyMode();
           setIsAppLocked(false);
-          setCanUndoRestore(await checkPreRestoreSnapshot());
+          setUndoSnapshot(await checkPreRestoreSnapshot());
           return true;
         }}
-        canUndoRestore={canUndoRestore}
+        canUndoRestore={undoSnapshot.available}
+        undoRestoreReason={undoSnapshot.reason}
         onUndoRestore={async () => {
           await finance.handleUndoRestore();
           await reloadPrivacyMode();
-          setCanUndoRestore(await checkPreRestoreSnapshot());
+          setUndoSnapshot(await checkPreRestoreSnapshot());
         }}
         exchangeRate={finance.exchangeRate}
         exchangeRateInfo={finance.exchangeRateInfo}
@@ -2687,6 +2739,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         initialFxCode={investmentInitialFxCode}
         wallets={finance.wallets}
         pockets={finance.pockets}
+        transactions={finance.transactions}
         getUnallocated={finance.getUnallocated}
         initialExchangeRate={finance.exchangeRate}
         fxRatesToIdr={finance.fxRatesToIdr}
@@ -2695,8 +2748,8 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         privacyMode={privacyMode}
         onSave={finance.handleSaveInvestmentAsset}
         onCreateAndBuy={finance.handleCreateAndBuyInvestment}
-        onDelete={async (id) => {
-          const ok = await finance.handleDeleteInvestmentAsset(id);
+        onDelete={async (id, options) => {
+          const ok = await finance.handleDeleteInvestmentAsset(id, options);
           if (ok && viewingInvestmentId === id) {
             setViewingInvestmentId(null);
           }
@@ -2723,6 +2776,30 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         privacyMode={privacyMode}
         onExecute={finance.handleExecuteInvestmentTrade}
         onClose={handleCloseInvestmentTrade}
+      />
+
+      {/* Modal 10d: Time Deposit Disburse / Rollover (ARO / ARO+) */}
+      <DepositActionModal
+        visible={depositActionVisible}
+        asset={
+          depositActionAsset
+            ? finance.investmentAssets.find((a) => a.id === depositActionAsset.id) || depositActionAsset
+            : null
+        }
+        initialMode={depositActionMode}
+        wallets={finance.wallets}
+        pockets={finance.pockets}
+        getUnallocated={finance.getUnallocated}
+        privacyMode={privacyMode}
+        onDisburse={async (params) => {
+          const res = await finance.handleDisburseDeposit(params);
+          if (res && viewingInvestmentId === params.assetId) {
+            setViewingInvestmentId(null);
+          }
+          return res;
+        }}
+        onRollover={finance.handleRolloverDeposit}
+        onClose={handleCloseDepositAction}
       />
 
       {/* Modal 11: Month / Calendar Picker */}

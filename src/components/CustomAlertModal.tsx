@@ -2,11 +2,12 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
-  View,
+  Platform,
+  Pressable,
+  StyleSheet,
   Text,
   TouchableOpacity,
-  StyleSheet,
-  Pressable,
+  View,
 } from 'react-native';
 import {
   AlertTriangle,
@@ -57,63 +58,77 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
   onClose,
 }) => {
   const [mounted, setMounted] = useState<boolean>(visible);
-  const [backdropAnim] = useState(() => new Animated.Value(visible ? 1 : 0));
-  const [cardScale] = useState(() => new Animated.Value(visible ? 1 : 0.96));
+  const [anim] = useState(() => new Animated.Value(visible ? 1 : 0));
+  const [contentFade] = useState(() => new Animated.Value(1));
   const actionPressedRef = useRef<boolean>(false);
-  const wasVisibleRef = useRef<boolean>(visible);
+  const mountedRef = useRef<boolean>(visible);
+  const prevAlertIdRef = useRef<string | undefined>(alertId);
 
   if (visible && !mounted) {
     setMounted(true);
   }
 
   useEffect(() => {
+    mountedRef.current = mounted;
+  }, [mounted]);
+
+  useEffect(() => {
+    anim.stopAnimation();
     if (visible) {
       actionPressedRef.current = false;
-      const alreadyVisible = wasVisibleRef.current;
-      wasVisibleRef.current = true;
-      if (!alreadyVisible) {
-        backdropAnim.setValue(0);
-        cardScale.setValue(0.96);
-      }
-      Animated.parallel([
-        Animated.timing(backdropAnim, {
-          toValue: 1,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(cardScale, {
-          toValue: 1,
-          duration: 190,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]).start();
-    } else if (mounted) {
-      wasVisibleRef.current = false;
-      Animated.parallel([
-        Animated.timing(backdropAnim, {
-          toValue: 0,
-          duration: 140,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(cardScale, {
-          toValue: 0.96,
-          duration: 140,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]).start(({ finished }) => {
-        if (finished) setMounted(false);
+      const enterAnim = Animated.timing(anim, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
       });
+      enterAnim.start();
+      return () => {
+        enterAnim.stop();
+      };
     }
-  }, [visible, mounted, backdropAnim, cardScale]);
 
-  // Reset synchronous tap lock whenever a chained alert replaces this one with a new alertId
+    if (mountedRef.current) {
+      const exitAnim = Animated.timing(anim, {
+        toValue: 0,
+        duration: 160,
+        easing: Easing.in(Easing.quad),
+        useNativeDriver: true,
+      });
+      exitAnim.start(({ finished }) => {
+        if (finished) {
+          setMounted(false);
+        }
+      });
+      return () => {
+        exitAnim.stop();
+      };
+    }
+    return undefined;
+  }, [visible, anim]);
+
+  // Reset tap lock and smoothly settle content when a chained alert replaces this one in place
   useEffect(() => {
     actionPressedRef.current = false;
-  }, [alertId]);
+    const prevId = prevAlertIdRef.current;
+    prevAlertIdRef.current = alertId;
+    if (visible && prevId && alertId && prevId !== alertId) {
+      contentFade.stopAnimation();
+      contentFade.setValue(0.55);
+      const fade = Animated.timing(contentFade, {
+        toValue: 1,
+        duration: 150,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      });
+      fade.start();
+      return () => {
+        fade.stop();
+      };
+    }
+    contentFade.setValue(1);
+    return undefined;
+  }, [alertId, visible, contentFade]);
 
   // Multi-button confirmation dialogs, destructive actions, or single-button actions with
   // custom callbacks require an explicit tap; simple informational "OK" alerts can be
@@ -132,6 +147,11 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
   const { overlayId } = useOverlayLayer(mounted, visible, handleBackPress, 'alert');
 
   if (!mounted) return null;
+
+  const cardTranslateY = anim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [10, 0],
+  });
 
   const renderIcon = () => {
     switch (type) {
@@ -185,10 +205,16 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
 
   return (
     <OverlayPortal id={overlayId} active={mounted}>
-      <Animated.View
+      <View
         pointerEvents={visible ? 'auto' : 'none'}
-        style={[styles.overlay, { opacity: backdropAnim }]}
+        style={styles.root}
       >
+        {/* Flat sibling scrim (single opacity layer — avoids nested alpha & Android shadow blink) */}
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.backdrop, { opacity: anim }]}
+        />
+
         <Pressable
           style={styles.overlayTapArea}
           onPress={requestClose}
@@ -198,78 +224,87 @@ export const CustomAlertModal: React.FC<CustomAlertModalProps> = ({
             style={[
               styles.cardWrap,
               {
-                opacity: backdropAnim,
-                transform: [{ scale: cardScale }],
+                opacity: anim,
+                transform: [{ translateY: cardTranslateY }],
               },
             ]}
           >
             <Pressable style={styles.card} onPress={(e) => e.stopPropagation()}>
               <FrozenAlertBody visible={visible}>
-                <View style={styles.topSection}>
-                  {renderIcon()}
-                  <Text style={styles.title}>{title}</Text>
-                  {message ? <Text style={styles.message}>{message}</Text> : null}
-                </View>
+                <Animated.View style={{ opacity: contentFade }}>
+                  <View style={styles.topSection}>
+                    {renderIcon()}
+                    <Text style={styles.title}>{title}</Text>
+                    {message ? <Text style={styles.message}>{message}</Text> : null}
+                  </View>
 
-                <View
-                  style={[
-                    styles.actionsContainer,
-                    buttons.length > 2 ? styles.actionsColumn : styles.actionsRow,
-                  ]}
-                >
-                  {buttons.map((btn, index) => {
-                    const isCancel = btn.style === 'cancel';
-                    const isSecondary = btn.style === 'secondary';
-                    const isDestructive = btn.style === 'destructive';
+                  <View
+                    style={[
+                      styles.actionsContainer,
+                      buttons.length > 2 ? styles.actionsColumn : styles.actionsRow,
+                    ]}
+                  >
+                    {buttons.map((btn, index) => {
+                      const isCancel = btn.style === 'cancel';
+                      const isSecondary = btn.style === 'secondary';
+                      const isDestructive = btn.style === 'destructive';
 
-                    let btnBg = Palette.surfaceSoft;
-                    let textCol = Palette.ink;
-                    let borderColor: string | undefined;
+                      let btnBg = Palette.surfaceSoft;
+                      let textCol = Palette.ink;
+                      let borderColor: string | undefined;
 
-                    if (isDestructive) {
-                      btnBg = Palette.error;
-                      textCol = Palette.white;
-                    } else if (isSecondary) {
-                      btnBg = Palette.white;
-                      textCol = Palette.ink;
-                      borderColor = Palette.hairline;
-                    } else if (!isCancel) {
-                      btnBg = Palette.primary;
-                      textCol = Palette.white;
-                    }
+                      if (isDestructive) {
+                        btnBg = Palette.error;
+                        textCol = Palette.white;
+                      } else if (isSecondary) {
+                        btnBg = Palette.white;
+                        textCol = Palette.ink;
+                        borderColor = Palette.hairline;
+                      } else if (!isCancel) {
+                        btnBg = Palette.primary;
+                        textCol = Palette.white;
+                      }
 
-                    return (
-                      <TouchableOpacity
-                        key={`${btn.text}-${index}`}
-                        style={[
-                          styles.button,
-                          { backgroundColor: btnBg },
-                          borderColor ? { borderWidth: 1, borderColor } : undefined,
-                          buttons.length <= 2 ? { flex: 1 } : { width: '100%' },
-                        ]}
-                        onPress={() => handleButtonPress(btn)}
-                        activeOpacity={0.8}
-                        accessibilityRole="button"
-                        accessibilityLabel={btn.text}
-                      >
-                        <Text style={[styles.buttonText, { color: textCol }]}>
-                          {btn.text}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                      return (
+                        <TouchableOpacity
+                          key={`${btn.text}-${index}`}
+                          style={[
+                            styles.button,
+                            { backgroundColor: btnBg },
+                            borderColor ? { borderWidth: 1, borderColor } : undefined,
+                            buttons.length <= 2 ? { flex: 1 } : { width: '100%' },
+                          ]}
+                          onPress={() => handleButtonPress(btn)}
+                          activeOpacity={0.82}
+                          accessibilityRole="button"
+                          accessibilityLabel={btn.text}
+                        >
+                          <Text style={[styles.buttonText, { color: textCol }]}>
+                            {btn.text}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </Animated.View>
               </FrozenAlertBody>
             </Pressable>
           </Animated.View>
         </Pressable>
-      </Animated.View>
+      </View>
     </OverlayPortal>
   );
 };
 
 const styles = StyleSheet.create({
-  overlay: {
+  root: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+  },
+  backdrop: {
     position: 'absolute',
     top: 0,
     right: 0,
@@ -294,13 +329,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 24,
     paddingBottom: 16,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.15,
-    shadowRadius: 20,
-    elevation: 8,
     borderWidth: 1,
-    borderColor: Palette.hairline,
+    borderColor: Platform.OS === 'android' ? 'rgba(20, 20, 19, 0.08)' : Palette.hairline,
+    ...(Platform.OS === 'ios'
+      ? {
+          shadowColor: '#000',
+          shadowOffset: { width: 0, height: 10 },
+          shadowOpacity: 0.14,
+          shadowRadius: 20,
+        }
+      : {
+          // Avoid Android Fabric elevation shadow snap/blink during opacity transitions
+          elevation: 0,
+        }),
   },
   topSection: {
     alignItems: 'center',

@@ -96,7 +96,7 @@ export const INVESTMENT_TYPES: InvestmentTypeMeta[] = [
 ];
 
 export const INVESTMENT_ONLY_TYPES: InvestmentTypeMeta[] = INVESTMENT_TYPES.filter(
-  (item) => item.type !== 'fx'
+  (item) => item.type !== 'fx' && item.type !== 'deposit'
 );
 
 export const INVESTMENT_TYPE_META: Record<InvestmentAssetType, InvestmentTypeMeta> =

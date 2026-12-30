@@ -60,18 +60,26 @@ import {
   deleteInvestmentAsset,
   executeInvestmentTrade,
   createAndBuyInvestmentAsset,
+  disburseDepositAsset,
+  rolloverDepositAsset,
   SaveInvestmentAssetInput,
+  DeleteInvestmentAssetOptions,
   ExecuteInvestmentTradeParams,
   ExecuteInvestmentTradeResult,
   CreateAndBuyInvestmentParams,
   CreateAndBuyInvestmentResult,
+  DisburseDepositParams,
+  DisburseDepositResult,
+  RolloverDepositParams,
+  RolloverDepositResult,
   runRoutineBundle,
   RunRoutineItemInput,
   exportAllData,
   exportTransactionsCSV,
   importAllData,
   wipeAllData,
-  hasPreRestoreSnapshot,
+  getPreRestoreSnapshotInfo,
+  PreRestoreSnapshotInfo,
   restorePreRestoreSnapshot,
   setSetting,
   InsufficientFundsError,
@@ -1589,11 +1597,11 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     }
   }, []);
 
-  const checkPreRestoreSnapshot = useCallback(async (): Promise<boolean> => {
+  const checkPreRestoreSnapshot = useCallback(async (): Promise<PreRestoreSnapshotInfo> => {
     try {
-      return await hasPreRestoreSnapshot();
+      return await getPreRestoreSnapshotInfo();
     } catch {
-      return false;
+      return { available: false, reason: 'restore' };
     }
   }, []);
 
@@ -1878,14 +1886,23 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   );
 
   const handleDeleteInvestmentAsset = useCallback(
-    async (id: string): Promise<boolean> => {
+    async (id: string, options?: DeleteInvestmentAssetOptions): Promise<boolean> => {
       try {
-        await deleteInvestmentAsset(id);
+        await deleteInvestmentAsset(id, options);
         await loadData();
         AppHaptics.success();
         return true;
       } catch (err: any) {
-        showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        if (err instanceof InsufficientFundsError) {
+          showAlert('Cannot Revert Balance', err.message, undefined, 'warning');
+        } else {
+          showAlert(
+            'Investment Notice',
+            toUserFriendlyErrorMessage(err, 'database'),
+            undefined,
+            'error'
+          );
+        }
         return false;
       }
     },
@@ -1942,6 +1959,44 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       }
     },
     [loadData, showAlert, wallets, activeCurrency, privacyMode]
+  );
+
+  const handleDisburseDeposit = useCallback(
+    async (params: DisburseDepositParams): Promise<DisburseDepositResult | null> => {
+      try {
+        const result = await disburseDepositAsset(params);
+        await loadData();
+        AppHaptics.success();
+        return result;
+      } catch (err: any) {
+        if (err instanceof InsufficientFundsError) {
+          showAlert('Deposit Notice', err.message, undefined, 'warning');
+        } else {
+          showAlert('Deposit Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        }
+        return null;
+      }
+    },
+    [loadData, showAlert]
+  );
+
+  const handleRolloverDeposit = useCallback(
+    async (params: RolloverDepositParams): Promise<RolloverDepositResult | null> => {
+      try {
+        const result = await rolloverDepositAsset(params);
+        await loadData();
+        AppHaptics.success();
+        return result;
+      } catch (err: any) {
+        if (err instanceof InsufficientFundsError) {
+          showAlert('Deposit Notice', err.message, undefined, 'warning');
+        } else {
+          showAlert('Deposit Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        }
+        return null;
+      }
+    },
+    [loadData, showAlert]
   );
 
   const handleExportStatementPdf = useCallback(
@@ -2033,6 +2088,8 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteInvestmentAsset,
     handleExecuteInvestmentTrade,
     handleCreateAndBuyInvestment,
+    handleDisburseDeposit,
+    handleRolloverDeposit,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,
@@ -2111,6 +2168,8 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteInvestmentAsset,
     handleExecuteInvestmentTrade,
     handleCreateAndBuyInvestment,
+    handleDisburseDeposit,
+    handleRolloverDeposit,
     handleExportBackup,
     handleExportCSV,
     handleExportStatementPdf,

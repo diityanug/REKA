@@ -1514,13 +1514,22 @@ async function main() {
       assert(txIds.has(it.transactionId), `Line item ${it.id} links to missing tx ${it.transactionId}`);
     }
 
-    // Portfolio assets must cover ALL 7 investment types + multi-currency FX holdings
-    assert(Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length >= 12);
+    // Portfolio assets must cover ALL 7 investment types, diverse Time Deposits & multi-currency FX holdings
+    const depositsMod = loadTsModule('src/utils/deposits.ts');
+    assert(Array.isArray(parsed.investmentAssets) && parsed.investmentAssets.length >= 19);
     const invIds = new Set();
     const invTypes = new Set();
     const fxCodes = new Set();
+    const depositRollovers = new Set();
+    const depositStatuses = new Set();
+    const depositTenorPresets = new Set();
+    let depositCount = 0;
+    let hasTaxedDeposit = false;
+    let hasTaxFreeDeposit = false;
     let hasUsdStock = false;
     let hasLossAsset = false;
+    const nowLocal = new Date();
+    const todayLocalStr = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
     for (const inv of parsed.investmentAssets) {
       assert(!invIds.has(inv.id), `Duplicate investmentAsset id ${inv.id}`);
       invIds.add(inv.id);
@@ -1528,6 +1537,26 @@ async function main() {
       if (inv.type === 'fx') fxCodes.add(inv.unitLabel);
       if (inv.type === 'stocks' && inv.currency === 'USD') hasUsdStock = true;
       if (inv.currentValue < inv.costBasis) hasLossAsset = true;
+      if (inv.type === 'deposit') {
+        depositCount += 1;
+        assert.strictEqual(inv.currency, 'IDR', `Deposit ${inv.id} must be IDR`);
+        assert(inv.interestRate > 0, `Deposit ${inv.id} must have positive interestRate`);
+        depositRollovers.add(inv.rolloverMode);
+        if (inv.taxRate > 0) hasTaxedDeposit = true;
+        if (inv.taxRate === 0) hasTaxFreeDeposit = true;
+        const m = depositsMod.computeDepositMetrics({
+          principal: inv.currentValue,
+          interestRate: inv.interestRate,
+          taxRate: inv.taxRate,
+          startDate: inv.startDate,
+          maturityDate: inv.maturityDate,
+          tenorDays: inv.tenorDays,
+          todayStr: todayLocalStr,
+          currency: 'IDR',
+        });
+        depositStatuses.add(m.status);
+        depositTenorPresets.add(depositsMod.inferTenorPresetKey(inv.startDate, inv.maturityDate));
+      }
     }
     for (const t of ['gold', 'mutual_fund', 'bonds', 'stocks', 'deposit', 'crypto', 'other', 'fx']) {
       assert(invTypes.has(t), `Missing investment asset type ${t}`);
@@ -1537,6 +1566,31 @@ async function main() {
     }
     assert(hasUsdStock, 'Missing USD stock auto-conversion showcase');
     assert(hasLossAsset, 'Missing unrealized loss showcase');
+
+    assert(depositCount >= 8, `Expected at least 8 diverse dummy deposits, got ${depositCount}`);
+    for (const mode of ['non_aro', 'aro', 'aro_plus']) {
+      assert(depositRollovers.has(mode), `Missing deposit rolloverMode ${mode}`);
+    }
+    for (const st of ['matured', 'maturing_today', 'maturing_soon', 'active', 'upcoming']) {
+      assert(depositStatuses.has(st), `Missing deposit lifecycle status ${st}`);
+    }
+    for (const preset of ['14d', '1m', '3m', '6m', '12m', 'custom']) {
+      assert(depositTenorPresets.has(preset), `Missing deposit tenor preset ${preset}`);
+    }
+    assert(hasTaxedDeposit && hasTaxFreeDeposit, 'Missing taxed & tax-free deposit comparison');
+
+    // Linked deposit placement & ARO interest transactions must point to valid deposit assets
+    const depositIds = new Set(
+      parsed.investmentAssets.filter((a) => a.type === 'deposit').map((a) => a.id)
+    );
+    const linkedDepositBuys = parsed.transactions.filter(
+      (tx) => tx.investmentAssetId && depositIds.has(tx.investmentAssetId) && tx.investmentAction === 'buy'
+    );
+    const linkedDepositInterests = parsed.transactions.filter(
+      (tx) => tx.investmentAssetId && depositIds.has(tx.investmentAssetId) && tx.investmentAction === 'sell' && tx.category === 'Interest'
+    );
+    assert(linkedDepositBuys.length >= 3, 'Expected linked deposit placement transactions');
+    assert(linkedDepositInterests.length >= 1, 'Expected linked ARO deposit interest transaction');
 
     // Validate seeded routines & allocation plans via database allowlist validator
     const validatedRoutines = dbMod.validateImportedSettingValue(
@@ -2351,6 +2405,693 @@ async function main() {
     assert(newPocketSrc.includes('export const POCKET_ICON_CATEGORIES'), 'NewPocketModal must keep POCKET_ICON_CATEGORIES export');
     assert(!newPocketSrc.includes('amountPrefixTag'), 'NewPocketModal legacy gray prefix tag must stay removed');
     assert(!newPocketSrc.includes('selectedIconCard'), 'NewPocketModal legacy redundant selectedIconCard must stay removed');
+  });
+
+  await test('Investment Option B Delete: Delete Asset Only vs atomic Delete & Revert Balance + archived guard', async () => {
+    let exclusiveTxCount = 0;
+    const state = {
+      wallets: new Map([
+        ['w_blu', { id: 'w_blu', name: 'blu', balance: 3000000, currency: 'IDR', is_deleted: 0 }],
+      ]),
+      pockets: new Map([
+        ['p_inv', { id: 'p_inv', wallet_id: 'w_blu', name: 'Investasi', balance: 1000000 }],
+      ]),
+      assets: new Map([
+        ['inv_keep', { id: 'inv_keep', name: 'Bibit RDPU', type: 'mutual_fund' }],
+        ['inv_revert', { id: 'inv_revert', name: 'Antam Gold', type: 'gold' }],
+        ['inv_arch', { id: 'inv_arch', name: 'Old Stock', type: 'stock' }],
+      ]),
+      txById: new Map([
+        [
+          'tx_keep_1',
+          {
+            id: 'tx_keep_1',
+            wallet_id: 'w_blu',
+            pocket_id: '',
+            type: 'expense',
+            amount: 500000,
+            investment_asset_id: 'inv_keep',
+            image_uri: '',
+            deleted_wallet_name: null,
+            deleted_pocket_name: null,
+          },
+        ],
+        [
+          'tx_rev_buy',
+          {
+            id: 'tx_rev_buy',
+            wallet_id: 'w_blu',
+            pocket_id: 'p_inv',
+            type: 'expense',
+            amount: 2000000,
+            investment_asset_id: 'inv_revert',
+            image_uri: '',
+            deleted_wallet_name: null,
+            deleted_pocket_name: null,
+          },
+        ],
+        [
+          'tx_rev_sell',
+          {
+            id: 'tx_rev_sell',
+            wallet_id: 'w_blu',
+            pocket_id: '',
+            type: 'income',
+            amount: 500000,
+            investment_asset_id: 'inv_revert',
+            image_uri: '',
+            deleted_wallet_name: null,
+            deleted_pocket_name: null,
+          },
+        ],
+        [
+          'tx_arch_buy',
+          {
+            id: 'tx_arch_buy',
+            wallet_id: 'w_deleted',
+            pocket_id: '',
+            type: 'expense',
+            amount: 1000000,
+            investment_asset_id: 'inv_arch',
+            image_uri: '',
+            deleted_wallet_name: 'Old Bank',
+            deleted_pocket_name: null,
+          },
+        ],
+      ]),
+      txItemsDeleted: [],
+    };
+
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => {
+        exclusiveTxCount += 1;
+        return fn();
+      },
+      withExclusiveTransactionAsync: async (fn) => {
+        exclusiveTxCount += 1;
+        return fn();
+      },
+      getAllAsync: async (sql, ...args) => {
+        if (sql.includes('FROM transactions') && sql.includes('WHERE investment_asset_id = ?')) {
+          return Array.from(state.txById.values()).filter((t) => t.investment_asset_id === args[0]);
+        }
+        return [];
+      },
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM wallets')) return state.wallets.get(args[0]) || null;
+        if (sql.includes('SUM(balance)') && sql.includes('FROM pockets')) {
+          let total = 0;
+          for (const p of state.pockets.values()) {
+            if (p.wallet_id === args[0]) total += p.balance;
+          }
+          return { total };
+        }
+        if (sql.includes('FROM pockets WHERE id = ?')) {
+          const p = state.pockets.get(args[0]);
+          if (p && (!args[1] || p.wallet_id === args[1])) return p;
+          return null;
+        }
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('UPDATE pockets SET balance = ? WHERE id = ?')) {
+          const p = state.pockets.get(args[1]);
+          if (p) p.balance = args[0];
+        } else if (sql.includes('UPDATE wallets SET balance = ? WHERE id = ?')) {
+          const w = state.wallets.get(args[1]);
+          if (w) w.balance = args[0];
+        } else if (sql.includes('DELETE FROM transaction_items WHERE transaction_id = ?')) {
+          state.txItemsDeleted.push(args[0]);
+        } else if (sql.includes('DELETE FROM transactions WHERE id = ?')) {
+          state.txById.delete(args[0]);
+        } else if (sql.includes('DELETE FROM investment_assets WHERE id = ?')) {
+          state.assets.delete(args[0]);
+        }
+      },
+    };
+
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // 1. Delete Asset Only (revertTrades: false): deletes asset, preserves linked trade & wallet balance
+    await dbMod.deleteInvestmentAsset('inv_keep', { revertTrades: false });
+    assert.strictEqual(state.assets.has('inv_keep'), false, 'inv_keep should be deleted');
+    assert.strictEqual(state.txById.has('tx_keep_1'), true, 'Delete Asset Only must keep linked trade');
+    assert.strictEqual(state.wallets.get('w_blu').balance, 3000000, 'Delete Asset Only must not alter wallet balance');
+
+    // 2. Delete & Revert Balance (revertTrades: true): atomically reverses net Buy (+2M pocket) + Sell (-500k main)
+    const txBeforeRevert = exclusiveTxCount;
+    await dbMod.deleteInvestmentAsset('inv_revert', { revertTrades: true });
+    assert.strictEqual(exclusiveTxCount, txBeforeRevert + 1, 'Delete & Revert must run in 1 atomic transaction');
+    assert.strictEqual(state.assets.has('inv_revert'), false, 'inv_revert should be deleted');
+    assert.strictEqual(state.txById.has('tx_rev_buy'), false, 'Linked buy trade must be deleted');
+    assert.strictEqual(state.txById.has('tx_rev_sell'), false, 'Linked sell trade must be deleted');
+    assert.deepStrictEqual(state.txItemsDeleted.sort(), ['tx_rev_buy', 'tx_rev_sell']);
+    assert.strictEqual(state.pockets.get('p_inv').balance, 3000000, 'Pocket balance should restore +2,000,000');
+    assert.strictEqual(state.wallets.get('w_blu').balance, 4500000, 'Wallet balance should apply net +1,500,000');
+
+    // 3. Archived linked trade guard rejects auto-revert without mutating DB
+    await assert.rejects(
+      () => dbMod.deleteInvestmentAsset('inv_arch', { revertTrades: true }),
+      /deleted account or pocket/i
+    );
+    assert.strictEqual(state.assets.has('inv_arch'), true, 'Failed revert must leave asset intact');
+    assert.strictEqual(state.txById.has('tx_arch_buy'), true, 'Failed revert must leave archived trade intact');
+  });
+
+  await test('Android-style QuantityInputModal: sanitizeQuantityText & Portfolio decimal-pad replacement', () => {
+    const qtyMod = loadTsModule('src/components/modals/QuantityInputModal.tsx', {
+      react: { useState: () => ['', () => {}], useRef: () => ({ current: null }), useMemo: (fn) => fn(), useEffect: () => {} },
+      'react-native': { StyleSheet: { create: (s) => s, hairlineWidth: 1 } },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
+      'lucide-react-native': { Delete: () => null },
+      '../../theme/tokens': { Palette: { canvas: '#fff', ink: '#000', primary: '#c65', primaryDisabled: '#ccc', muted: '#666', mutedSoft: '#999', error: '#e00', surfaceSoft: '#eee', surfaceCreamStrong: '#ddd', bodyStrong: '#222', hairline: '#ddd', white: '#fff' }, Typography: { display: {}, mono: {}, caption: {}, body: {} } },
+      '../../hooks/useSyncOnChange': { useSyncOnChange: () => {} },
+      '../../utils/haptics': { AppHaptics: { light: () => {}, selection: () => {} } },
+      '../ModalHeader': { ModalHeader: () => null },
+      '../BottomSheetModal': { BottomSheetModal: () => null },
+    });
+
+    // Decimal sanitization for Android ',' and '.' plus mixed thousand separators
+    assert.strictEqual(qtyMod.sanitizeQuantityText('1,25', 6), '1.25');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('0,005', 6), '0.005');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('1.250,5', 6), '1250.5');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('1,250.5', 6), '1250.5');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('12.3456789', 6), '12.345678');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('50000.75', 0), '50000');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('abc1,5g', 6), '1.5');
+    assert.strictEqual(qtyMod.sanitizeQuantityText('0002.5', 6), '2.5');
+
+    // Structural UI invariants: Option B delete + custom QuantityInputModal across Portfolio modals
+    const invModalSrc = readRepo('src/components/modals/InvestmentModal.tsx');
+    const invTradeSrc = readRepo('src/components/modals/InvestmentTradeModal.tsx');
+    const qtyModalSrc = readRepo('src/components/modals/QuantityInputModal.tsx');
+
+    assert(invModalSrc.includes('Delete & Revert Balance'), 'InvestmentModal must expose Delete & Revert Balance');
+    assert(invModalSrc.includes('Delete Asset Only'), 'InvestmentModal must expose Delete Asset Only');
+    assert(invModalSrc.includes('<QuantityInputModal'), 'InvestmentModal must render QuantityInputModal');
+    assert(!invModalSrc.includes('keyboardType="decimal-pad"'), 'InvestmentModal must replace system decimal-pad');
+
+    assert(invTradeSrc.includes('<QuantityInputModal'), 'InvestmentTradeModal must render QuantityInputModal');
+    assert(!invTradeSrc.includes('keyboardType="decimal-pad"'), 'InvestmentTradeModal must replace system decimal-pad');
+
+    assert(qtyModalSrc.includes("handleKeyPress(',')"), 'QuantityInputModal must provide Android comma key');
+    assert(qtyModalSrc.includes("handleKeyPress('.')"), 'QuantityInputModal must provide Android dot key');
+    assert(qtyModalSrc.includes('keypadDock'), 'QuantityInputModal must use non-ScrollView keypadDock');
+    assert(qtyModalSrc.includes('unstable_pressDelay={0}'), 'QuantityInputModal must use 0ms pressable keys');
+    assert(qtyModalSrc.includes('programmaticSelection'), 'QuantityInputModal must prevent cursor shift with one-shot selection');
+  });
+
+  await test('Time Deposits (Option A): math, PPh 20% rules, atomic Disburse / ARO / ARO+ & 3-tab Portfolio invariants', async () => {
+    // 1. Pure deposit math & calendar helpers
+    const depMod = loadTsModule('src/utils/deposits.ts');
+    assert.strictEqual(depMod.getDefaultTaxRateForPrincipal(7500000, 'IDR'), 0);
+    assert.strictEqual(depMod.getDefaultTaxRateForPrincipal(7500001, 'IDR'), 20);
+    assert.strictEqual(depMod.addMonthsToDateStr('2026-01-31', 1), '2026-02-28');
+    assert.strictEqual(depMod.addMonthsToDateStr('2028-01-31', 1), '2028-02-29');
+    assert.strictEqual(depMod.computeDepositMaturityDate('2026-12-01', '14d'), '2026-12-15');
+    assert.strictEqual(depMod.computeDepositMaturityDate('2026-12-01', '3m'), '2027-03-01');
+    assert.strictEqual(depMod.inferTenorPresetKey('2026-12-01', '2027-03-01'), '3m');
+
+    // Simple interest formula: 10,000,000 * 6% * 30 / 365 = 49,315 gross; 20% tax = 9,863; net = 39,452
+    const m = depMod.computeDepositMetrics({
+      principal: 10000000,
+      interestRate: 6,
+      taxRate: 20,
+      startDate: '2026-12-01',
+      maturityDate: '2026-12-31',
+      todayStr: '2026-12-27',
+      currency: 'IDR',
+    });
+    assert.strictEqual(m.tenorDays, 30);
+    assert.strictEqual(m.grossInterest, 49315);
+    assert.strictEqual(m.taxAmount, 9863);
+    assert.strictEqual(m.netInterest, 39452);
+    assert.strictEqual(m.maturityValue, 10039452);
+    assert.strictEqual(m.remainingDays, 4);
+    assert.strictEqual(m.status, 'maturing_soon');
+
+    const maturedM = depMod.computeDepositMetrics({
+      principal: 5000000,
+      interestRate: 5,
+      taxRate: 0,
+      startDate: '2026-11-01',
+      maturityDate: '2026-12-01',
+      todayStr: '2026-12-30',
+      currency: 'IDR',
+    });
+    assert.strictEqual(maturedM.status, 'matured');
+    assert.strictEqual(maturedM.progressPct, 100);
+
+    const nextRoll = depMod.computeNextRolloverDates('2026-10-01', '2027-01-01', '2027-01-01');
+    assert.strictEqual(nextRoll.nextStartDate, '2027-01-01');
+    assert.strictEqual(nextRoll.nextMaturityDate, '2027-04-01');
+
+    // 2. Atomic DB runtime: Place, Disburse (Transfer principal + Interest income), ARO & ARO+
+    const state = {
+      wallets: new Map([
+        ['w_blu', { id: 'w_blu', name: 'bluAccount', balance: 30000000, currency: 'IDR', is_deleted: 0 }],
+        ['w_usd', { id: 'w_usd', name: 'USD Legacy', balance: 1000, currency: 'USD', is_deleted: 0 }],
+      ]),
+      pockets: new Map(),
+      assets: new Map(),
+      txs: [],
+    };
+
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getAllAsync: async () => [],
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM wallets')) return state.wallets.get(args[0]) || null;
+        if (sql.includes('SUM(balance)') && sql.includes('FROM pockets')) return { total: 0 };
+        if (sql.includes('FROM investment_assets WHERE id = ?')) return state.assets.get(args[0]) || null;
+        if (sql.includes('FROM categories')) return { name: 'Interest' };
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('INSERT INTO investment_assets')) {
+          state.assets.set(args[0], {
+            id: args[0],
+            name: args[1],
+            type: args[2],
+            platform: args[3],
+            currency: args[4],
+            cost_basis: args[7],
+            current_value: args[8],
+            interest_rate: args[11],
+            tax_rate: args[12],
+            start_date: args[13],
+            maturity_date: args[14],
+            tenor_days: args[15],
+            rollover_mode: args[16],
+          });
+        } else if (sql.includes('UPDATE investment_assets')) {
+          const existing = state.assets.get(args[9]);
+          if (existing) {
+            existing.cost_basis = args[0];
+            existing.current_value = args[1];
+            existing.interest_rate = args[2];
+            existing.tax_rate = args[3];
+            existing.start_date = args[4];
+            existing.maturity_date = args[5];
+            existing.tenor_days = args[6];
+            existing.rollover_mode = args[7];
+          }
+        } else if (sql.includes('DELETE FROM investment_assets WHERE id = ?')) {
+          state.assets.delete(args[0]);
+        } else if (sql.includes('UPDATE wallets SET balance = ? WHERE id = ?')) {
+          const w = state.wallets.get(args[1]);
+          if (w) w.balance = args[0];
+        } else if (sql.includes('INSERT INTO transactions')) {
+          if (sql.includes("'Transfer', 'expense'")) {
+            state.txs.push({ id: args[0], wallet_id: args[1], merchant: args[3], category: 'Transfer', type: 'expense', amount: args[4], assetId: args[8] });
+          } else if (sql.includes("'Transfer', 'income'")) {
+            state.txs.push({ id: args[0], wallet_id: args[1], merchant: args[3], category: 'Transfer', type: 'income', amount: args[4], assetId: args[7] });
+          } else {
+            state.txs.push({ id: args[0], wallet_id: args[1], merchant: args[3], category: args[4], type: 'income', amount: args[5], assetId: args[8] });
+          }
+        }
+      },
+    };
+
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      'expo-file-system': {},
+      'expo-file-system/legacy': {},
+    });
+
+    // Reject USD wallet for time deposit placement
+    await assert.rejects(
+      () =>
+        dbMod.createAndBuyInvestmentAsset({
+          name: 'Bad USD Deposit',
+          type: 'deposit',
+          currency: 'IDR',
+          walletId: 'w_usd',
+          walletAmount: 500,
+          interestRate: 5,
+          taxRate: 0,
+          startDate: '2026-12-01',
+          maturityDate: '2027-01-01',
+        }),
+      /IDR account/i
+    );
+
+    // Place 10,000,000 IDR deposit from bluAccount
+    const placed = await dbMod.createAndBuyInvestmentAsset({
+      name: 'bluDeposit 1M',
+      type: 'deposit',
+      platform: 'blu',
+      currency: 'IDR',
+      walletId: 'w_blu',
+      walletAmount: 10000000,
+      interestRate: 6,
+      taxRate: 20,
+      startDate: '2026-12-01',
+      maturityDate: '2026-12-31',
+      rolloverMode: 'aro',
+    });
+    assert.strictEqual(state.wallets.get('w_blu').balance, 20000000);
+    assert.strictEqual(state.txs[0].category, 'Transfer');
+    assert.strictEqual(state.txs[0].merchant, 'Place bluDeposit 1M');
+
+    // ARO rollover: principal stays 10M, interest 39,452 credited as real 'Interest' income
+    const aroRes = await dbMod.rolloverDepositAsset({
+      assetId: placed.assetId,
+      mode: 'aro',
+      nextStartDate: '2026-12-31',
+      nextMaturityDate: '2027-01-31',
+      nextInterestRate: 6.25,
+      nextTaxRate: 20,
+      netInterest: 39452,
+      walletId: 'w_blu',
+    });
+    assert.strictEqual(aroRes.newPrincipal, 10000000);
+    assert.strictEqual(state.wallets.get('w_blu').balance, 20039452);
+    const aroTx = state.txs[state.txs.length - 1];
+    assert.strictEqual(aroTx.category, 'Interest');
+    assert.strictEqual(aroTx.type, 'income');
+    assert.strictEqual(aroTx.amount, 39452);
+
+    // ARO+ rollover: principal compounds +42,466 to 10,042,466, wallet balance untouched
+    const aroPlusRes = await dbMod.rolloverDepositAsset({
+      assetId: placed.assetId,
+      mode: 'aro_plus',
+      nextStartDate: '2027-01-31',
+      nextMaturityDate: '2027-02-28',
+      nextInterestRate: 6.25,
+      nextTaxRate: 20,
+      netInterest: 42466,
+    });
+    assert.strictEqual(aroPlusRes.newPrincipal, 10042466);
+    assert.strictEqual(state.wallets.get('w_blu').balance, 20039452);
+
+    // Disburse deposit: returns principal (Transfer) + net interest (Interest income), deletes deposit row
+    const disbRes = await dbMod.disburseDepositAsset({
+      assetId: placed.assetId,
+      walletId: 'w_blu',
+      netInterest: 38500,
+    });
+    assert.strictEqual(disbRes.totalDisbursed, 10042466 + 38500);
+    assert.strictEqual(state.wallets.get('w_blu').balance, 20039452 + 10042466 + 38500);
+    assert.strictEqual(state.assets.has(placed.assetId), false, 'Disbursed deposit should be removed from active deposits');
+    const lastTwo = state.txs.slice(-2);
+    assert.strictEqual(lastTwo[0].category, 'Transfer', 'Disbursed principal must be neutral Transfer');
+    assert.strictEqual(lastTwo[1].category, 'Interest', 'Disbursed net interest must log as Interest income');
+
+    // 3. Structural UI invariants: 3-tab Portfolio, Deposit detail & form
+    const portfolioSrc = readRepo('src/components/tabs/PortfolioTab.tsx');
+    assert(portfolioSrc.includes("'investments' | 'deposits' | 'currencies'"), 'PortfolioTab must expose 3 sections');
+    assert(portfolioSrc.includes("a.type !== 'fx' && a.type !== 'deposit'"), 'Investments tab must exclude deposits');
+    assert(portfolioSrc.includes('Active Deposits'), 'PortfolioTab must render Deposits section');
+
+    const detailSrc = readRepo('src/components/modals/InvestmentDetailModal.tsx');
+    assert(detailSrc.includes('onOpenDepositAction'), 'InvestmentDetailModal must wire Deposit Disburse/Rollover');
+    assert(detailSrc.includes('Disburse') && detailSrc.includes('Rollover'));
+
+    const invModalSrc = readRepo('src/components/modals/InvestmentModal.tsx');
+    assert(invModalSrc.includes('DEPOSIT_TENOR_PRESETS'), 'InvestmentModal must support deposit tenor presets');
+    assert(invModalSrc.includes('DEPOSIT_ROLLOVER_OPTIONS'), 'InvestmentModal must support Non-ARO/ARO/ARO+');
+    assert(!invModalSrc.includes('keyboardType="decimal-pad"'), 'InvestmentModal must keep custom QuantityInputModal');
+  });
+
+  await test('Local Auto-Backup (rolling 2 files, Empty/Wipe guard) & Wipe Safety Net invariants hold', async () => {
+    const autoMod = loadTsModule('src/services/autoBackupService.ts', {
+      'react-native': { Platform: { OS: 'android' } },
+      expo: { requireOptionalNativeModule: () => null },
+      'expo-file-system': { Directory: class {}, File: class {} },
+      'expo-file-system/legacy': {},
+      'expo-document-picker': {},
+      'expo-sharing': {},
+      'expo-sqlite': {},
+      'expo-background-task': {
+        BackgroundTaskStatus: { Available: 2, Restricted: 1 },
+        BackgroundTaskResult: { Success: 1, Failed: 2 },
+        getStatusAsync: async () => 2,
+        registerTaskAsync: async () => {},
+        unregisterTaskAsync: async () => {},
+      },
+      'expo-task-manager': {
+        defineTask: () => {},
+        isTaskDefined: () => true,
+        isTaskRegisteredAsync: async () => false,
+      },
+    });
+
+    // 1. Human-readable SAF URI label formatting
+    assert.strictEqual(
+      autoMod.formatBackupDirectoryLabel(
+        'content://com.android.externalstorage.documents/tree/primary%3ADocuments%2FREKA%20Backups'
+      ),
+      'Documents/REKA Backups'
+    );
+    assert.strictEqual(autoMod.formatBackupDirectoryLabel(''), '');
+
+    // 2. Deterministic content fingerprint ignores volatile exportedAt timestamp
+    const snapA1 = JSON.stringify({ version: 1, exportedAt: '2026-12-30T01:00:00Z', wallets: [{ id: 'w1', balance: 50000 }] });
+    const snapA2 = JSON.stringify({ version: 1, exportedAt: '2026-12-31T08:00:00Z', wallets: [{ id: 'w1', balance: 50000 }] });
+    const snapB = JSON.stringify({ version: 1, exportedAt: '2026-12-31T08:00:00Z', wallets: [{ id: 'w1', balance: 75000 }] });
+    const fpA1 = autoMod.computeBackupContentFingerprint(snapA1);
+    const fpA2 = autoMod.computeBackupContentFingerprint(snapA2);
+    const fpB = autoMod.computeBackupContentFingerprint(snapB);
+    assert.strictEqual(fpA1, fpA2, 'Fingerprint must ignore exportedAt');
+    assert.notStrictEqual(fpA1, fpB, 'Fingerprint must change when financial data changes');
+
+    // 3. Empty-Database Guard, Wipe Guard & Unchanged deduplication
+    assert.deepStrictEqual(
+      autoMod.evaluateAutoBackupGuard({
+        currentTxCount: 0,
+        currentAssetCount: 0,
+        currentWalletCount: 1,
+        currentTotalBalance: 0,
+        lastBackedUpTxCount: 0,
+        lastHash: '',
+        currentHash: fpA1,
+      }),
+      { allowed: false, reason: 'empty_database' }
+    );
+    assert.deepStrictEqual(
+      autoMod.evaluateAutoBackupGuard({
+        currentTxCount: 0,
+        currentAssetCount: 0,
+        currentWalletCount: 1,
+        currentTotalBalance: 0,
+        lastBackedUpTxCount: 42,
+        lastHash: fpA1,
+        currentHash: fpB,
+      }),
+      { allowed: false, reason: 'wipe_guard' }
+    );
+    assert.deepStrictEqual(
+      autoMod.evaluateAutoBackupGuard({
+        currentTxCount: 15,
+        currentAssetCount: 2,
+        currentWalletCount: 3,
+        currentTotalBalance: 1000000,
+        lastBackedUpTxCount: 15,
+        lastHash: fpA1,
+        currentHash: fpA1,
+      }),
+      { allowed: false, reason: 'unchanged' }
+    );
+    assert.deepStrictEqual(
+      autoMod.evaluateAutoBackupGuard({
+        currentTxCount: 16,
+        currentAssetCount: 2,
+        currentWalletCount: 3,
+        currentTotalBalance: 950000,
+        lastBackedUpTxCount: 15,
+        lastHash: fpA1,
+        currentHash: fpB,
+      }),
+      { allowed: true }
+    );
+    // Forced manual backup overrides guards
+    assert.deepStrictEqual(
+      autoMod.evaluateAutoBackupGuard({
+        currentTxCount: 0,
+        currentAssetCount: 0,
+        currentWalletCount: 1,
+        currentTotalBalance: 0,
+        lastBackedUpTxCount: 42,
+        lastHash: fpA1,
+        currentHash: fpA1,
+        force: true,
+      }),
+      { allowed: true }
+    );
+
+    // 4. 24-hour due check & SAF filename matching
+    const baseMs = Date.UTC(2026, 11, 30, 12, 0, 0);
+    assert.strictEqual(autoMod.isAutoBackupDue('', baseMs), true);
+    assert.strictEqual(autoMod.isAutoBackupDue(new Date(baseMs - 23 * 3600 * 1000).toISOString(), baseMs), false);
+    assert.strictEqual(autoMod.isAutoBackupDue(new Date(baseMs - 24 * 3600 * 1000).toISOString(), baseMs), true);
+    assert.strictEqual(autoMod.matchesAutoBackupFile('reka-auto-latest.json', 'reka-auto-latest'), true);
+    assert.strictEqual(autoMod.matchesAutoBackupFile('REKA-AUTO-PREVIOUS', 'reka-auto-previous'), true);
+    assert.strictEqual(autoMod.matchesAutoBackupFile('reka-auto-latest (1).json', 'reka-auto-latest'), false);
+
+    // 5. DB Wipe Safety Net + Settings/App structural wiring
+    const dbSrc = readRepo('src/services/database.ts');
+    assert(dbSrc.includes("key.startsWith('auto_backup_')"), 'Device-local auto_backup keys must be excluded from portable JSON exports');
+    assert(dbSrc.includes("key NOT LIKE 'auto_backup_%'"), 'auto_backup keys must survive importAllData and wipeAllData');
+    assert(dbSrc.includes("PRE_RESTORE_REASON_KEY = '__pre_restore_reason'"), 'Pre-restore snapshot must track wipe vs restore reason');
+    assert(dbSrc.includes('getPreRestoreSnapshotInfo'), 'Database must expose getPreRestoreSnapshotInfo');
+
+    const settingsSrc = readRepo('src/components/modals/SettingsModal.tsx');
+    assert(settingsSrc.includes('Daily Auto-Backup'), 'SettingsModal must expose Daily Auto-Backup controls');
+    assert(settingsSrc.includes('Export Backup First'), 'Wipe dialog must offer Export Backup First option');
+    assert(settingsSrc.includes('Undo Last Wipe'), 'SettingsModal must show Undo Last Wipe after a wipe');
+
+    const appSrc = readRepo('App.tsx');
+    assert(appSrc.includes('maybeRunScheduledForegroundAutoBackup'), 'App.tsx must register and trigger scheduled foreground auto-backup');
+
+    const appJson = JSON.parse(readRepo('app.json'));
+    assert(appJson.expo.plugins.includes('expo-background-task'), 'app.json must register expo-background-task plugin');
+    assert(
+      appJson.expo.plugins.some((p) => Array.isArray(p) && p[0] === 'react-native-nfc-manager'),
+      'app.json must register react-native-nfc-manager plugin'
+    );
+  });
+
+  await test('Standalone Read-Only NFC E-Money APDU parsers & modal isolation hold', async () => {
+    const nfcMod = loadTsModule('src/services/nfcEmoneyService.ts', {
+      'react-native': { Platform: { OS: 'android' } },
+    });
+
+    const makeMockChannel = (rules) => ({
+      transceive: async (cmd) => {
+        const hex = nfcMod.bytesToHex(cmd);
+        for (const [prefix, respHex] of rules) {
+          if (hex.startsWith(prefix)) {
+            return nfcMod.hexToBytes(respHex);
+          }
+        }
+        return [0x6a, 0x82];
+      },
+    });
+
+    // 1. Mandiri e-Money (Record 1 Big-Endian + 00B3 16-digit card number)
+    const mandiriRec = '00'.repeat(12) + '0001E848' + '9000'; // Rp 125,000
+    const mandiriInfo = '6032910433187721' + '00'.repeat(55) + '9000';
+    const mRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A4040008A000000018300001', '9000'],
+        ['00B300003F', mandiriInfo],
+        ['00B2010400', mandiriRec],
+      ]),
+      '04AABBCCDD'
+    );
+    assert(mRes.card);
+    assert.strictEqual(mRes.card.issuer, 'mandiri');
+    assert.strictEqual(mRes.card.balance, 125000);
+    assert.strictEqual(mRes.card.balanceKnown, true);
+    assert.strictEqual(mRes.card.cardNumber, '6032910433187721');
+    assert.strictEqual(nfcMod.formatEmoneyCardNumber(mRes.card.cardNumber), '6032 9104 3318 7721');
+
+    // 2. Mandiri fallback 00B5 Little-Endian
+    const mFallback = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A40400080000000000000001', '9000'],
+        ['00B500000A', '50C300000000000000009000'], // Rp 50,000 LE
+      ]),
+      '04112233'
+    );
+    assert(mFallback.card);
+    assert.strictEqual(mFallback.card.balance, 50000);
+    assert.strictEqual(mFallback.card.balanceKnown, true);
+
+    // 3. BNI TapCash (3-byte Big-Endian balance + 16-digit card number)
+    const tapBalResp = '0000' + '01E240' + '000000' + '7546118900421234' + '9000'; // Rp 123,456
+    const tRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A4040006112233445566', '9000'],
+        ['9032030000', tapBalResp],
+      ]),
+      '04998877'
+    );
+    assert(tRes.card);
+    assert.strictEqual(tRes.card.issuer, 'tapcash');
+    assert.strictEqual(tRes.card.balance, 123456);
+    assert.strictEqual(tRes.card.cardNumber, '7546118900421234');
+
+    // 4. BRI BRIZZI (DESFire 9100 + Little-Endian balance)
+    const bRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['905A00000301000000', '9100'],
+        ['906C0000010000', '50C300009100'], // Rp 50,000 LE
+      ]),
+      '04556677'
+    );
+    assert(bRes.card);
+    assert.strictEqual(bRes.card.issuer, 'brizzi');
+    assert.strictEqual(bRes.card.balance, 50000);
+    assert.strictEqual(bRes.card.balanceKnown, true);
+
+    // 5. BCA Flazz Gen 2 (balance + ASCII 16-digit card number)
+    const flazzAsciiNum = Array.from('0145889911223344')
+      .map((c) => c.charCodeAt(0).toString(16).padStart(2, '0'))
+      .join('');
+    const flazzInfoResp = '00000000' + '20' + flazzAsciiNum + '20' + '9000';
+    const fRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A404000BA0000000180F0000018001', '9000'],
+        ['00A40100020200', '9000'],
+        ['00B081008E', flazzInfoResp],
+        ['803200030400000000', '00' + '015F90' + '9000'], // Rp 90,000
+      ]),
+      '04FFAA11'
+    );
+    assert(fRes.card);
+    assert.strictEqual(fRes.card.issuer, 'flazz');
+    assert.strictEqual(fRes.card.cardName, 'BCA Flazz Gen 2');
+    assert.strictEqual(fRes.card.balance, 90000);
+    assert.strictEqual(fRes.card.cardNumber, '0145889911223344');
+
+    // 6. Bank DKI JakCard (Big-Endian 4-byte balance)
+    const jRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A404000E315449432E49434153483031010100', '9000'],
+        ['904C000004', '000138809000'], // Rp 80,000
+      ]),
+      '04CCDD00'
+    );
+    assert(jRes.card);
+    assert.strictEqual(jRes.card.issuer, 'jakcard');
+    assert.strictEqual(jRes.card.balance, 80000);
+
+    // 7. Sanity check rejects implausible garbage balance (> Rp 20M)
+    const crazy = nfcMod.sanitizeEmoneyReadResult({
+      issuer: 'brizzi',
+      cardName: 'BRI BRIZZI',
+      skinId: 'bri_brizzi',
+      cardNumber: '',
+      uid: 'AA',
+      balance: 1_354_956_800,
+      balanceKnown: true,
+      recentTransactions: [],
+      debugLog: '',
+    });
+    assert.strictEqual(crazy.balanceKnown, false);
+    assert.strictEqual(crazy.balance, 0);
+
+    // 8. Standalone read-only UI isolation: NfcEmoneyModal never imports database & TransactionActionSheet exposes Check E-Money Card
+    const nfcModalSrc = readRepo('src/components/modals/NfcEmoneyModal.tsx');
+    assert(!nfcModalSrc.includes('services/database'), 'NfcEmoneyModal must stay standalone without mutating DB');
+    assert(nfcModalSrc.includes('Read-only check'), 'NfcEmoneyModal must clarify read-only behavior');
+
+    const txSheetSrc = readRepo('src/components/modals/TransactionActionSheet.tsx');
+    assert(txSheetSrc.includes('Check E-Money Card'), 'TransactionActionSheet must expose Check E-Money Card action');
+    assert(txSheetSrc.includes('onCheckEmoney'), 'TransactionActionSheet must wire onCheckEmoney callback');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

@@ -58,6 +58,7 @@ import { KeyboardSafeContainer } from '../KeyboardSafeContainer';
 import { ModalHeader } from '../ModalHeader';
 import { StableTextInput } from '../StableTextInput';
 import { AmountInputModal } from './AmountInputModal';
+import { QuantityInputModal } from './QuantityInputModal';
 
 const DEFAULT_RATE = 16000;
 
@@ -115,6 +116,7 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [showOptionalDetails, setShowOptionalDetails] = useState<boolean>(false);
   const [amountModalTarget, setAmountModalTarget] = useState<'wallet' | 'asset' | 'rate' | 'fxQty' | null>(null);
+  const [quantityModalVisible, setQuantityModalVisible] = useState<boolean>(false);
   const [refreshingRate, setRefreshingRate] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   // Track whether quantityStr was auto-filled by a quick ratio button (25% / 50% / All)
@@ -134,6 +136,7 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
   useSyncOnChange([visible, asset, initialAction], () => {
     if (!visible) {
       setAmountModalTarget(null);
+      setQuantityModalVisible(false);
       return;
     }
     const assetCanSell = Boolean(
@@ -145,6 +148,7 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
     setAction(initialAction === 'sell' && !assetCanSell ? 'buy' : initialAction);
     setSubmitting(false);
     setAmountModalTarget(null);
+    setQuantityModalVisible(false);
     setWalletAmount(0);
     setAssetAmountOverride(null);
     setFxQtyOverride(null);
@@ -455,12 +459,23 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
 
   const optionalSummary = [
     !isFxAsset && quantityStr.trim()
-      ? `${quantityStr.trim()}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
+      ? privacyMode
+        ? `••••${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
+        : `${quantityStr.trim()}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
       : '',
     notes.trim() ? 'Note added' : '',
   ]
     .filter(Boolean)
     .join(' · ');
+
+  const sellQuickQuantities =
+    !isBuy && !isFxAsset && asset.quantity && asset.quantity > 0
+      ? [
+          { label: '25%', value: Number((asset.quantity * 0.25).toFixed(6)) },
+          { label: '50%', value: Number((asset.quantity * 0.5).toFixed(6)) },
+          { label: 'All', value: Number(asset.quantity.toFixed(6)) },
+        ].filter((item) => item.value > 0)
+      : undefined;
 
   return (
     <BottomSheetModal visible={visible} onClose={onClose} fullPage>
@@ -765,22 +780,35 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
                       <Text style={styles.fieldLabel}>
                         {`Quantity${asset.unitLabel ? ` (${asset.unitLabel})` : ''}`}
                       </Text>
-                      <StableTextInput
-                        style={styles.textInput}
-                        value={quantityStr}
-                        onChangeText={(val) => {
-                          quantityAutoFilledRef.current = false;
-                          setQuantityStr(val);
+                      <TouchableOpacity
+                        style={styles.tapValueField}
+                        onPress={() => {
+                          AppHaptics.light();
+                          Keyboard.dismiss();
+                          setQuantityModalVisible(true);
                         }}
-                        placeholder={
-                          asset.quantity && asset.quantity > 0
-                            ? `Current: ${asset.quantity}`
-                            : '0'
-                        }
-                        placeholderTextColor={Palette.mutedSoft}
-                        keyboardType="decimal-pad"
-                        maxLength={20}
-                      />
+                        activeOpacity={0.75}
+                        accessibilityRole="button"
+                        accessibilityLabel="Set trade quantity"
+                      >
+                        <Text
+                          style={[
+                            styles.tapValueText,
+                            !quantityStr.trim() && styles.tapValuePlaceholder,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {quantityStr.trim()
+                            ? privacyMode
+                              ? '••••••'
+                              : `${quantityStr.trim()}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
+                            : asset.quantity && asset.quantity > 0
+                              ? privacyMode
+                                ? 'Optional'
+                                : `Holding: ${asset.quantity}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
+                              : '0'}
+                        </Text>
+                      </TouchableOpacity>
                     </View>
                   ) : null}
 
@@ -921,6 +949,41 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
           setAmountModalTarget(null);
         }}
         onClose={() => setAmountModalTarget(null)}
+      />
+
+      <QuantityInputModal
+        visible={quantityModalVisible}
+        title={asset.unitLabel ? `Quantity (${asset.unitLabel})` : 'Quantity'}
+        subtitle={
+          asset.quantity && asset.quantity > 0 && !privacyMode
+            ? `${asset.name} · Holding ${asset.quantity}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
+            : asset.name
+        }
+        initialValue={quantityStr}
+        unitLabel={asset.unitLabel || ''}
+        maxDecimals={6}
+        allowZero
+        privacyMode={privacyMode}
+        quickValues={sellQuickQuantities}
+        validateQuantity={
+          !isBuy && !isFxAsset && asset.quantity && asset.quantity > 0
+            ? (val) =>
+                val > asset.quantity! + 1e-6
+                  ? {
+                      blocked: true,
+                      message: privacyMode
+                        ? 'Exceeds current holding'
+                        : `Exceeds holding (${asset.quantity}${asset.unitLabel ? ` ${asset.unitLabel}` : ''})`,
+                    }
+                  : null
+            : undefined
+        }
+        onConfirm={(normalizedStr) => {
+          quantityAutoFilledRef.current = false;
+          setQuantityStr(normalizedStr);
+          setQuantityModalVisible(false);
+        }}
+        onClose={() => setQuantityModalVisible(false)}
       />
 
       <CustomAlertModal
@@ -1117,6 +1180,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
+  },
+  tapValuePlaceholder: {
+    color: Palette.mutedSoft,
   },
 
   /* ── 4. Optional Disclosure Card ───────────────────────────────────── */

@@ -7,6 +7,7 @@ import type {
   TransactionItem,
   Wallet,
 } from '../types';
+import { computeDepositMaturityDate, diffDaysBetweenDates } from './deposits';
 
 function makeLocalIso(
   year: number,
@@ -18,6 +19,24 @@ function makeLocalIso(
   const maxDay = new Date(year, month1Based, 0).getDate();
   const clamped = Math.min(Math.max(1, day), maxDay);
   return new Date(year, month1Based - 1, clamped, hour, minute, 0, 0).toISOString();
+}
+
+function makeLocalIsoOffset(
+  base: Date,
+  deltaDays: number,
+  hour = 10,
+  minute = 15
+): string {
+  const d = new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate() + deltaDays,
+    hour,
+    minute,
+    0,
+    0
+  );
+  return d.toISOString();
 }
 
 function getMonthPair(
@@ -41,19 +60,28 @@ function formatLocalYmd(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatDateOffset(base: Date, deltaDays: number): string {
+  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
+  return formatLocalYmd(d);
+}
+
 /**
- * Generates a comprehensive, all-units 6-month REKA backup JSON payload for full-app testing (__DEV__ only).
- * Covers every unit & feature across Home, Tracker, Portfolio, and Modals:
+ * Generates a fresh, comprehensive all-units 6-month REKA backup JSON payload for full-app testing (__DEV__ only).
+ * Replaces prior showcase fixtures with refreshed accounts, pockets, transactions, and full Portfolio coverage:
  * - 16 unified IDR accounts across ALL 6 account types (Bank, Credit Card, E-Wallet, E-Money, Investment, Cash)
- *   and ALL flagship 1:1 card skins
- * - 10 Pockets across 4 banks (in-progress goal, 100% completed goal, and targetless pocket)
- * - 12 Portfolio assets: ALL 7 investment classes (Gold, Mutual Fund, Bonds, IDX & US USD Stocks, Time Deposit,
- *   Crypto, Other) with both gains & losses + 4 Foreign Currencies (USD, SGD, JPY, EUR)
- * - 120+ transactions across 6 months covering ALL 18 expense & 8 income categories, ALL 8 payment methods,
- *   micro-to-billion IDR scales, Payday Cycle boundary dates (23rd/24th), itemized receipts (transactionItems
- *   with tax & discount), same-account & cross-account transfers, Lent (unsettled / partial + repayment /
- *   settled) & Borrowed flows, balance adjustment, and archived deleted-account cases
- * - 3 Daily Routines (expense-only, done-today, and mixed income+expense) + 2 Allocation Plans + Category Budgets
+ *   and ALL 16 flagship 1:1 card skins
+ * - 10 Pockets across 4 banks (partial goals, 100% completed goal, and targetless pockets)
+ * - 19 Portfolio assets across all 3 tabs:
+ *   • 7 Investments covering Gold, Mutual Fund, Bonds, IDX & US USD Stocks, Crypto (unrealized loss), and Other
+ *   • 8 Time Deposits spanning EVERY status (Matured · Ready, Matures today, Maturing soon, Active, Upcoming),
+ *     ALL 6 tenors (14d, 1M, 3M, 6M, 12M, Custom 45d), ALL 3 rollover modes (Non-ARO, ARO, ARO+),
+ *     and both tax regimes (20% PPh Final & 0% Tax-free including exact Rp 7.5M threshold)
+ *   • 4 Foreign Currencies (USD, SGD, JPY with FX loss, EUR)
+ * - 125+ transactions across 6 months covering ALL 18 expense & 8 income categories, ALL 8 payment methods,
+ *   linked deposit placements & ARO interest history, linked investment buys, itemized receipts (tax & discount),
+ *   same-account & cross-account transfers, Lent (unsettled / partial + repayment / settled) & Borrowed flows,
+ *   Payday boundary dates, billion-scale IDR values, and archived deleted-account cases
+ * - 3 Daily Routines + 2 Allocation Plans + Category Budgets
  */
 export function buildDevDummyBackupJson(): string {
   const now = new Date();
@@ -62,17 +90,17 @@ export function buildDevDummyBackupJson(): string {
   const currentDay = now.getDate();
 
   // =========================================================================
-  // 1. WALLETS — 16 Unified IDR Accounts across ALL 6 Account Types
+  // 1. WALLETS — 16 Fresh Unified IDR Accounts across ALL 6 Account Types
   // =========================================================================
   const wallets: Wallet[] = [
     {
       id: 'w_dummy_blu',
       name: 'bluAccount',
       type: 'Bank',
-      balance: 48750000,
+      balance: 54200000,
       currency: 'IDR',
       color: '#1E2024',
-      accountNumber: '0085 4120 8840',
+      accountNumber: '0091 7742 3108',
       cardSkin: 'blu_debit',
       sortOrder: 0,
     },
@@ -80,10 +108,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_bca',
       name: 'BCA Primary',
       type: 'Bank',
-      balance: 1485600000, // Rp 1.485.600.000 (1.48B stress test)
+      balance: 1265400000, // Rp 1.265.400.000 (billion-scale formatting check)
       currency: 'IDR',
       color: '#2563EB',
-      accountNumber: '5210 8820 4419',
+      accountNumber: '5218 3340 9127',
       cardSkin: 'bca_paspor_blue',
       sortOrder: 1,
     },
@@ -91,10 +119,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_krom',
       name: 'Krom Bank',
       type: 'Bank',
-      balance: 34200000,
+      balance: 64500000,
       currency: 'IDR',
       color: '#6B1CF2',
-      accountNumber: '4128 0091 4812',
+      accountNumber: '4129 6602 1845',
       cardSkin: 'krom_visa',
       sortOrder: 2,
     },
@@ -102,10 +130,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_jago',
       name: 'Bank Jago',
       type: 'Bank',
-      balance: 26850000,
+      balance: 38400000,
       currency: 'IDR',
       color: '#FFAA00',
-      accountNumber: '4590 2210 7734',
+      accountNumber: '4592 8014 2269',
       cardSkin: 'jago_visa_yellow',
       sortOrder: 3,
     },
@@ -113,10 +141,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_seabank',
       name: 'SeaBank',
       type: 'Bank',
-      balance: 19450000,
+      balance: 28600000,
       currency: 'IDR',
       color: '#C8320A',
-      accountNumber: '9012 3301 9021',
+      accountNumber: '9018 4412 7730',
       cardSkin: 'seabank_id',
       sortOrder: 4,
     },
@@ -124,10 +152,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_mandiri',
       name: 'Mandiri Business',
       type: 'Bank',
-      balance: 845200000,
+      balance: 720800000,
       currency: 'IDR',
       color: '#1D4ED8',
-      accountNumber: '1320 0088 9901',
+      accountNumber: '1324 0071 8842',
       cardSkin: 'mandiri_bank',
       sortOrder: 5,
     },
@@ -135,10 +163,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_bni',
       name: 'BNI Taplus',
       type: 'Bank',
-      balance: 62300000,
+      balance: 49750000,
       currency: 'IDR',
       color: '#C8320A',
-      accountNumber: '0882 1190 5678',
+      accountNumber: '0887 4419 6320',
       cardSkin: 'bni_bank',
       sortOrder: 6,
     },
@@ -146,10 +174,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_cc',
       name: 'BCA Visa Signature',
       type: 'Credit Card',
-      balance: 12500000,
+      balance: 15000000,
       currency: 'IDR',
       color: '#334155',
-      accountNumber: '4556 7712 3904',
+      accountNumber: '4556 9102 8841',
       cardSkin: 'generic_credit',
       sortOrder: 7,
     },
@@ -157,10 +185,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_gopay',
       name: 'GoPay',
       type: 'E-Wallet',
-      balance: 3450000,
+      balance: 4150000,
       currency: 'IDR',
       color: '#0D9488',
-      accountNumber: '0812-8890-4412',
+      accountNumber: '0813-7720-9410',
       cardSkin: 'ewallet_gopay',
       sortOrder: 8,
     },
@@ -168,10 +196,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_ovo',
       name: 'OVO Cash',
       type: 'E-Wallet',
-      balance: 1825000,
+      balance: 2140000,
       currency: 'IDR',
       color: '#5B3EB0',
-      accountNumber: '0812-8890-4412',
+      accountNumber: '0813-7720-9410',
       cardSkin: 'ewallet_ovo',
       sortOrder: 9,
     },
@@ -179,10 +207,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_dana',
       name: 'DANA',
       type: 'E-Wallet',
-      balance: 1290000,
+      balance: 1680000,
       currency: 'IDR',
       color: '#0965B5',
-      accountNumber: '0812-8890-4412',
+      accountNumber: '0813-7720-9410',
       cardSkin: 'ewallet_dana',
       sortOrder: 10,
     },
@@ -190,10 +218,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_flazz',
       name: 'BCA Flazz',
       type: 'E-Money',
-      balance: 385000,
+      balance: 420000,
       currency: 'IDR',
       color: '#154C99',
-      accountNumber: '6013 5502 1104',
+      accountNumber: '6013 8841 2095',
       cardSkin: 'bca_flazz_gen2',
       sortOrder: 11,
     },
@@ -201,10 +229,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_emoney',
       name: 'Mandiri e-Money',
       type: 'E-Money',
-      balance: 275000,
+      balance: 315000,
       currency: 'IDR',
       color: '#003E7E',
-      accountNumber: '6032 7719 8821',
+      accountNumber: '6032 9104 3318',
       cardSkin: 'mandiri_emoney',
       sortOrder: 12,
     },
@@ -212,10 +240,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_tapcash',
       name: 'BNI TapCash',
       type: 'E-Money',
-      balance: 195000,
+      balance: 240000,
       currency: 'IDR',
       color: '#0066A4',
-      accountNumber: '7546 0021 4412',
+      accountNumber: '7546 1189 0042',
       cardSkin: 'bni_tapcash',
       sortOrder: 13,
     },
@@ -223,10 +251,10 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_pegadaian',
       name: 'Pegadaian Gold',
       type: 'Investment',
-      balance: 96400000,
+      balance: 108500000,
       currency: 'IDR',
       color: '#006838',
-      accountNumber: '6201 3340 1248',
+      accountNumber: '6201 8812 5590',
       cardSkin: 'pegadaian_emas',
       sortOrder: 14,
     },
@@ -234,7 +262,7 @@ export function buildDevDummyBackupJson(): string {
       id: 'w_dummy_cash',
       name: 'Cash Wallet',
       type: 'Cash',
-      balance: 1150000,
+      balance: 1450000,
       currency: 'IDR',
       color: '#D97706',
       accountNumber: '',
@@ -244,80 +272,80 @@ export function buildDevDummyBackupJson(): string {
   ];
 
   // =========================================================================
-  // 2. POCKETS — 10 Pockets across 4 Banks (Partial Goal, 100% Goal, No Goal)
+  // 2. POCKETS — 10 Fresh Pockets across 4 Banks (In-Progress, 100%, Targetless)
   // =========================================================================
   const pockets: Pocket[] = [
-    // bluAccount (48.75M total -> 32M allocated, 16.75M unallocated Main)
+    // bluAccount (54.2M total -> 32.7M allocated, 21.5M unallocated Main)
     {
       id: 'p_dummy_blu_travel',
       walletId: 'w_dummy_blu',
-      name: 'Japan Trip',
-      balance: 18500000,
-      targetAmount: 25000000,
+      name: 'Kyoto Autumn Trip',
+      balance: 16500000,
+      targetAmount: 24000000,
       icon: 'Plane',
       color: '#0284C7',
     },
     {
       id: 'p_dummy_blu_gadget',
       walletId: 'w_dummy_blu',
-      name: 'Laptop Upgrade',
-      balance: 10000000,
-      targetAmount: 10000000, // 100% completed goal state
+      name: 'Workstation Fund',
+      balance: 12000000,
+      targetAmount: 12000000, // 100% completed goal state
       icon: 'Smartphone',
       color: '#10B981',
     },
     {
       id: 'p_dummy_blu_bills',
       walletId: 'w_dummy_blu',
-      name: 'Monthly Bills',
-      balance: 3500000,
+      name: 'Household Bills',
+      balance: 4200000,
       targetAmount: 0, // Targetless pocket
       icon: 'Zap',
       color: '#F59E0B',
     },
-    // BCA Primary (1,485.6M total -> 940M allocated, 545.6M unallocated Main)
+    // BCA Primary (1,265.4M total -> 843.5M allocated, 421.9M unallocated Main)
     {
       id: 'p_dummy_kpr',
       walletId: 'w_dummy_bca',
-      name: 'Home Mortgage',
-      balance: 420000000,
-      targetAmount: 1200000000,
+      name: 'House KPR',
+      balance: 380000000,
+      targetAmount: 1000000000,
       icon: 'mci:home-percent-outline',
       color: '#0EA5E9',
     },
     {
       id: 'p_dummy_emerg',
       walletId: 'w_dummy_bca',
-      name: 'Emergency Fund',
-      balance: 350000000,
-      targetAmount: 400000000,
+      name: 'Emergency Vault',
+      balance: 320000000,
+      targetAmount: 360000000,
       icon: 'mci:safe-square-outline',
       color: '#10B981',
     },
     {
       id: 'p_dummy_gold',
       walletId: 'w_dummy_bca',
-      name: 'Gold Reserve',
-      balance: 145000000,
-      targetAmount: 200000000,
+      name: 'Bullion Reserve',
+      balance: 125000000,
+      targetAmount: 180000000,
       icon: 'mci:gold',
       color: '#D97706',
     },
     {
       id: 'p_dummy_personal',
       walletId: 'w_dummy_bca',
-      name: 'Personal Care',
-      balance: 25000000,
+      name: 'Self Care',
+      balance: 18500000,
       targetAmount: 0,
       icon: 'mci:account-heart-outline',
       color: '#EC4899',
     },
-    // Bank Jago (26.85M total -> 14M allocated, 12.85M unallocated Main)
+    // Bank Jago (38.4M total -> 18.0M allocated, 20.4M unallocated Main)
     {
       id: 'p_dummy_jago_subs',
       walletId: 'w_dummy_jago',
-      name: 'Subscriptions',
-      balance: 2500000,
+      name: 'Digital Subs',
+      balance: 3200000,
       targetAmount: 5000000,
       icon: 'Film',
       color: '#6366F1',
@@ -325,158 +353,326 @@ export function buildDevDummyBackupJson(): string {
     {
       id: 'p_dummy_jago_health',
       walletId: 'w_dummy_jago',
-      name: 'Medical Buffer',
-      balance: 11500000,
-      targetAmount: 20000000,
+      name: 'Health Shield',
+      balance: 14800000,
+      targetAmount: 25000000,
       icon: 'HeartPulse',
       color: '#06B6D4',
     },
-    // Mandiri Business (845.2M total -> 260M allocated, 585.2M unallocated Main)
+    // Mandiri Business (720.8M total -> 215.0M allocated, 505.8M unallocated Main)
     {
       id: 'p_dummy_tax',
       walletId: 'w_dummy_mandiri',
-      name: 'Tax Reserve',
-      balance: 260000000,
-      targetAmount: 350000000,
+      name: 'Annual Tax',
+      balance: 215000000,
+      targetAmount: 300000000,
       icon: 'mci:scale-balance',
       color: '#6366F1',
     },
   ];
 
   // =========================================================================
-  // 3. PORTFOLIO ASSETS — ALL 7 Investment Classes + 4 Foreign Currencies (FX)
+  // 3. PORTFOLIO ASSETS — 7 Investments + 8 Diverse Time Deposits + 4 Valas FX
   // =========================================================================
+  // Compute exact preset deposit dates relative to today so every status & tenor
+  // renders deterministically on any calendar date.
+  const depBluStart = formatDateOffset(now, -35);
+  const depBluMaturity = computeDepositMaturityDate(depBluStart, '1m'); // Always matured 4-7d ago
+
+  const depSeaStart = formatDateOffset(now, -14);
+  const depSeaMaturity = todayYmd; // Exact 14d tenor -> Matures today
+
+  const depKrom14Start = formatDateOffset(now, -11);
+  const depKrom14Maturity = computeDepositMaturityDate(depKrom14Start, '14d'); // Always +3d (Maturing soon)
+
+  const depJago3mStart = formatDateOffset(now, -86);
+  const depJago3mMaturity = computeDepositMaturityDate(depJago3mStart, '3m'); // Always +3d..+6d (Maturing soon)
+
+  const depKrom6mStart = formatDateOffset(now, -72);
+  const depKrom6mMaturity = computeDepositMaturityDate(depKrom6mStart, '6m'); // Active mid-term (6M)
+
+  const depBca12mStart = formatDateOffset(now, -118);
+  const depBca12mMaturity = computeDepositMaturityDate(depBca12mStart, '12m'); // Active long-term (12M)
+
+  const depMandiri45Start = formatDateOffset(now, -17);
+  const depMandiri45Maturity = formatDateOffset(now, 28); // Exact custom 45d tenor
+
+  const depBniUpcomingStart = formatDateOffset(now, 4);
+  const depBniUpcomingMaturity = computeDepositMaturityDate(depBniUpcomingStart, '3m'); // Upcoming (Starts in 4d)
+
   const investmentAssets: InvestmentAsset[] = [
-    // Investments (7/7 asset types: gold, mutual_fund, bonds, stocks [IDR + USD], deposit, crypto, other)
+    // --- 3A. INVESTMENTS (7 holdings covering all 6 non-deposit/non-FX classes) ---
     {
       id: 'inv_dummy_gold',
-      name: 'Antam Fine Gold',
+      name: 'Antam CertiCard Gold',
       type: 'gold',
       platform: 'Pegadaian',
       currency: 'IDR',
-      quantity: 25,
+      quantity: 30,
       unitLabel: 'g',
-      costBasis: 34250000,
-      currentValue: 41875000,
-      notes: 'CertiCard bars accumulated monthly',
+      costBasis: 42300000,
+      currentValue: 51600000,
+      notes: 'CertiCard bullion bars accumulated quarterly',
       updatedAt: nowIso,
     },
     {
       id: 'inv_dummy_rdpu',
-      name: 'Sucorinvest Money Market',
+      name: 'Manulife Dana Kas II',
       type: 'mutual_fund',
       platform: 'Bibit',
       currency: 'IDR',
-      quantity: 18420,
+      quantity: 24500,
       unitLabel: 'units',
-      costBasis: 30000000,
-      currentValue: 32640000,
-      notes: 'Liquid money market mutual fund',
+      costBasis: 42000000,
+      currentValue: 45180000,
+      notes: 'T+1 liquid money market fund',
       updatedAt: nowIso,
     },
     {
       id: 'inv_dummy_bonds',
-      name: 'SBN ORI026-T3',
+      name: 'SBN ST013-T2',
       type: 'bonds',
       platform: 'Bibit',
       currency: 'IDR',
-      quantity: 50,
+      quantity: 60,
       unitLabel: 'units',
-      costBasis: 50000000,
-      currentValue: 51750000,
-      notes: '6.30% p.a. fixed monthly coupon',
+      costBasis: 60000000,
+      currentValue: 62100000,
+      notes: '6.40% p.a. floating-with-floor retail sukuk',
       updatedAt: nowIso,
     },
     {
-      id: 'inv_dummy_idx_bbca',
-      name: 'BBCA (Bank Central Asia)',
+      id: 'inv_dummy_idx_bmri',
+      name: 'BMRI (Bank Mandiri)',
       type: 'stocks',
       platform: 'Stockbit',
       currency: 'IDR',
-      quantity: 35,
+      quantity: 50,
       unitLabel: 'lots',
-      costBasis: 32200000,
-      currentValue: 35875000,
-      notes: 'Long-term IDX blue-chip core',
+      costBasis: 29500000,
+      currentValue: 33750000,
+      notes: 'IDX dividend blue-chip position',
       updatedAt: nowIso,
     },
     {
-      id: 'inv_dummy_us_nvda',
-      name: 'NVDA (NVIDIA Corp)',
+      id: 'inv_dummy_us_aapl',
+      name: 'AAPL (Apple Inc)',
       type: 'stocks',
       platform: 'Pluang',
       currency: 'USD',
-      quantity: 12,
+      quantity: 15,
       unitLabel: 'shares',
-      costBasis: 1480,
-      currentValue: 1695,
+      costBasis: 2925,
+      currentValue: 3420,
       notes: 'US equity valued live in IDR',
       updatedAt: nowIso,
     },
     {
-      id: 'inv_dummy_deposit',
-      name: 'Krom Max Deposit 6M',
-      type: 'deposit',
-      platform: 'Krom Bank',
-      currency: 'IDR',
-      quantity: 1,
-      unitLabel: '',
-      costBasis: 25000000,
-      currentValue: 26087500,
-      notes: '8.75% p.a. maturing next quarter',
-      updatedAt: nowIso,
-    },
-    {
-      id: 'inv_dummy_crypto_btc',
-      name: 'Bitcoin (BTC)',
+      id: 'inv_dummy_crypto_eth',
+      name: 'Ethereum (ETH)',
       type: 'crypto',
       platform: 'Pintu',
       currency: 'IDR',
-      quantity: 0.012,
-      unitLabel: 'BTC',
-      costBasis: 18500000,
-      currentValue: 16920000, // Intentional unrealized loss for red P&L testing
-      notes: 'DCA position (volatile)',
+      quantity: 0.45,
+      unitLabel: 'ETH',
+      costBasis: 24750000,
+      currentValue: 21600000, // Intentional unrealized loss for red P&L testing
+      notes: 'Long-term DCA crypto sleeve',
       updatedAt: nowIso,
     },
     {
-      id: 'inv_dummy_other_p2p',
-      name: 'Invoice Financing Pool',
+      id: 'inv_dummy_other_sc',
+      name: 'SME Supply Chain Pool',
       type: 'other',
-      platform: 'Akseleran',
+      platform: 'KoinWorks',
       currency: 'IDR',
       quantity: 1,
       unitLabel: '',
-      costBasis: 10000000,
-      currentValue: 10680000,
-      notes: '90-day corporate invoice pool',
+      costBasis: 15000000,
+      currentValue: 16050000,
+      notes: '120-day insured invoice pool',
       updatedAt: nowIso,
     },
-    // Foreign Currencies / Valas (4 currencies: USD, SGD, JPY [loss], EUR)
+
+    // --- 3B. TIME DEPOSITS (8 contracts covering ALL statuses, tenors, rollovers & tax rules) ---
+    {
+      id: 'inv_dummy_dep_blu_1m',
+      name: 'bluDeposit 1M',
+      type: 'deposit',
+      platform: 'blu by BCA Digital',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 18000000,
+      currentValue: 18000000,
+      interestRate: 5.0,
+      taxRate: 20,
+      startDate: depBluStart,
+      maturityDate: depBluMaturity,
+      tenorDays: diffDaysBetweenDates(depBluStart, depBluMaturity),
+      rolloverMode: 'non_aro',
+      notes: 'Matured contract ready to disburse to bluAccount',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_seabank_14d',
+      name: 'SeaBank Flash 14d',
+      type: 'deposit',
+      platform: 'SeaBank',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 12000000,
+      currentValue: 12000000,
+      interestRate: 6.0,
+      taxRate: 20,
+      startDate: depSeaStart,
+      maturityDate: depSeaMaturity,
+      tenorDays: diffDaysBetweenDates(depSeaStart, depSeaMaturity),
+      rolloverMode: 'aro',
+      notes: 'Matures today — ready for ARO rollover or disbursement',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_krom_14d',
+      name: 'Krom Flex 14d',
+      type: 'deposit',
+      platform: 'Krom Bank',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 5000000,
+      currentValue: 5000000,
+      interestRate: 7.0,
+      taxRate: 0, // Tax-exempt (<= Rp 7.5M PP 131/2000)
+      startDate: depKrom14Start,
+      maturityDate: depKrom14Maturity,
+      tenorDays: diffDaysBetweenDates(depKrom14Start, depKrom14Maturity),
+      rolloverMode: 'non_aro',
+      notes: 'Short 14-day tax-free cash parking maturing soon',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_jago_3m',
+      name: 'Jago Deposit 3M',
+      type: 'deposit',
+      platform: 'Bank Jago',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 25000000,
+      currentValue: 25000000,
+      interestRate: 6.5,
+      taxRate: 20,
+      startDate: depJago3mStart,
+      maturityDate: depJago3mMaturity,
+      tenorDays: diffDaysBetweenDates(depJago3mStart, depJago3mMaturity),
+      rolloverMode: 'aro_plus',
+      notes: 'Compounding ARO+ reserve maturing this week',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_krom_6m',
+      name: 'Krom Max 6M',
+      type: 'deposit',
+      platform: 'Krom Bank',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 50000000,
+      currentValue: 50000000,
+      interestRate: 8.25,
+      taxRate: 20,
+      startDate: depKrom6mStart,
+      maturityDate: depKrom6mMaturity,
+      tenorDays: diffDaysBetweenDates(depKrom6mStart, depKrom6mMaturity),
+      rolloverMode: 'aro',
+      notes: 'High-yield 6-month ARO contract (second cycle)',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_bca_12m',
+      name: 'BCA Deposito 12M',
+      type: 'deposit',
+      platform: 'BCA',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 150000000,
+      currentValue: 150000000,
+      interestRate: 3.75,
+      taxRate: 20,
+      startDate: depBca12mStart,
+      maturityDate: depBca12mMaturity,
+      tenorDays: diffDaysBetweenDates(depBca12mStart, depBca12mMaturity),
+      rolloverMode: 'aro_plus',
+      notes: 'Core 12-month compounding reserve at BCA',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_mandiri_45d',
+      name: 'Mandiri Deposito 45d',
+      type: 'deposit',
+      platform: 'Bank Mandiri',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 7500000, // Exact Rp 7.5M tax-exempt boundary
+      currentValue: 7500000,
+      interestRate: 4.25,
+      taxRate: 0,
+      startDate: depMandiri45Start,
+      maturityDate: depMandiri45Maturity,
+      tenorDays: diffDaysBetweenDates(depMandiri45Start, depMandiri45Maturity),
+      rolloverMode: 'non_aro',
+      notes: 'Custom 45-day tenor at exact Rp 7.5M tax-exempt threshold',
+      updatedAt: nowIso,
+    },
+    {
+      id: 'inv_dummy_dep_bni_3m',
+      name: 'BNI Deposito Scheduled',
+      type: 'deposit',
+      platform: 'BNI',
+      currency: 'IDR',
+      quantity: 0,
+      unitLabel: '',
+      costBasis: 35000000,
+      currentValue: 35000000,
+      interestRate: 4.5,
+      taxRate: 20,
+      startDate: depBniUpcomingStart,
+      maturityDate: depBniUpcomingMaturity,
+      tenorDays: diffDaysBetweenDates(depBniUpcomingStart, depBniUpcomingMaturity),
+      rolloverMode: 'non_aro',
+      notes: 'Forward-dated 3-month placement starting in 4 days',
+      updatedAt: nowIso,
+    },
+
+    // --- 3C. FOREIGN CURRENCIES / VALAS (4 holdings: USD, SGD, JPY [loss], EUR) ---
     {
       id: 'inv_dummy_fx_usd',
       name: 'US Dollar',
       type: 'fx',
       platform: 'bluValas',
       currency: 'IDR',
-      quantity: 1850,
+      quantity: 2400,
       unitLabel: 'USD',
-      costBasis: 28860000, // Avg Rp 15,600 -> gain at live rate
-      currentValue: 29600000,
-      notes: 'Travel & USD equity reserve',
+      costBasis: 37680000, // Avg Rp 15,700 -> gain at live rate
+      currentValue: 38880000,
+      notes: 'US travel & equity settlement cash',
       updatedAt: nowIso,
     },
     {
       id: 'inv_dummy_fx_sgd',
       name: 'Singapore Dollar',
       type: 'fx',
-      platform: 'bluValas',
+      platform: 'OCBC Valas',
       currency: 'IDR',
-      quantity: 1200,
+      quantity: 1500,
       unitLabel: 'SGD',
-      costBasis: 14160000, // Avg Rp 11,800 -> gain
-      currentValue: 14400000,
-      notes: 'SG weekend trip buffer',
+      costBasis: 17700000, // Avg Rp 11,800 -> gain
+      currentValue: 18150000,
+      notes: 'Singapore work trip buffer',
       updatedAt: nowIso,
     },
     {
@@ -485,11 +681,11 @@ export function buildDevDummyBackupJson(): string {
       type: 'fx',
       platform: 'BCA Valas',
       currency: 'IDR',
-      quantity: 150000,
+      quantity: 220000,
       unitLabel: 'JPY',
-      costBasis: 16350000, // Avg Rp 109 -> slight FX loss at ~105
-      currentValue: 15750000,
-      notes: 'Autumn Tokyo trip cash',
+      costBasis: 24200000, // Avg Rp 110 -> slight FX loss at ~105
+      currentValue: 23100000,
+      notes: 'Kyoto autumn trip yen reserve',
       updatedAt: nowIso,
     },
     {
@@ -498,11 +694,11 @@ export function buildDevDummyBackupJson(): string {
       type: 'fx',
       platform: 'Jenius Valas',
       currency: 'IDR',
-      quantity: 450,
+      quantity: 600,
       unitLabel: 'EUR',
-      costBasis: 7740000, // Avg Rp 17,200 -> gain
-      currentValue: 7875000,
-      notes: 'Europe conference savings',
+      costBasis: 10380000, // Avg Rp 17,300 -> gain
+      currentValue: 10620000,
+      notes: 'Europe holiday reserve',
       updatedAt: nowIso,
     },
   ];
@@ -565,178 +761,178 @@ export function buildDevDummyBackupJson(): string {
   };
 
   // Seed 6 months (offset -5..0) for 6M TrendChart, Weeks chart, and sticky month headers
-  const monthlyScale = [0.84, 0.95, 0.88, 1.06, 0.93, 1.0];
+  const monthlyScale = [0.86, 0.94, 0.91, 1.08, 0.96, 1.0];
   for (let offset = -5; offset <= 0; offset += 1) {
     const { year, month } = getMonthPair(now, offset);
     const scale = monthlyScale[offset + 5];
     const safeDay = (d: number) =>
       offset === 0 ? Math.min(d, Math.max(1, currentDay)) : d;
 
-    // Monthly Salary on BCA Primary (Payday 24th in prior months, early in current month)
-    const salaryDay = offset === 0 ? safeDay(2) : 24;
+    // Monthly Salary on BCA Primary (25th in prior months, early in current month)
+    const salaryDay = offset === 0 ? safeDay(2) : 25;
     pushTx({
       walletId: 'w_dummy_bca',
       pocketId: '',
-      merchantName: 'Monthly Executive Salary',
+      merchantName: 'Monthly Product Lead Salary',
       category: 'Salary',
       type: 'income',
-      amount: 46500000,
+      amount: 52000000,
       currency: 'IDR',
       timestamp: makeLocalIso(year, month, salaryDay, 9, 0),
       paymentMethod: 'Bank Transfer',
       notes: 'Monthly payroll deposit',
     });
 
-    // Mortgage auto-debit from Home Mortgage pocket
+    // Mortgage auto-debit from House KPR pocket
     pushTx({
       walletId: 'w_dummy_bca',
       pocketId: 'p_dummy_kpr',
-      merchantName: 'BCA Home Mortgage',
+      merchantName: 'BCA KPR Monthly Installment',
       category: 'Housing & KPR',
       type: 'expense',
-      amount: 19500000,
+      amount: 17500000,
       currency: 'IDR',
       timestamp: makeLocalIso(year, month, safeDay(4), 10, 0),
       paymentMethod: 'Bank Transfer',
-      notes: 'Monthly KPR auto-debit',
+      notes: 'Monthly mortgage auto-debit',
     });
 
-    // Utilities via Virtual Account from bluAccount Monthly Bills pocket
+    // Utilities via Virtual Account from bluAccount Household Bills pocket
     pushTx({
       walletId: 'w_dummy_blu',
       pocketId: 'p_dummy_blu_bills',
-      merchantName: 'PLN Electricity & Water',
+      merchantName: 'PLN & PAM Jaya Utilities',
       category: 'Bills & Utilities',
       type: 'expense',
-      amount: Math.round(1650000 * scale),
+      amount: Math.round(1480000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(6), 14, 10),
+      timestamp: makeLocalIso(year, month, safeDay(6), 14, 15),
       paymentMethod: 'Virtual Account',
-      notes: 'Home electricity and water bill',
+      notes: 'Monthly electricity and water',
     });
 
-    // Shopping via BCA Visa Signature (Credit Card payment method + account type!)
+    // Shopping via BCA Visa Signature (Credit Card payment method + account type)
     pushTx({
       walletId: 'w_dummy_cc',
       pocketId: '',
-      merchantName: 'Uniqlo & Tokopedia Official',
+      merchantName: 'MUJI & Blibli Official',
       category: 'Shopping',
       type: 'expense',
-      amount: Math.round(2850000 * scale),
+      amount: Math.round(2450000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(9), 20, 5),
+      timestamp: makeLocalIso(year, month, safeDay(9), 19, 40),
       paymentMethod: 'Credit Card',
-      notes: 'Apparel and home supplies',
+      notes: 'Home essentials and apparel',
     });
 
     // Groceries & Dining on BCA Primary
     pushTx({
       walletId: 'w_dummy_bca',
       pocketId: '',
-      merchantName: 'GrandLucky & Family Dinner',
+      merchantName: 'Papaya Fresh Gallery',
       category: 'Food & Dining',
       type: 'expense',
-      amount: Math.round(2250000 * scale),
+      amount: Math.round(1950000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(12), 19, 15),
+      timestamp: makeLocalIso(year, month, safeDay(12), 18, 25),
       paymentMethod: 'Debit Card',
-      notes: 'Monthly groceries and dinner',
+      notes: 'Monthly pantry restock',
     });
 
-    // Personal Care from BCA Personal Care pocket
+    // Self Care from BCA Self Care pocket
     pushTx({
       walletId: 'w_dummy_bca',
       pocketId: 'p_dummy_personal',
-      merchantName: 'Skincare & Barbershop',
+      merchantName: 'Grooming & Skincare',
       category: 'Personal',
       type: 'expense',
-      amount: Math.round(780000 * scale),
+      amount: Math.round(690000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(16), 16, 30),
+      timestamp: makeLocalIso(year, month, safeDay(16), 16, 10),
       paymentMethod: 'QRIS',
-      notes: 'Monthly grooming routine',
+      notes: 'Monthly personal care',
     });
 
-    // Subscriptions on Bank Jago Subscriptions pocket
+    // Subscriptions on Bank Jago Digital Subs pocket
     pushTx({
       walletId: 'w_dummy_jago',
       pocketId: 'p_dummy_jago_subs',
-      merchantName: 'Netflix, Spotify & iCloud+',
+      merchantName: 'Apple One, Spotify & Notion',
       category: 'Subscriptions',
       type: 'expense',
-      amount: 345000,
+      amount: 389000,
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(11), 8, 20),
+      timestamp: makeLocalIso(year, month, safeDay(11), 8, 30),
       paymentMethod: 'Debit Card',
-      notes: 'Monthly digital bundle',
+      notes: 'Monthly digital subscriptions',
     });
 
     // Bank Interest yield on SeaBank
     pushTx({
       walletId: 'w_dummy_seabank',
       pocketId: '',
-      merchantName: 'SeaBank Savings Interest',
+      merchantName: 'SeaBank Daily Interest Payout',
       category: 'Interest',
       type: 'income',
-      amount: Math.round(315000 * scale),
+      amount: Math.round(285000 * scale),
       currency: 'IDR',
       timestamp: makeLocalIso(year, month, safeDay(20), 6, 30),
       paymentMethod: 'Bank Transfer',
-      notes: 'Monthly savings interest',
+      notes: 'Monthly flexible savings interest',
     });
 
-    // Mandiri Business B2B Freelance / Retainer + Tax
+    // Mandiri Business B2B Retainer + Tax
     pushTx({
       walletId: 'w_dummy_mandiri',
       pocketId: '',
-      merchantName: 'Product Advisory Retainer',
+      merchantName: 'Design Systems Advisory',
       category: 'Freelance / Business',
       type: 'income',
-      amount: Math.round(68000000 * scale),
+      amount: Math.round(58000000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(7), 11, 0),
+      timestamp: makeLocalIso(year, month, safeDay(7), 11, 20),
       paymentMethod: 'Bank Transfer',
-      notes: 'Monthly consulting invoice',
+      notes: 'Monthly B2B retainer invoice',
     });
     pushTx({
       walletId: 'w_dummy_mandiri',
       pocketId: 'p_dummy_tax',
-      merchantName: 'Monthly Tax Remittance',
+      merchantName: 'PPh 25 Monthly Installment',
       category: 'Insurance & Tax',
       type: 'expense',
-      amount: Math.round(9500000 * scale),
+      amount: Math.round(8200000 * scale),
       currency: 'IDR',
       timestamp: makeLocalIso(year, month, safeDay(15), 13, 45),
       paymentMethod: 'Virtual Account',
-      notes: 'PPh monthly installment',
+      notes: 'Monthly income tax remittance',
     });
 
     // GoPay food delivery (E-Wallet payment method)
     pushTx({
       walletId: 'w_dummy_gopay',
       pocketId: '',
-      merchantName: 'GoFood Weekday Lunches',
+      merchantName: 'GoFood Office Lunches',
       category: 'Food & Dining',
       type: 'expense',
-      amount: Math.round(920000 * scale),
+      amount: Math.round(860000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(8), 12, 30),
+      timestamp: makeLocalIso(year, month, safeDay(8), 12, 15),
       paymentMethod: 'E-Wallet',
-      notes: 'Office lunches',
+      notes: 'Weekday lunch deliveries',
     });
 
     // Cash fuel refill (Cash payment method)
     pushTx({
       walletId: 'w_dummy_cash',
       pocketId: '',
-      merchantName: 'Pertamina Pertamax Turbo',
+      merchantName: 'Shell V-Power Refill',
       category: 'Vehicle & Fuel',
       type: 'expense',
-      amount: Math.round(460000 * scale),
+      amount: Math.round(490000 * scale),
       currency: 'IDR',
-      timestamp: makeLocalIso(year, month, safeDay(17), 17, 15),
+      timestamp: makeLocalIso(year, month, safeDay(17), 17, 20),
       paymentMethod: 'Cash',
-      notes: 'Full tank fuel refill',
+      notes: 'Full tank petrol refill',
     });
 
     // Payday cycle boundary verification entries (23rd & 24th of previous month)
@@ -744,10 +940,10 @@ export function buildDevDummyBackupJson(): string {
       pushTx({
         walletId: 'w_dummy_gopay',
         pocketId: '',
-        merchantName: 'Payday Eve Dinner (23rd)',
+        merchantName: 'Payday Eve Ramen (23rd)',
         category: 'Food & Dining',
         type: 'expense',
-        amount: 215000,
+        amount: 195000,
         currency: 'IDR',
         timestamp: makeLocalIso(year, month, 23, 19, 30),
         paymentMethod: 'QRIS',
@@ -756,10 +952,10 @@ export function buildDevDummyBackupJson(): string {
       pushTx({
         walletId: 'w_dummy_bca',
         pocketId: '',
-        merchantName: 'Payday Grocery Run (24th)',
+        merchantName: 'Payday Supermarket Run (24th)',
         category: 'Shopping',
         type: 'expense',
-        amount: 640000,
+        amount: 585000,
         currency: 'IDR',
         timestamp: makeLocalIso(year, month, 24, 15, 0),
         paymentMethod: 'Debit Card',
@@ -769,7 +965,116 @@ export function buildDevDummyBackupJson(): string {
   }
 
   // =========================================================================
-  // 6. HIGH-VALUE & BILLION-SCALE STRESS-TEST TRANSACTIONS
+  // 6. LINKED PORTFOLIO & TIME DEPOSIT ACTIVITY (for Detail Activity & Delete Revert)
+  // =========================================================================
+  pushTx({
+    id: 'tx_dummy_dep_place_blu',
+    walletId: 'w_dummy_blu',
+    pocketId: '',
+    merchantName: 'Place bluDeposit 1M',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 18000000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -35, 10, 15),
+    paymentMethod: 'Investment',
+    notes: `5% p.a. • Matures ${depBluMaturity}`,
+    investmentAssetId: 'inv_dummy_dep_blu_1m',
+    investmentAction: 'buy',
+  });
+  pushTx({
+    id: 'tx_dummy_dep_place_seabank',
+    walletId: 'w_dummy_seabank',
+    pocketId: '',
+    merchantName: 'Place SeaBank Flash 14d',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 12000000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -14, 9, 40),
+    paymentMethod: 'Investment',
+    notes: `6% p.a. • Matures ${depSeaMaturity}`,
+    investmentAssetId: 'inv_dummy_dep_seabank_14d',
+    investmentAction: 'buy',
+  });
+  pushTx({
+    id: 'tx_dummy_dep_place_jago',
+    walletId: 'w_dummy_jago',
+    pocketId: '',
+    merchantName: 'Place Jago Deposit 3M',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 25000000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -86, 11, 20),
+    paymentMethod: 'Investment',
+    notes: `6.5% p.a. • Matures ${depJago3mMaturity}`,
+    investmentAssetId: 'inv_dummy_dep_jago_3m',
+    investmentAction: 'buy',
+  });
+  pushTx({
+    id: 'tx_dummy_dep_place_krom',
+    walletId: 'w_dummy_krom',
+    pocketId: '',
+    merchantName: 'Place Krom Max 6M',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 50000000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -145, 10, 5),
+    paymentMethod: 'Investment',
+    notes: `8.25% p.a. • Initial 6M placement`,
+    investmentAssetId: 'inv_dummy_dep_krom_6m',
+    investmentAction: 'buy',
+  });
+  pushTx({
+    id: 'tx_dummy_dep_int_krom',
+    walletId: 'w_dummy_krom',
+    pocketId: '',
+    merchantName: 'Interest · Krom Max 6M',
+    category: 'Interest',
+    type: 'income',
+    amount: 1654521,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -72, 8, 0),
+    paymentMethod: 'Bank Transfer',
+    notes: `ARO rollover • Matures ${depKrom6mMaturity}`,
+    investmentAssetId: 'inv_dummy_dep_krom_6m',
+    investmentAction: 'sell',
+  });
+  pushTx({
+    id: 'tx_dummy_inv_buy_gold',
+    walletId: 'w_dummy_bca',
+    pocketId: 'p_dummy_gold',
+    merchantName: 'Buy Antam CertiCard Gold',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 14100000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -22, 13, 30),
+    paymentMethod: 'Investment',
+    notes: '10g CertiCard top-up • Qty: 10',
+    investmentAssetId: 'inv_dummy_gold',
+    investmentAction: 'buy',
+  });
+  pushTx({
+    id: 'tx_dummy_inv_buy_bmri',
+    walletId: 'w_dummy_bca',
+    pocketId: '',
+    merchantName: 'Buy BMRI (Bank Mandiri)',
+    category: 'Transfer',
+    type: 'expense',
+    amount: 11800000,
+    currency: 'IDR',
+    timestamp: makeLocalIsoOffset(now, -18, 10, 45),
+    paymentMethod: 'Investment',
+    notes: 'Added 20 lots on pullback • Qty: 20',
+    investmentAssetId: 'inv_dummy_idx_bmri',
+    investmentAction: 'buy',
+  });
+
+  // =========================================================================
+  // 7. HIGH-VALUE & BILLION-SCALE STRESS-TEST TRANSACTIONS
   // =========================================================================
   const curr = getMonthPair(now, 0);
   const m1 = getMonthPair(now, -1);
@@ -780,10 +1085,10 @@ export function buildDevDummyBackupJson(): string {
   pushTx({
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Commercial Shophouse Sale',
+    merchantName: 'BSD Apartment Unit Sale',
     category: 'Investments',
     type: 'income',
-    amount: 1650000000, // Rp 1.65B
+    amount: 1420000000, // Rp 1.42B
     currency: 'IDR',
     timestamp: makeLocalIso(m2.year, m2.month, 14, 11, 0),
     paymentMethod: 'Bank Transfer',
@@ -792,54 +1097,54 @@ export function buildDevDummyBackupJson(): string {
   pushTx({
     walletId: 'w_dummy_bca',
     pocketId: 'p_dummy_kpr',
-    merchantName: 'New Residence Down Payment',
+    merchantName: 'Townhouse Down Payment',
     category: 'Housing & KPR',
     type: 'expense',
-    amount: 1150000000, // Rp 1.15B
+    amount: 980000000, // Rp 980M
     currency: 'IDR',
-    timestamp: makeLocalIso(m2.year, m2.month, 18, 14, 30),
+    timestamp: makeLocalIso(m2.year, m2.month, 19, 14, 30),
     paymentMethod: 'Bank Transfer',
     notes: 'Primary residence down payment',
   });
   pushTx({
     walletId: 'w_dummy_mandiri',
     pocketId: '',
-    merchantName: 'Nusantara Annual Contract',
+    merchantName: 'Archipelago Enterprise Milestone',
     category: 'Freelance / Business',
     type: 'income',
-    amount: 420000000,
+    amount: 365000000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(3), 10, 15),
     paymentMethod: 'Bank Transfer',
-    notes: 'Annual enterprise milestone',
+    notes: 'Annual consulting delivery',
   });
   pushTx({
     walletId: 'w_dummy_bca',
     pocketId: 'p_dummy_emerg',
-    merchantName: 'BBCA Dividend & SBN Coupon',
+    merchantName: 'BMRI Dividend & ST013 Coupon',
     category: 'Investments',
     type: 'income',
-    amount: 185000000,
+    amount: 142500000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(4), 9, 45),
     paymentMethod: 'Bank Transfer',
-    notes: 'Annual equity dividend and bond coupon',
+    notes: 'Annual dividend and sukuk payout',
   });
   pushTx({
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Home Interior Renovation',
+    merchantName: 'Kitchen & Cabinetry Remodel',
     category: 'Housing & KPR',
     type: 'expense',
-    amount: 145000000,
+    amount: 118000000,
     currency: 'IDR',
     timestamp: makeLocalIso(m3.year, m3.month, 21, 15, 10),
     paymentMethod: 'Bank Transfer',
-    notes: 'Final interior contractor invoice',
+    notes: 'Final interior renovation invoice',
   });
 
   // =========================================================================
-  // 7. CURRENT-MONTH COMPLETE CATEGORY COVERAGE (ALL 18 Expense + ALL 8 Income)
+  // 8. CURRENT-MONTH COMPLETE CATEGORY COVERAGE (ALL 18 Expense + ALL 8 Income)
   //    + BCA Primary 50+ tx pagination stress test
   // =========================================================================
   const richCurrentMonthSeed: {
@@ -856,41 +1161,40 @@ export function buildDevDummyBackupJson(): string {
     notes?: string;
     monthTarget?: { year: number; month: number };
   }[] = [
-    // Micro-to-medium BCA & flagship accounts
-    { walletId: 'w_dummy_bca', merchantName: 'Minimarket Parking', category: 'Vehicle & Fuel', type: 'expense', amount: 7500, day: 1, hour: 8, minute: 45, method: 'QRIS', notes: 'Quick errand parking' },
-    { walletId: 'w_dummy_krom', merchantName: 'Kopi Kenangan Iced Latte', category: 'Coffee & Snacks', type: 'expense', amount: 32000, day: 1, hour: 15, minute: 10, method: 'QRIS', notes: 'Afternoon coffee' },
-    { walletId: 'w_dummy_bca', merchantName: 'Airport Taxi & KRL', category: 'Transport', type: 'expense', amount: 145000, day: 2, hour: 17, minute: 30, method: 'QRIS', notes: 'Airport commute' },
-    { walletId: 'w_dummy_blu', merchantName: 'Bakmi GM Express Lunch', category: 'Food & Dining', type: 'expense', amount: 89000, day: 2, hour: 12, minute: 20, method: 'QRIS', notes: 'Quick lunch' },
-    { walletId: 'w_dummy_jago', pocketId: 'p_dummy_jago_subs', merchantName: 'YouTube Family Plan', category: 'Subscriptions', type: 'expense', amount: 139000, day: 3, hour: 9, minute: 15, method: 'Debit Card', notes: 'Monthly renewal' },
-    { walletId: 'w_dummy_blu', pocketId: 'p_dummy_blu_bills', merchantName: 'Biznet Fiber 250Mbps', category: 'Bills & Utilities', type: 'expense', amount: 575000, day: 4, hour: 13, minute: 0, method: 'Virtual Account', notes: 'Home fiber internet' },
-    { walletId: 'w_dummy_jago', pocketId: 'p_dummy_jago_health', merchantName: 'Guardian Pharmacy & Vitamins', category: 'Health & Medical', type: 'expense', amount: 342500, day: 5, hour: 16, minute: 25, method: 'Debit Card', notes: 'Daily supplements' },
-    { walletId: 'w_dummy_cc', merchantName: 'Fitness First Platinum', category: 'Fitness & Gym', type: 'expense', amount: 980000, day: 6, hour: 7, minute: 30, method: 'Credit Card', notes: 'Monthly gym membership' },
-    { walletId: 'w_dummy_bca', merchantName: 'Sushi Tei Weekend Dinner', category: 'Food & Dining', type: 'expense', amount: 645000, day: 7, hour: 19, minute: 45, method: 'Debit Card', notes: 'Family dinner' },
-    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_personal', merchantName: 'Dental Scaling & Checkup', category: 'Health & Medical', type: 'expense', amount: 1250000, day: 8, hour: 11, minute: 15, method: 'Debit Card', notes: 'Semi-annual checkup' },
-    { walletId: 'w_dummy_blu', pocketId: 'p_dummy_blu_travel', merchantName: 'Garuda Indonesia JKT-DPS', category: 'Travel', type: 'expense', amount: 4650000, day: 9, hour: 14, minute: 50, method: 'Virtual Account', notes: 'Round-trip Bali tickets' },
-    { walletId: 'w_dummy_cc', merchantName: 'Coursera & Design Books', category: 'Education', type: 'expense', amount: 1450000, day: 10, hour: 15, minute: 20, method: 'Credit Card', notes: 'Annual learning pass' },
-    { walletId: 'w_dummy_bca', merchantName: 'Quarterly Performance Bonus', category: 'Bonus', type: 'income', amount: 24500000, day: 11, hour: 10, minute: 20, method: 'Bank Transfer', notes: 'Q4 KPI bonus' },
-    { walletId: 'w_dummy_ovo', merchantName: 'XXI IMAX & Popcorn', category: 'Entertainment', type: 'expense', amount: 285000, day: 12, hour: 20, minute: 15, method: 'E-Wallet', notes: 'Weekend movie night' },
-    { walletId: 'w_dummy_bca', merchantName: 'Car Periodic Maintenance', category: 'Vehicle & Fuel', type: 'expense', amount: 3450000, day: 14, hour: 10, minute: 40, method: 'Debit Card', notes: 'Oil change and brake pads' },
-    { walletId: 'w_dummy_bca', merchantName: 'Monthly Family Support', category: 'Family', type: 'expense', amount: 12000000, day: 15, hour: 13, minute: 15, method: 'Bank Transfer', notes: 'Household monthly transfer' },
-    { walletId: 'w_dummy_dana', merchantName: 'Education Charity Donation', category: 'Charity & Gifts', type: 'expense', amount: 2500000, day: 15, hour: 15, minute: 30, method: 'E-Wallet', notes: 'Student scholarship fund' },
-    { walletId: 'w_dummy_bni', merchantName: 'Monthly Family Allowance', category: 'Allowance', type: 'income', amount: 3500000, day: 16, hour: 9, minute: 0, method: 'Bank Transfer', notes: 'Shared household contribution' },
-    { walletId: 'w_dummy_cc', merchantName: 'Credit Card Cashback Rebate', category: 'Gift', type: 'income', amount: 475000, day: 16, hour: 9, minute: 25, method: 'Credit Card', notes: 'Monthly statement rebate' },
-    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_personal', merchantName: 'Laundry & Dry Cleaning', category: 'Personal', type: 'expense', amount: 195000, day: 17, hour: 17, minute: 0, method: 'QRIS', notes: 'Suits and bedding' },
-    { walletId: 'w_dummy_bca', merchantName: 'Ergonomic Office Chair', category: 'Shopping', type: 'expense', amount: 7850000, day: 18, hour: 16, minute: 15, method: 'Bank Transfer', notes: 'Home desk upgrade' },
-    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_emerg', merchantName: 'SBN Monthly Coupon Payout', category: 'Investments', type: 'income', amount: 4850000, day: 19, hour: 8, minute: 30, method: 'Bank Transfer', notes: 'ORI026 monthly coupon' },
-    { walletId: 'w_dummy_bca', merchantName: 'Miscellaneous Stamp Duty', category: 'Others', type: 'expense', amount: 45000, day: 19, hour: 14, minute: 10, method: 'QRIS', notes: 'Document e-meterai' },
-    { walletId: 'w_dummy_blu', merchantName: 'Balance Adjustment', category: 'Others', type: 'income', amount: 125000, day: 20, hour: 10, minute: 5, method: 'Bank Transfer', notes: 'Reconciled bank statement rounding' },
-    { walletId: 'w_dummy_pegadaian', merchantName: 'Gold Savings Monthly Top-Up', category: 'Investments', type: 'income', amount: 2500000, day: 12, hour: 10, minute: 0, method: 'Bank Transfer', notes: 'Recurring 1.5g gold savings' },
+    { walletId: 'w_dummy_bca', merchantName: 'Mall Basement Parking', category: 'Vehicle & Fuel', type: 'expense', amount: 12000, day: 1, hour: 8, minute: 45, method: 'QRIS', notes: 'Morning errand parking' },
+    { walletId: 'w_dummy_krom', merchantName: 'Fore Coffee Oat Latte', category: 'Coffee & Snacks', type: 'expense', amount: 39000, day: 1, hour: 15, minute: 10, method: 'QRIS', notes: 'Afternoon caffeine boost' },
+    { walletId: 'w_dummy_bca', merchantName: 'Bluebird Airport Transfer', category: 'Transport', type: 'expense', amount: 185000, day: 2, hour: 17, minute: 30, method: 'QRIS', notes: 'Terminal 3 pickup' },
+    { walletId: 'w_dummy_blu', merchantName: 'Marugame Udon Lunch', category: 'Food & Dining', type: 'expense', amount: 112000, day: 2, hour: 12, minute: 20, method: 'QRIS', notes: 'Quick weekday lunch' },
+    { walletId: 'w_dummy_jago', pocketId: 'p_dummy_jago_subs', merchantName: 'ChatGPT Plus & Cloud Storage', category: 'Subscriptions', type: 'expense', amount: 345000, day: 3, hour: 9, minute: 15, method: 'Debit Card', notes: 'Monthly productivity stack' },
+    { walletId: 'w_dummy_blu', pocketId: 'p_dummy_blu_bills', merchantName: 'CBN Fiber 300Mbps', category: 'Bills & Utilities', type: 'expense', amount: 615000, day: 4, hour: 13, minute: 0, method: 'Virtual Account', notes: 'Home fiber internet' },
+    { walletId: 'w_dummy_jago', pocketId: 'p_dummy_jago_health', merchantName: 'Watsons Pharmacy & Checkup', category: 'Health & Medical', type: 'expense', amount: 428000, day: 5, hour: 16, minute: 25, method: 'Debit Card', notes: 'Supplements and lab kit' },
+    { walletId: 'w_dummy_cc', merchantName: 'Celebrity Fitness Membership', category: 'Fitness & Gym', type: 'expense', amount: 895000, day: 6, hour: 7, minute: 30, method: 'Credit Card', notes: 'Monthly gym dues' },
+    { walletId: 'w_dummy_bca', merchantName: 'Kintan Buffet Family Dinner', category: 'Food & Dining', type: 'expense', amount: 785000, day: 7, hour: 19, minute: 45, method: 'Debit Card', notes: 'Weekend family dinner' },
+    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_personal', merchantName: 'Optik Seis Contact Lenses', category: 'Health & Medical', type: 'expense', amount: 940000, day: 8, hour: 11, minute: 15, method: 'Debit Card', notes: 'Quarterly optical refill' },
+    { walletId: 'w_dummy_blu', pocketId: 'p_dummy_blu_travel', merchantName: 'ANA Jakarta–Osaka Deposit', category: 'Travel', type: 'expense', amount: 5400000, day: 9, hour: 14, minute: 50, method: 'Virtual Account', notes: 'Kyoto trip airfare booking' },
+    { walletId: 'w_dummy_cc', merchantName: 'O’Reilly & Frontend Masters', category: 'Education', type: 'expense', amount: 1290000, day: 10, hour: 15, minute: 20, method: 'Credit Card', notes: 'Engineering learning renewal' },
+    { walletId: 'w_dummy_bca', merchantName: 'Year-End Performance Bonus', category: 'Bonus', type: 'income', amount: 31500000, day: 11, hour: 10, minute: 20, method: 'Bank Transfer', notes: 'Annual KPI bonus' },
+    { walletId: 'w_dummy_ovo', merchantName: 'CGV Velvet & Snacks', category: 'Entertainment', type: 'expense', amount: 340000, day: 12, hour: 20, minute: 15, method: 'E-Wallet', notes: 'Saturday movie night' },
+    { walletId: 'w_dummy_bca', merchantName: 'Toyota 40k Periodic Service', category: 'Vehicle & Fuel', type: 'expense', amount: 3850000, day: 14, hour: 10, minute: 40, method: 'Debit Card', notes: 'Scheduled service & alignment' },
+    { walletId: 'w_dummy_bca', merchantName: 'Parents Monthly Support', category: 'Family', type: 'expense', amount: 11000000, day: 15, hour: 13, minute: 15, method: 'Bank Transfer', notes: 'Monthly family transfer' },
+    { walletId: 'w_dummy_dana', merchantName: 'Kitabisa Education Fund', category: 'Charity & Gifts', type: 'expense', amount: 2250000, day: 15, hour: 15, minute: 30, method: 'E-Wallet', notes: 'Community scholarship donation' },
+    { walletId: 'w_dummy_bni', merchantName: 'Shared Household Allowance', category: 'Allowance', type: 'income', amount: 4200000, day: 16, hour: 9, minute: 0, method: 'Bank Transfer', notes: 'Monthly household pool' },
+    { walletId: 'w_dummy_cc', merchantName: 'Visa Signature Miles Cashback', category: 'Gift', type: 'income', amount: 550000, day: 16, hour: 9, minute: 25, method: 'Credit Card', notes: 'Statement cashback credit' },
+    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_personal', merchantName: '5àSec Dry Cleaning', category: 'Personal', type: 'expense', amount: 235000, day: 17, hour: 17, minute: 0, method: 'QRIS', notes: 'Blazers and shirts' },
+    { walletId: 'w_dummy_bca', merchantName: 'Standing Desk & Monitor Arm', category: 'Shopping', type: 'expense', amount: 6950000, day: 18, hour: 16, minute: 15, method: 'Bank Transfer', notes: 'Home studio desk upgrade' },
+    { walletId: 'w_dummy_bca', pocketId: 'p_dummy_emerg', merchantName: 'ST013 Monthly Coupon', category: 'Investments', type: 'income', amount: 3200000, day: 19, hour: 8, minute: 30, method: 'Bank Transfer', notes: 'Retail sukuk monthly yield' },
+    { walletId: 'w_dummy_bca', merchantName: 'Notary e-Meterai & Courier', category: 'Others', type: 'expense', amount: 68000, day: 19, hour: 14, minute: 10, method: 'QRIS', notes: 'Document legal stamp' },
+    { walletId: 'w_dummy_blu', merchantName: 'Balance Reconciliation', category: 'Others', type: 'income', amount: 95000, day: 20, hour: 10, minute: 5, method: 'Bank Transfer', notes: 'Bank fee waiver refund' },
+    { walletId: 'w_dummy_pegadaian', merchantName: 'Gold Savings Monthly Deposit', category: 'Investments', type: 'income', amount: 3000000, day: 12, hour: 10, minute: 0, method: 'Bank Transfer', notes: 'Recurring 1.8g bullion top-up' },
     // Commute & E-Money smart contextual icons (Flazz, e-Money, TapCash)
-    { walletId: 'w_dummy_flazz', merchantName: 'KRL Commuter Line', category: 'Transport', type: 'expense', amount: 5000, day: 16, hour: 7, minute: 45, method: 'E-Money', notes: 'Morning station tap-in' },
-    { walletId: 'w_dummy_emoney', merchantName: 'MRT Jakarta', category: 'Transport', type: 'expense', amount: 8000, day: 16, hour: 8, minute: 25, method: 'E-Money', notes: 'Lebak Bulus to Dukuh Atas' },
-    { walletId: 'w_dummy_tapcash', merchantName: 'Station Motorcycle Parking', category: 'Transport', type: 'expense', amount: 4000, day: 16, hour: 18, minute: 10, method: 'E-Money', notes: 'Daily station parking' },
+    { walletId: 'w_dummy_flazz', merchantName: 'KRL Commuter Line', category: 'Transport', type: 'expense', amount: 6000, day: 16, hour: 7, minute: 45, method: 'E-Money', notes: 'Morning station tap-in' },
+    { walletId: 'w_dummy_emoney', merchantName: 'MRT Jakarta', category: 'Transport', type: 'expense', amount: 9000, day: 16, hour: 8, minute: 25, method: 'E-Money', notes: 'Fatmawati to Bundaran HI' },
+    { walletId: 'w_dummy_tapcash', merchantName: 'TransJakarta Feeder Bus', category: 'Transport', type: 'expense', amount: 3500, day: 16, hour: 18, minute: 10, method: 'E-Money', notes: 'Evening station feeder' },
     // Prior-month extras on BCA Primary to push pagination past 50 items
-    { walletId: 'w_dummy_bca', merchantName: 'Annual Health Insurance', category: 'Insurance & Tax', type: 'expense', amount: 16800000, day: 22, hour: 10, minute: 10, method: 'Bank Transfer', notes: 'Allianz family policy', monthTarget: m1 },
-    { walletId: 'w_dummy_bca', merchantName: 'Community Education Grant', category: 'Charity & Gifts', type: 'expense', amount: 5500000, day: 15, hour: 11, minute: 30, method: 'Bank Transfer', notes: 'Annual charity pledge', monthTarget: m1 },
-    { walletId: 'w_dummy_bca', merchantName: 'Hotel Mulia Staycation', category: 'Travel', type: 'expense', amount: 9800000, day: 11, hour: 15, minute: 0, method: 'Debit Card', notes: 'Weekend family stay', monthTarget: m1 },
-    { walletId: 'w_dummy_bca', merchantName: 'Indomaret Point', category: 'Shopping', type: 'expense', amount: 78500, day: 15, hour: 17, minute: 40, method: 'Debit Card', notes: 'Household toiletries', monthTarget: m1 },
+    { walletId: 'w_dummy_bca', merchantName: 'Prudential Family Health Plan', category: 'Insurance & Tax', type: 'expense', amount: 15200000, day: 22, hour: 10, minute: 10, method: 'Bank Transfer', notes: 'Annual medical coverage', monthTarget: m1 },
+    { walletId: 'w_dummy_bca', merchantName: 'Local Library Book Drive', category: 'Charity & Gifts', type: 'expense', amount: 4200000, day: 15, hour: 11, minute: 30, method: 'Bank Transfer', notes: 'Annual charity pledge', monthTarget: m1 },
+    { walletId: 'w_dummy_bca', merchantName: 'Alila Ubud Weekend Escape', category: 'Travel', type: 'expense', amount: 8650000, day: 11, hour: 15, minute: 0, method: 'Debit Card', notes: 'Weekend family getaway', monthTarget: m1 },
+    { walletId: 'w_dummy_bca', merchantName: 'FamilyMart Quick Restock', category: 'Shopping', type: 'expense', amount: 94500, day: 15, hour: 17, minute: 40, method: 'Debit Card', notes: 'Household snacks and drinks', monthTarget: m1 },
   ];
 
   for (const item of richCurrentMonthSeed) {
@@ -911,58 +1215,58 @@ export function buildDevDummyBackupJson(): string {
   }
 
   // =========================================================================
-  // 8. ITEMIZED RECEIPTS (transactionItems + taxAmount + discountAmount)
+  // 9. ITEMIZED RECEIPTS (transactionItems + taxAmount + discountAmount)
   // =========================================================================
   pushTx({
     id: 'tx_dummy_receipt_grocery',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Ranch Market Weekly Groceries',
+    merchantName: 'FoodHall Fresh Market',
     category: 'Food & Dining',
     type: 'expense',
-    amount: 462000,
+    amount: 518500,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(13), 18, 20),
     paymentMethod: 'Debit Card',
-    notes: 'Scanned supermarket receipt',
-    taxAmount: 47000,
-    discountAmount: 25000,
+    notes: 'Weekly scanned grocery receipt',
+    taxAmount: 53500,
+    discountAmount: 30000,
   });
   transactionItems.push(
     {
       id: 'item_dummy_g1',
       transactionId: 'tx_dummy_receipt_grocery',
-      name: 'Norwegian Salmon Fillet 500g',
+      name: 'Australian Striploin 500g',
       quantity: 1,
-      unitPrice: 185000,
-      totalPrice: 185000,
+      unitPrice: 215000,
+      totalPrice: 215000,
       category: 'Food & Dining',
     },
     {
       id: 'item_dummy_g2',
       transactionId: 'tx_dummy_receipt_grocery',
-      name: 'Organic Milk 1L',
+      name: 'Oatside Barista Blend 1L',
       quantity: 2,
-      unitPrice: 42500,
-      totalPrice: 85000,
-      category: 'Food & Dining',
+      unitPrice: 44000,
+      totalPrice: 88000,
+      category: 'Coffee & Snacks',
     },
     {
       id: 'item_dummy_g3',
       transactionId: 'tx_dummy_receipt_grocery',
-      name: 'Avocado & Mixed Greens',
+      name: 'Japanese Fuji Apples Pack',
       quantity: 1,
-      unitPrice: 95000,
-      totalPrice: 95000,
+      unitPrice: 112000,
+      totalPrice: 112000,
       category: 'Food & Dining',
     },
     {
       id: 'item_dummy_g4',
       transactionId: 'tx_dummy_receipt_grocery',
-      name: 'Artisan Sourdough Loaf',
+      name: 'Wholegrain Country Sourdough',
       quantity: 1,
-      unitPrice: 75000,
-      totalPrice: 75000,
+      unitPrice: 80000,
+      totalPrice: 80000,
       category: 'Coffee & Snacks',
     }
   );
@@ -971,68 +1275,68 @@ export function buildDevDummyBackupJson(): string {
     id: 'tx_dummy_receipt_cafe',
     walletId: 'w_dummy_blu',
     pocketId: '',
-    merchantName: 'Starbucks Reserve',
+    merchantName: 'Common Grounds Coffee',
     category: 'Coffee & Snacks',
     type: 'expense',
-    amount: 181500,
+    amount: 214500,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(14), 14, 15),
     paymentMethod: 'QRIS',
-    notes: 'Client coffee catch-up',
-    taxAmount: 16500,
+    notes: 'Product sync coffee catch-up',
+    taxAmount: 19500,
     discountAmount: 0,
   });
   transactionItems.push(
     {
       id: 'item_dummy_c1',
       transactionId: 'tx_dummy_receipt_cafe',
-      name: 'Iced Oatmilk Latte Grande',
+      name: 'Iced Magic Espresso',
       quantity: 2,
-      unitPrice: 62000,
-      totalPrice: 124000,
+      unitPrice: 65000,
+      totalPrice: 130000,
       category: 'Coffee & Snacks',
     },
     {
       id: 'item_dummy_c2',
       transactionId: 'tx_dummy_receipt_cafe',
-      name: 'Butter Croissant',
+      name: 'Almond Pain au Chocolat',
       quantity: 1,
-      unitPrice: 41000,
-      totalPrice: 41000,
+      unitPrice: 65000,
+      totalPrice: 65000,
       category: 'Coffee & Snacks',
     }
   );
 
   // =========================================================================
-  // 9. TRANSFERS (Same-Account Pocket, Cross-Account Main, Cross-Account Pocket)
+  // 10. TRANSFERS (Same-Account Pocket, Cross-Account Main, Cross-Account Pocket)
   // =========================================================================
   const pocketTrTs = makeLocalIso(curr.year, curr.month, dCurr(14), 12, 40);
   pushTx({
     id: 'tx_dummy_tr_p_out',
     walletId: 'w_dummy_bca',
     pocketId: 'p_dummy_personal',
-    merchantName: 'BCA Primary: Personal Care to Gold Reserve',
+    merchantName: 'BCA Primary: Self Care to Bullion Reserve',
     category: 'Transfer',
     type: 'expense',
-    amount: 5000000,
+    amount: 4500000,
     currency: 'IDR',
     timestamp: pocketTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly gold reserve allocation',
+    notes: 'Monthly bullion reserve top-up',
     transferPairId: 'tx_dummy_tr_p_in',
   });
   pushTx({
     id: 'tx_dummy_tr_p_in',
     walletId: 'w_dummy_bca',
     pocketId: 'p_dummy_gold',
-    merchantName: 'BCA Primary: Personal Care to Gold Reserve',
+    merchantName: 'BCA Primary: Self Care to Bullion Reserve',
     category: 'Transfer',
     type: 'income',
-    amount: 5000000,
+    amount: 4500000,
     currency: 'IDR',
     timestamp: pocketTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly gold reserve allocation',
+    notes: 'Monthly bullion reserve top-up',
     transferPairId: 'tx_dummy_tr_p_out',
   });
 
@@ -1044,11 +1348,11 @@ export function buildDevDummyBackupJson(): string {
     merchantName: 'BCA Primary to GoPay',
     category: 'Transfer',
     type: 'expense',
-    amount: 3000000,
+    amount: 3500000,
     currency: 'IDR',
     timestamp: bankTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly e-wallet top-up',
+    notes: 'Monthly e-wallet reload',
     transferPairId: 'tx_dummy_tr_w_in',
   });
   pushTx({
@@ -1058,11 +1362,11 @@ export function buildDevDummyBackupJson(): string {
     merchantName: 'BCA Primary to GoPay',
     category: 'Transfer',
     type: 'income',
-    amount: 3000000,
+    amount: 3500000,
     currency: 'IDR',
     timestamp: bankTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly e-wallet top-up',
+    notes: 'Monthly e-wallet reload',
     transferPairId: 'tx_dummy_tr_w_out',
   });
 
@@ -1071,60 +1375,60 @@ export function buildDevDummyBackupJson(): string {
     id: 'tx_dummy_tr_blu_out',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'BCA Primary to bluAccount (Japan Trip)',
+    merchantName: 'BCA Primary to bluAccount (Kyoto Autumn Trip)',
     category: 'Transfer',
     type: 'expense',
-    amount: 4500000,
+    amount: 5000000,
     currency: 'IDR',
     timestamp: bluTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly Japan trip savings',
+    notes: 'Monthly Kyoto trip saving',
     transferPairId: 'tx_dummy_tr_blu_in',
   });
   pushTx({
     id: 'tx_dummy_tr_blu_in',
     walletId: 'w_dummy_blu',
     pocketId: 'p_dummy_blu_travel',
-    merchantName: 'BCA Primary to bluAccount (Japan Trip)',
+    merchantName: 'BCA Primary to bluAccount (Kyoto Autumn Trip)',
     category: 'Transfer',
     type: 'income',
-    amount: 4500000,
+    amount: 5000000,
     currency: 'IDR',
     timestamp: bluTrTs,
     paymentMethod: 'Transfer',
-    notes: 'Monthly Japan trip savings',
+    notes: 'Monthly Kyoto trip saving',
     transferPairId: 'tx_dummy_tr_blu_out',
   });
 
   // =========================================================================
-  // 10. LENT & BORROWED — ALL 3 Lent States (Unsettled, Partial, Settled) + Borrowed
+  // 11. LENT & BORROWED — ALL 3 Lent States (Unsettled, Partial, Settled) + Borrowed
   // =========================================================================
-  // 10a. Partial Lent Receivable + 1 Child Repayment
+  // 11a. Partial Lent Receivable + 1 Child Repayment
   pushTx({
     id: 'tx_dummy_lent_parent',
     walletId: 'w_dummy_gopay',
     pocketId: '',
-    merchantName: 'Team Dinner Split',
+    merchantName: 'Padel Court & Dinner Split',
     category: 'Food & Dining',
     type: 'expense',
-    amount: 1450000,
+    amount: 1600000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(8), 21, 0),
     paymentMethod: 'QRIS',
-    notes: 'Covered team dinner bill for Budi',
+    notes: 'Covered group booking for Reza',
     isLent: true,
-    lentTo: 'Budi',
-    lentRepaidAmount: 550000,
+    lentTo: 'Reza',
+    lentRepaidAmount: 650000,
     lentStatus: 'partial',
   });
   pushTx({
     id: 'tx_dummy_lent_repay_1',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Repayment from Budi',
+    merchantName: 'Repayment from Reza',
     category: 'Others',
     type: 'income',
-    amount: 550000,
+    amount: 650000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(13), 10, 30),
     paymentMethod: 'Bank Transfer',
@@ -1132,51 +1436,51 @@ export function buildDevDummyBackupJson(): string {
     lentParentTxId: 'tx_dummy_lent_parent',
   });
 
-  // 10b. Unsettled Lent Receivable
+  // 11b. Unsettled Lent Receivable
   pushTx({
     id: 'tx_dummy_lent_unsettled',
     walletId: 'w_dummy_blu',
     pocketId: '',
-    merchantName: 'Concert Ticket Advance',
+    merchantName: 'Java Jazz Ticket Advance',
     category: 'Entertainment',
     type: 'expense',
-    amount: 850000,
+    amount: 950000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(15), 11, 10),
     paymentMethod: 'Virtual Account',
-    notes: 'Booked ticket for Rina',
+    notes: 'Booked festival pass for Nadya',
     isLent: true,
-    lentTo: 'Rina',
+    lentTo: 'Nadya',
     lentRepaidAmount: 0,
     lentStatus: 'unsettled',
   });
 
-  // 10c. Settled Lent Receivable + Full Repayment
+  // 11c. Settled Lent Receivable + Full Repayment
   pushTx({
     id: 'tx_dummy_lent_settled',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Weekend Villa Split',
+    merchantName: 'Bandung Villa Split',
     category: 'Travel',
     type: 'expense',
-    amount: 1200000,
+    amount: 1350000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(5), 16, 40),
     paymentMethod: 'Bank Transfer',
-    notes: 'Shared villa deposit with Dimas',
+    notes: 'Shared weekend villa with Kevin',
     isLent: true,
-    lentTo: 'Dimas',
-    lentRepaidAmount: 1200000,
+    lentTo: 'Kevin',
+    lentRepaidAmount: 1350000,
     lentStatus: 'settled',
   });
   pushTx({
     id: 'tx_dummy_lent_settled_repay',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'Repayment from Dimas',
+    merchantName: 'Repayment from Kevin',
     category: 'Others',
     type: 'income',
-    amount: 1200000,
+    amount: 1350000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(9), 18, 5),
     paymentMethod: 'Bank Transfer',
@@ -1184,27 +1488,27 @@ export function buildDevDummyBackupJson(): string {
     lentParentTxId: 'tx_dummy_lent_settled',
   });
 
-  // 10d. Borrowed (Payable) — Income tagged with isLent: true
+  // 11d. Borrowed (Payable) — Income tagged with isLent: true
   pushTx({
     id: 'tx_dummy_borrowed_parent',
     walletId: 'w_dummy_blu',
     pocketId: '',
-    merchantName: 'Shared Camera Rental Deposit',
+    merchantName: 'Group Lens Rental Deposit',
     category: 'Others',
     type: 'income',
-    amount: 2000000,
+    amount: 2250000,
     currency: 'IDR',
     timestamp: makeLocalIso(curr.year, curr.month, dCurr(11), 13, 0),
     paymentMethod: 'Bank Transfer',
-    notes: 'Temporary advance from Andi',
+    notes: 'Temporary shoot deposit from Farhan',
     isLent: true,
-    lentTo: 'Andi',
+    lentTo: 'Farhan',
     lentRepaidAmount: 0,
     lentStatus: 'unsettled',
   });
 
   // =========================================================================
-  // 11. ARCHIVED DELETED-ACCOUNT CASES (Expense, Income, Transfers)
+  // 12. ARCHIVED DELETED-ACCOUNT CASES (Expense, Income, Transfers)
   // =========================================================================
   const decYear = curr.month === 12 ? curr.year : curr.year - 1;
   const decDay = (d: number) => (curr.month === 12 ? dCurr(d) : d);
@@ -1212,12 +1516,12 @@ export function buildDevDummyBackupJson(): string {
   pushTx({
     id: 'tx_dummy_del_exp',
     walletId: 'w_dummy_deleted_ovo',
-    deletedWalletName: 'OVO Legacy',
+    deletedWalletName: 'ShopeePay Legacy',
     pocketId: '',
-    merchantName: 'GrabFood Late Supper',
+    merchantName: 'Midnight Martabak Delivery',
     category: 'Food & Dining',
     type: 'expense',
-    amount: 135000,
+    amount: 118000,
     currency: 'IDR',
     timestamp: makeLocalIso(decYear, 12, decDay(6), 19, 45),
     paymentMethod: 'E-Wallet',
@@ -1226,48 +1530,48 @@ export function buildDevDummyBackupJson(): string {
   pushTx({
     id: 'tx_dummy_del_inc',
     walletId: 'w_dummy_deleted_ovo',
-    deletedWalletName: 'OVO Legacy',
+    deletedWalletName: 'ShopeePay Legacy',
     pocketId: '',
-    merchantName: 'Tokopedia Cashback Refund',
+    merchantName: 'Marketplace Promo Rebate',
     category: 'Gift',
     type: 'income',
-    amount: 275000,
+    amount: 245000,
     currency: 'IDR',
     timestamp: makeLocalIso(decYear, 12, decDay(5), 11, 20),
     paymentMethod: 'E-Wallet',
-    notes: 'Archived cashback from closed account',
+    notes: 'Archived rebate from closed account',
   });
 
   const delTr1Ts = makeLocalIso(decYear, 12, decDay(7), 14, 30);
   pushTx({
     id: 'tx_dummy_del_tr1_out',
     walletId: 'w_dummy_deleted_ovo',
-    deletedWalletName: 'OVO Legacy',
+    deletedWalletName: 'ShopeePay Legacy',
     pocketId: '',
-    merchantName: 'OVO Legacy to BCA Primary',
+    merchantName: 'ShopeePay Legacy to BCA Primary',
     category: 'Transfer',
     type: 'expense',
-    amount: 1250000,
+    amount: 1150000,
     currency: 'IDR',
     timestamp: delTr1Ts,
     paymentMethod: 'Transfer',
-    notes: 'Final sweep before closing OVO Legacy',
+    notes: 'Final balance sweep before closing',
     transferPairId: 'tx_dummy_del_tr1_in',
   });
   pushTx({
     id: 'tx_dummy_del_tr1_in',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'OVO Legacy to BCA Primary',
+    merchantName: 'ShopeePay Legacy to BCA Primary',
     category: 'Transfer',
     type: 'income',
-    amount: 1250000,
+    amount: 1150000,
     currency: 'IDR',
     timestamp: delTr1Ts,
     paymentMethod: 'Transfer',
-    notes: 'Final sweep before closing OVO Legacy',
+    notes: 'Final balance sweep before closing',
     transferPairId: 'tx_dummy_del_tr1_out',
-    pairedDeletedWalletName: 'OVO Legacy',
+    pairedDeletedWalletName: 'ShopeePay Legacy',
   });
 
   const delTr2Ts = makeLocalIso(decYear, 12, decDay(4), 16, 10);
@@ -1275,71 +1579,71 @@ export function buildDevDummyBackupJson(): string {
     id: 'tx_dummy_del_tr2_out',
     walletId: 'w_dummy_bca',
     pocketId: '',
-    merchantName: 'BCA Primary to BNI Legacy',
+    merchantName: 'BCA Primary to Permata Legacy',
     category: 'Transfer',
     type: 'expense',
-    amount: 2500000,
+    amount: 2200000,
     currency: 'IDR',
     timestamp: delTr2Ts,
     paymentMethod: 'Transfer',
-    notes: 'Transfer prior to closing BNI Legacy',
+    notes: 'Transfer prior to closing Permata Legacy',
     transferPairId: 'tx_dummy_del_tr2_in',
-    pairedDeletedWalletName: 'BNI Legacy',
+    pairedDeletedWalletName: 'Permata Legacy',
   });
   pushTx({
     id: 'tx_dummy_del_tr2_in',
-    walletId: 'w_dummy_deleted_bni',
-    deletedWalletName: 'BNI Legacy',
+    walletId: 'w_dummy_deleted_permata',
+    deletedWalletName: 'Permata Legacy',
     pocketId: '',
-    merchantName: 'BCA Primary to BNI Legacy',
+    merchantName: 'BCA Primary to Permata Legacy',
     category: 'Transfer',
     type: 'income',
-    amount: 2500000,
+    amount: 2200000,
     currency: 'IDR',
     timestamp: delTr2Ts,
     paymentMethod: 'Transfer',
-    notes: 'Transfer prior to closing BNI Legacy',
+    notes: 'Transfer prior to closing Permata Legacy',
     transferPairId: 'tx_dummy_del_tr2_out',
   });
 
   // =========================================================================
-  // 12. BUDGETS, ALLOCATION PLANS & DAILY ROUTINES
+  // 13. BUDGETS, ALLOCATION PLANS & DAILY ROUTINES
   // =========================================================================
   const prev = getMonthPair(now, -1);
   const sampleCatBudgetsIdr = {
-    'Housing & KPR': 22000000,
-    'Food & Dining': 5500000,
-    Family: 12500000,
-    Shopping: 10000000,
-    'Bills & Utilities': 3000000,
-    Personal: 2500000,
-    Travel: 8000000,
+    'Housing & KPR': 20000000,
+    'Food & Dining': 5000000,
+    Family: 12000000,
+    Shopping: 9000000,
+    'Bills & Utilities': 2800000,
+    Personal: 2200000,
+    Travel: 7500000,
     'Vehicle & Fuel': 4500000,
-    Subscriptions: 750000,
+    Subscriptions: 850000,
   };
   const totalBudgetIdr = Object.values(sampleCatBudgetsIdr).reduce((a, b) => a + b, 0);
 
   const sampleAllocationPlansIdr = [
     {
       id: 'plan_dummy_payday',
-      title: 'Monthly Payday Split',
+      title: 'Payday Core Split',
       currency: 'IDR',
       items: [
-        { id: 'pi_1', label: 'Home Mortgage', amount: 19500000 },
-        { id: 'pi_2', label: 'Emergency Fund', amount: 10000000 },
-        { id: 'pi_3', label: 'Gold Reserve', amount: 5000000 },
-        { id: 'pi_4', label: 'Monthly Bills', amount: 3500000 },
+        { id: 'pi_1', label: 'House KPR', amount: 17500000 },
+        { id: 'pi_2', label: 'Emergency Vault', amount: 10000000 },
+        { id: 'pi_3', label: 'Deposit Ladder', amount: 8000000 },
+        { id: 'pi_4', label: 'Household Bills', amount: 4200000 },
       ],
       createdAt: nowIso,
     },
     {
       id: 'plan_dummy_bonus',
-      title: 'Bonus & Tax Allocation',
+      title: 'Bonus & Yield Plan',
       currency: 'IDR',
       items: [
-        { id: 'pi_5', label: 'Tax Reserve', amount: 15000000 },
-        { id: 'pi_6', label: 'Japan Trip', amount: 6500000 },
-        { id: 'pi_7', label: 'Medical Buffer', amount: 3000000 },
+        { id: 'pi_5', label: 'Annual Tax', amount: 14000000 },
+        { id: 'pi_6', label: 'Kyoto Autumn Trip', amount: 7500000 },
+        { id: 'pi_7', label: 'Health Shield', amount: 3500000 },
       ],
       createdAt: nowIso,
     },
@@ -1348,14 +1652,14 @@ export function buildDevDummyBackupJson(): string {
   const sampleRoutines = [
     {
       id: 'routine_dummy_commute',
-      name: 'Work Commute',
+      name: 'Weekday Commute',
       icon: 'mci:train',
       activeDays: [1, 2, 3, 4, 5],
       items: [
         {
           id: 'ri_dummy_krl',
           merchantName: 'KRL Commuter Line',
-          amount: 5000,
+          amount: 6000,
           type: 'expense' as const,
           category: 'Transport',
           walletId: 'w_dummy_flazz',
@@ -1366,70 +1670,70 @@ export function buildDevDummyBackupJson(): string {
         {
           id: 'ri_dummy_mrt',
           merchantName: 'MRT Jakarta',
-          amount: 8000,
+          amount: 9000,
           type: 'expense' as const,
           category: 'Transport',
           walletId: 'w_dummy_emoney',
           pocketId: '',
           paymentMethod: 'E-Money',
-          notes: 'Dukuh Atas commute',
+          notes: 'Fatmawati to Bundaran HI',
         },
         {
-          id: 'ri_dummy_parkir',
-          merchantName: 'Station Parking',
-          amount: 4000,
+          id: 'ri_dummy_feeder',
+          merchantName: 'TransJakarta Feeder',
+          amount: 3500,
           type: 'expense' as const,
           category: 'Transport',
           walletId: 'w_dummy_tapcash',
           pocketId: '',
           paymentMethod: 'E-Money',
-          notes: 'Daily parking fee',
+          notes: 'Evening feeder bus',
         },
       ],
       createdAt: nowIso,
     },
     {
       id: 'routine_dummy_daily_fuel',
-      name: 'Coffee & Office Lunch',
+      name: 'Morning Coffee & Lunch',
       icon: 'Coffee',
       activeDays: [1, 2, 3, 4, 5],
       lastLoggedDate: todayYmd, // Showcases "Done today" state immediately on Home
       items: [
         {
           id: 'ri_dummy_coffee',
-          merchantName: 'Kopi Kenangan',
-          amount: 28000,
+          merchantName: 'Fore Coffee',
+          amount: 34000,
           type: 'expense' as const,
           category: 'Coffee & Snacks',
           walletId: 'w_dummy_gopay',
           pocketId: '',
           paymentMethod: 'QRIS',
-          notes: 'Morning iced coffee',
+          notes: 'Iced Americano',
         },
         {
           id: 'ri_dummy_lunch',
-          merchantName: 'Office Canteen Lunch',
-          amount: 45000,
+          merchantName: 'Office Foodcourt Lunch',
+          amount: 52000,
           type: 'expense' as const,
           category: 'Food & Dining',
           walletId: 'w_dummy_blu',
           pocketId: '',
           paymentMethod: 'QRIS',
-          notes: 'Weekday lunch',
+          notes: 'Weekday office lunch',
         },
       ],
       createdAt: nowIso,
     },
     {
       id: 'routine_dummy_mixed',
-      name: 'Weekly Yield & Tithe',
+      name: 'Friday Yield & Giving',
       icon: 'Repeat',
       activeDays: [5],
       items: [
         {
           id: 'ri_dummy_yield',
           merchantName: 'SeaBank Weekly Interest',
-          amount: 85000,
+          amount: 95000,
           type: 'income' as const,
           category: 'Interest',
           walletId: 'w_dummy_seabank',
@@ -1439,14 +1743,14 @@ export function buildDevDummyBackupJson(): string {
         },
         {
           id: 'ri_dummy_charity',
-          merchantName: 'Friday Charity Box',
+          merchantName: 'Friday Donation Box',
           amount: 50000,
           type: 'expense' as const,
           category: 'Charity & Gifts',
           walletId: 'w_dummy_jago',
           pocketId: '',
           paymentMethod: 'QRIS',
-          notes: 'Weekly donation',
+          notes: 'Weekly giving',
         },
       ],
       createdAt: nowIso,

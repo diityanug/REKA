@@ -63,7 +63,11 @@ import { CategoryIcon } from '../CategoryIcon';
 import { PaymentMethodIcon } from '../PaymentMethodIcon';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 import { AnchoredDropdown, AnchoredDropdownOption } from '../AnchoredDropdown';
-import { AnimatedDisclosure, triggerSmoothLayout } from '../MotionPrimitives';
+import {
+  AnimatedChevron,
+  AnimatedDisclosure,
+  triggerSmoothLayout,
+} from '../MotionPrimitives';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { AmountInputModal } from './AmountInputModal';
 import { CustomAlertModal } from '../CustomAlertModal';
@@ -203,6 +207,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
   const [editingItemIsNew, setEditingItemIsNew] = useState<boolean>(false);
   const [insertAfterItemId, setInsertAfterItemId] = useState<string | null>(null);
   const [editingAmountOpen, setEditingAmountOpen] = useState<boolean>(false);
+  const [itemMoreOpen, setItemMoreOpen] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
 
@@ -220,6 +225,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     setEditingItemIsNew(false);
     setInsertAfterItemId(null);
     setEditingAmountOpen(false);
+    setItemMoreOpen(false);
   }, []);
 
   const updateEditingDraft = useCallback((patch: Partial<DraftRoutineItem>) => {
@@ -232,6 +238,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
       setEditingItemIsNew(false);
       setInsertAfterItemId(null);
       setEditingAmountOpen(false);
+      setItemMoreOpen(false);
       setIconPickerOpen(false);
       setSaving(false);
       setDeleting(false);
@@ -336,6 +343,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     setEditingItemDraft(nextItem);
     setEditingItemIsNew(true);
     setInsertAfterItemId(null);
+    setItemMoreOpen(false);
   };
 
   const handleOpenEditItem = (item: DraftRoutineItem) => {
@@ -344,6 +352,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     setEditingItemDraft({ ...item });
     setEditingItemIsNew(false);
     setInsertAfterItemId(null);
+    setItemMoreOpen(Boolean(item.notes.trim()));
   };
 
   const handleDuplicateItem = (source: DraftRoutineItem) => {
@@ -363,6 +372,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
     setEditingItemDraft(cloned);
     setEditingItemIsNew(true);
     setInsertAfterItemId(source.id);
+    setItemMoreOpen(Boolean(source.notes.trim()));
   };
 
   const handleCommitItemDraft = () => {
@@ -597,8 +607,8 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
         extraBottomSpace={16}
         contentContainerStyle={styles.scrollContent}
       >
-        {/* Compact Identity Card: Tap icon circle to reveal unified icon grid */}
-        <View style={styles.identityCard}>
+        {/* Frameless Identity Row: Tap icon circle to reveal compact icon grid */}
+        <View style={styles.identityBlock}>
           <View style={styles.identityRow}>
             <TouchableOpacity
               style={[
@@ -619,18 +629,17 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
             >
               <CategoryIcon
                 name={icon}
-                size={21}
+                size={19}
                 color={isIncomeIconSelected ? Palette.success : Palette.primary}
               />
             </TouchableOpacity>
 
             <View style={styles.nameInputCol}>
-              <Text style={styles.microLabel}>Routine Name</Text>
               <StableTextInput
                 style={styles.nameInput}
                 value={name}
                 onChangeText={setName}
-                placeholder="e.g. Workday Commute"
+                placeholder="Routine name (e.g. Workday Commute)"
                 placeholderTextColor={Palette.mutedSoft}
                 maxLength={50}
                 returnKeyType="done"
@@ -695,7 +704,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                       >
                         <CategoryIcon
                           name={iconName}
-                          size={18}
+                          size={17}
                           color={
                             selected
                               ? Palette.white
@@ -1072,7 +1081,7 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                   </Text>
                 </TouchableOpacity>
 
-                {/* Clean Grouped Details Card with AnchoredDropdown */}
+                {/* Core Details Card (Compact) */}
                 <View style={styles.formCard}>
                   <Text style={styles.fieldLabel}>Description</Text>
                   <StableTextInput
@@ -1086,12 +1095,13 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                     onSubmitEditing={Keyboard.dismiss}
                   />
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Account</Text>
+                  <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Account</Text>
                   <AnchoredDropdown
                     value={draft.walletId}
                     options={accountDropdownOptions}
                     placeholder="Select account"
                     accessibilityLabel="Select account"
+                    compact
                     showSelectedRightText
                     onSelect={(nextWalletId) => {
                       const nextW = walletById.get(nextWalletId);
@@ -1117,12 +1127,13 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
 
                   {draftPockets.length > 0 ? (
                     <>
-                      <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Pocket</Text>
+                      <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Pocket</Text>
                       <AnchoredDropdown
                         value={draft.pocketId}
                         options={pocketOptions}
                         placeholder="Main Balance"
                         accessibilityLabel="Select pocket"
+                        compact
                         showSelectedRightText
                         onSelect={(nextPocketId) => {
                           updateEditingDraft({ pocketId: nextPocketId });
@@ -1131,39 +1142,75 @@ export const RoutineModal: React.FC<RoutineModalProps> = ({
                     </>
                   ) : null}
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Category</Text>
+                  <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Category</Text>
                   <AnchoredDropdown
                     value={draft.category}
                     options={categoryOptions}
                     placeholder="Select category"
                     accessibilityLabel="Select category"
+                    compact
                     onSelect={(nextCategory) => {
                       updateEditingDraft({ category: nextCategory });
                     }}
                   />
+                </View>
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Payment Method</Text>
-                  <AnchoredDropdown
-                    value={draft.paymentMethod}
-                    options={paymentDropdownOptions}
-                    placeholder="Select method"
-                    accessibilityLabel="Select payment method"
-                    onSelect={(nextMethod) => {
-                      updateEditingDraft({ paymentMethod: nextMethod });
+                {/* Progressive Disclosure: Payment Method & Optional Note */}
+                <View style={styles.optionalCard}>
+                  <TouchableOpacity
+                    style={styles.optionalToggleRow}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      triggerSmoothLayout();
+                      setItemMoreOpen((prev) => !prev);
                     }}
-                  />
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: itemMoreOpen }}
+                  >
+                    <View style={styles.optionalLeft}>
+                      <Text style={styles.optionalTitle}>More Details</Text>
+                      <Text style={styles.optionalHint} numberOfLines={1}>
+                        {[
+                          draft.paymentMethod || 'QRIS',
+                          draft.notes.trim() ? 'Note added' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    </View>
+                    <AnimatedChevron open={itemMoreOpen} size={15} color={Palette.muted} />
+                  </TouchableOpacity>
 
-                  <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Note (Optional)</Text>
-                  <StableTextInput
-                    style={styles.textInput}
-                    value={draft.notes}
-                    onChangeText={(txt) => updateEditingDraft({ notes: txt })}
-                    placeholder="Add a short note"
-                    placeholderTextColor={Palette.mutedSoft}
-                    maxLength={120}
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
+                  {itemMoreOpen ? (
+                    <AnimatedDisclosure>
+                      <View style={styles.optionalBody}>
+                        <Text style={styles.fieldLabel}>Payment Method</Text>
+                        <AnchoredDropdown
+                          value={draft.paymentMethod}
+                          options={paymentDropdownOptions}
+                          placeholder="Select method"
+                          accessibilityLabel="Select payment method"
+                          compact
+                          onSelect={(nextMethod) => {
+                            updateEditingDraft({ paymentMethod: nextMethod });
+                          }}
+                        />
+
+                        <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Note (Optional)</Text>
+                        <StableTextInput
+                          style={styles.textInput}
+                          value={draft.notes}
+                          onChangeText={(txt) => updateEditingDraft({ notes: txt })}
+                          placeholder="Add a short note"
+                          placeholderTextColor={Palette.mutedSoft}
+                          maxLength={120}
+                          returnKeyType="done"
+                          onSubmitEditing={Keyboard.dismiss}
+                        />
+                      </View>
+                    </AnimatedDisclosure>
+                  ) : null}
                 </View>
 
                 {!editingItemIsNew && items.length > 1 ? (
@@ -1241,24 +1288,22 @@ const styles = StyleSheet.create({
     paddingBottom: 24,
   },
 
-  /* ── Compact Identity Card ─────────────────────────────────────────── */
-  identityCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    padding: 14,
+  /* ── Frameless Identity Section ────────────────────────────────────── */
+  identityBlock: {
     marginBottom: 14,
   },
   identityRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    paddingBottom: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairline,
   },
   iconTriggerBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: Palette.tintExpense,
     borderWidth: 1,
     borderColor: 'transparent',
@@ -1276,28 +1321,21 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
   },
-  microLabel: {
-    ...Typography.caption,
-    fontSize: 11,
-    fontWeight: '600',
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 2,
-  },
   nameInput: {
-    ...Typography.subheading,
-    fontSize: 16,
-    fontWeight: '600',
+    ...Typography.body,
+    fontSize: 16.5,
+    fontWeight: '500',
     color: Palette.ink,
-    paddingVertical: 2,
+    paddingVertical: 4,
     paddingHorizontal: 0,
   },
   iconPickerDrawer: {
-    marginTop: 14,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
+    marginTop: 12,
+    padding: 12,
+    backgroundColor: Palette.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
   },
   iconTabRow: {
     flexDirection: 'row',
@@ -1308,16 +1346,16 @@ const styles = StyleSheet.create({
   iconTabText: {
     ...Typography.caption,
     fontSize: 12.5,
-    fontWeight: '500',
+    fontWeight: '400',
     color: Palette.muted,
   },
   iconTabTextActive: {
     color: Palette.primary,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   iconTabTextIncome: {
     color: Palette.success,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   iconGrid: {
     flexDirection: 'row',
@@ -1325,9 +1363,9 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   iconCell: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1341,7 +1379,7 @@ const styles = StyleSheet.create({
 
   /* ── Subtle Template Strip ─────────────────────────────────────────── */
   templateScroll: {
-    marginBottom: 18,
+    marginBottom: 16,
   },
   templateRow: {
     flexDirection: 'row',
@@ -1352,61 +1390,59 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
+    backgroundColor: Palette.surfaceSoft,
     borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
   },
   templateChipText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '600',
-    color: Palette.ink,
+    fontWeight: '400',
+    color: Palette.bodyStrong,
   },
 
   /* ── Open Editorial Items List ─────────────────────────────────────── */
   sectionBlock: {
-    marginBottom: 20,
+    marginBottom: 14,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
+    marginBottom: 4,
   },
   sectionTitle: {
-    ...Typography.subheading,
-    fontSize: 15,
-    fontWeight: '600',
-    color: Palette.ink,
+    ...Typography.caption,
+    fontSize: 13,
+    fontWeight: '500',
+    color: Palette.muted,
   },
   headerActionLink: {
     ...Typography.caption,
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '500',
     color: Palette.primary,
   },
   emptyEditorialRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 14,
-    minHeight: 64,
+    paddingVertical: 12,
+    minHeight: 54,
   },
   editorialRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 13,
-    minHeight: 64,
+    paddingVertical: 10,
+    minHeight: 54,
   },
   itemCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 13,
+    marginRight: 11,
     flexShrink: 0,
   },
   itemCenter: {
@@ -1415,59 +1451,60 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   itemTitle: {
-    ...Typography.subheading,
-    fontSize: 14.5,
-    lineHeight: 20,
-    fontWeight: '600',
+    ...Typography.body,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '500',
     color: Palette.ink,
   },
   itemSub: {
     ...Typography.caption,
     fontSize: 12,
     lineHeight: 16,
+    fontWeight: '400',
     color: Palette.muted,
-    marginTop: 2,
+    marginTop: 1,
   },
   itemRightCluster: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     flexShrink: 0,
     maxWidth: '45%',
   },
   itemAmount: {
     ...Typography.mono,
     fontSize: 13.5,
-    fontWeight: '700',
+    fontWeight: '600',
     fontVariant: ['tabular-nums'],
     textAlign: 'right',
     flexShrink: 1,
   },
   duplicateIconBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },
   insetDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
-    marginLeft: 51,
+    marginLeft: 45,
   },
 
-  /* ── Item Editor Amount Hero & Form Card ───────────────────────────── */
+  /* ── Item Editor Amount Hero & Compact Form Card ───────────────────── */
   typeSegmentRow: {
     flexDirection: 'row',
     backgroundColor: Palette.surfaceSoft,
-    borderRadius: 12,
+    borderRadius: 11,
     padding: 3,
-    marginBottom: 14,
+    marginBottom: 8,
   },
   typeSegmentBtn: {
     flex: 1,
-    paddingVertical: 9,
-    borderRadius: 10,
+    paddingVertical: 7,
+    borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1479,33 +1516,33 @@ const styles = StyleSheet.create({
   },
   typeSegmentText: {
     ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 12.5,
+    fontWeight: '400',
     color: Palette.muted,
   },
   typeSegmentTextActive: {
     color: Palette.ink,
-    fontWeight: '700',
+    fontWeight: '500',
   },
   amountHeroTap: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 16,
-    marginBottom: 14,
+    gap: 5,
+    paddingVertical: 10,
+    marginBottom: 10,
   },
   amountHeroCurrency: {
-    ...Typography.subheading,
-    fontSize: 20,
-    fontWeight: '600',
+    ...Typography.body,
+    fontSize: 18,
+    fontWeight: '500',
     color: Palette.muted,
   },
   amountHeroValue: {
     ...Typography.display,
-    fontSize: 36,
-    lineHeight: 42,
-    fontWeight: '700',
+    fontSize: 30,
+    lineHeight: 36,
+    fontWeight: '600',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
@@ -1515,62 +1552,97 @@ const styles = StyleSheet.create({
   },
   formCard: {
     backgroundColor: Palette.white,
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    padding: 16,
-    marginBottom: 16,
+    padding: 14,
+    marginBottom: 12,
   },
   fieldLabel: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '400',
     color: Palette.muted,
-    marginBottom: 6,
+    marginBottom: 5,
   },
   textInput: {
     backgroundColor: Palette.canvas,
     borderWidth: 1,
     borderColor: Palette.hairline,
-    borderRadius: 12,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9.5,
     ...Typography.body,
-    fontSize: 14.5,
+    fontSize: 14,
+    fontWeight: '400',
     color: Palette.ink,
   },
+  optionalCard: {
+    backgroundColor: Palette.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    paddingHorizontal: 14,
+    marginBottom: 12,
+  },
+  optionalToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    gap: 10,
+  },
+  optionalLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  optionalTitle: {
+    ...Typography.body,
+    fontSize: 13.5,
+    fontWeight: '500',
+    color: Palette.ink,
+  },
+  optionalHint: {
+    ...Typography.caption,
+    fontSize: 12,
+    fontWeight: '400',
+    color: Palette.muted,
+    marginTop: 1,
+  },
+  optionalBody: {
+    paddingBottom: 14,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
+  },
 
-  /* ── Progressive Disclosure Delete Row ─────────────────────────────── */
+  /* ── Borderless Delete Action ──────────────────────────────────────── */
   deleteInlineRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 13,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: `${Palette.error}26`,
-    backgroundColor: Palette.white,
-    marginTop: 4,
+    gap: 7,
+    paddingVertical: 12,
+    marginTop: 2,
   },
   deleteInlineText: {
     ...Typography.caption,
-    fontSize: 13.5,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '500',
     color: Palette.error,
   },
 
   /* ── Sticky Footer ─────────────────────────────────────────────────── */
   stickyFooter: {
     paddingHorizontal: 20,
-    paddingTop: 12,
+    paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
     backgroundColor: Palette.canvas,
   },
   footerSummaryRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'baseline',
     justifyContent: 'space-between',
     marginBottom: 10,
     gap: 12,
@@ -1578,13 +1650,13 @@ const styles = StyleSheet.create({
   footerSummaryLabel: {
     ...Typography.caption,
     fontSize: 12.5,
-    fontWeight: '600',
+    fontWeight: '400',
     color: Palette.muted,
   },
   footerSummaryValue: {
     ...Typography.mono,
     fontSize: 15,
-    fontWeight: '700',
+    fontWeight: '600',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
@@ -1595,14 +1667,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    borderRadius: 14,
-    minHeight: 50,
-    paddingVertical: 14,
+    borderRadius: 13,
+    minHeight: 46,
+    paddingVertical: 12,
   },
   saveBtnText: {
     ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Palette.white,
   },
 });

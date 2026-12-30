@@ -26,6 +26,7 @@ import {
   normalizeFxCode,
 } from '../../constants/currencies';
 import { getInvestmentTypeMeta } from '../../constants/investments';
+import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { ExchangeRateResult } from '../../services/currencyService';
@@ -37,6 +38,10 @@ import {
   Transaction,
   Wallet,
 } from '../../types';
+import {
+  computeDepositMetrics,
+  getDepositRolloverLabel,
+} from '../../utils/deposits';
 import { formatCurrency, formatDate, roundCurrencyAmount } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { BottomSheetModal } from '../BottomSheetModal';
@@ -79,6 +84,7 @@ interface InvestmentDetailModalProps {
     context?: CategoryIconContext
   ) => string;
   onOpenTrade: (asset: InvestmentAsset, action: 'buy' | 'sell') => void;
+  onOpenDepositAction?: (asset: InvestmentAsset, mode: 'disburse' | 'rollover') => void;
   onEdit: (asset: InvestmentAsset) => void;
   onSelectTransaction: (tx: Transaction) => void;
   onRefreshExchangeRate?: () => Promise<ExchangeRateResult | null>;
@@ -96,12 +102,14 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
   privacyMode,
   getCategoryIconName,
   onOpenTrade,
+  onOpenDepositAction,
   onEdit,
   onSelectTransaction,
   onRefreshExchangeRate,
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
+  const { todayStr } = useCurrentDate();
   const asset = useLastDefined(propAsset);
   const [refreshingRates, setRefreshingRates] = useState(false);
   const [visibleActivityCount, setVisibleActivityCount] = useState(15);
@@ -122,12 +130,26 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     if (!asset) return null;
 
     const isFx = asset.type === 'fx';
-    const isUsd = !isFx && asset.currency === 'USD';
+    const isDeposit = asset.type === 'deposit';
+    const isUsd = !isFx && !isDeposit && asset.currency === 'USD';
     const fxCode = isFx ? normalizeFxCode(asset.unitLabel || asset.currency) : 'IDR';
     const fxMeta = isFx ? getFxCurrencyMeta(fxCode) : null;
     const typeMeta = getInvestmentTypeMeta(asset.type);
     const liveRate = isFx ? getFxRateToIdr(fxCode, fxRatesToIdr, exchangeRate) : usdToIdr;
     const qty = asset.quantity && asset.quantity > 0 ? asset.quantity : 0;
+
+    const depositMetrics = isDeposit
+      ? computeDepositMetrics({
+          principal: asset.currentValue,
+          interestRate: asset.interestRate,
+          taxRate: asset.taxRate,
+          startDate: asset.startDate,
+          maturityDate: asset.maturityDate,
+          tenorDays: asset.tenorDays,
+          todayStr,
+          currency: 'IDR',
+        })
+      : null;
 
     const valueIdr = isFx
       ? qty > 0
@@ -153,13 +175,14 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     const pnlIdr = hasCost ? roundCurrencyAmount(valueIdr - costIdr, 'IDR') : 0;
     const pnlPct = hasCost && costIdr > 0 ? (pnlIdr / costIdr) * 100 : 0;
     const avgBuyRate = isFx && hasCost && qty > 0 ? costIdr / qty : 0;
-    const avgUnitCostNative = !isFx && hasCost && qty > 0 ? asset.costBasis / qty : 0;
+    const avgUnitCostNative = !isFx && !isDeposit && hasCost && qty > 0 ? asset.costBasis / qty : 0;
 
-    // Group total (all pure investments OR all FX currencies) for Portfolio Share %
+    // Group total (pure investments | deposits | currencies) for Portfolio Share %
     let groupTotalIdr = 0;
     allAssets.forEach((item) => {
       const itemIsFx = item.type === 'fx';
-      if (itemIsFx !== isFx) return;
+      const itemIsDeposit = item.type === 'deposit';
+      if (itemIsFx !== isFx || itemIsDeposit !== isDeposit) return;
       if (itemIsFx) {
         const code = normalizeFxCode(item.unitLabel || item.currency);
         const rate = getFxRateToIdr(code, fxRatesToIdr, exchangeRate);
@@ -183,6 +206,8 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
 
     return {
       isFx,
+      isDeposit,
+      depositMetrics,
       isUsd,
       fxCode,
       fxMeta,
@@ -199,7 +224,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       sharePct,
       groupTotalIdr,
     };
-  }, [asset, allAssets, fxRatesToIdr, exchangeRate, usdToIdr]);
+  }, [asset, allAssets, fxRatesToIdr, exchangeRate, usdToIdr, todayStr]);
 
   const assetTransactions = useMemo(() => {
     if (!asset) return [];
@@ -212,6 +237,8 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
 
   const {
     isFx,
+    isDeposit,
+    depositMetrics,
     isUsd,
     fxCode,
     fxMeta,
@@ -252,16 +279,86 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     ? [fxCode, asset.platform?.trim() || 'Foreign Currency'].filter(Boolean).join(' · ')
     : [typeMeta.label, asset.platform?.trim()].filter(Boolean).join(' · ');
 
-  const nativeLine = isFx
-    ? qty > 0
-      ? `${formatForeignAmount(qty, fxCode, privacyMode)} · 1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
-      : `1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
-    : isUsd
-      ? `${formatCurrency(asset.currentValue, 'USD', privacyMode)} · 1 USD = ${formatFxRateIdr(usdToIdr)}`
-      : '';
+  const depositRolloverLabel = getDepositRolloverLabel(asset.rolloverMode);
+  const nativeLine = isDeposit && depositMetrics
+    ? [
+        depositMetrics.interestRate > 0 ? `${depositMetrics.interestRate}% p.a.` : '',
+        depositMetrics.tenorLabel,
+        depositRolloverLabel,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : isFx
+      ? qty > 0
+        ? `${formatForeignAmount(qty, fxCode, privacyMode)} · 1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
+        : `1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
+      : isUsd
+        ? `${formatCurrency(asset.currentValue, 'USD', privacyMode)} · 1 USD = ${formatFxRateIdr(usdToIdr)}`
+        : '';
 
   const detailRows: DetailRowItem[] = [];
-  if (isFx) {
+  if (isDeposit && depositMetrics) {
+    if (depositMetrics.interestRate > 0) {
+      detailRows.push({
+        key: 'rate',
+        label: 'Interest Rate',
+        value: `${depositMetrics.interestRate}% p.a.`,
+        mono: true,
+      });
+    }
+    if (depositMetrics.tenorDays > 0) {
+      detailRows.push({
+        key: 'tenor',
+        label: 'Tenor',
+        value: depositMetrics.tenorLabel
+          ? `${depositMetrics.tenorLabel} (${depositMetrics.tenorDays} days)`
+          : `${depositMetrics.tenorDays} days`,
+      });
+    }
+    if (asset.startDate) {
+      detailRows.push({
+        key: 'placed-on',
+        label: 'Placed On',
+        value: formatDate(asset.startDate),
+      });
+    }
+    if (asset.maturityDate) {
+      detailRows.push({
+        key: 'maturity-date',
+        label: 'Maturity Date',
+        value: formatDate(asset.maturityDate),
+      });
+    }
+    detailRows.push({
+      key: 'instruction',
+      label: 'At Maturity',
+      value:
+        asset.rolloverMode === 'aro_plus'
+          ? 'ARO+ (Compound)'
+          : asset.rolloverMode === 'aro'
+            ? 'ARO (Renew Principal)'
+            : 'Non-ARO (Disburse All)',
+    });
+    if (depositMetrics.grossInterest > 0) {
+      detailRows.push({
+        key: 'gross-interest',
+        label: 'Est. Gross Interest',
+        value: formatCurrency(depositMetrics.grossInterest, 'IDR', privacyMode),
+        mono: true,
+      });
+      detailRows.push({
+        key: 'tax',
+        label: 'PPh Final Tax',
+        value:
+          depositMetrics.taxRate > 0
+            ? privacyMode
+              ? `${depositMetrics.taxRate}%`
+              : `${depositMetrics.taxRate}% (-${formatCurrency(depositMetrics.taxAmount, 'IDR', false)})`
+            : 'Tax-free (0%)',
+        mono: true,
+      });
+    }
+  } else if (isFx) {
     detailRows.push({
       key: 'currency',
       label: 'Currency',
@@ -345,7 +442,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       label: 'Portfolio Share',
       value: privacyMode
         ? '••%'
-        : `${sharePct.toFixed(1)}% of ${isFx ? 'Currencies' : 'Investments'}`,
+        : `${sharePct.toFixed(1)}% of ${isFx ? 'Currencies' : isDeposit ? 'Deposits' : 'Investments'}`,
       mono: true,
     });
   }
@@ -463,127 +560,253 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
             </Text>
           ) : null}
 
-          <View style={styles.deltaRow}>
-            {hasCost ? (
-              <>
-                {!privacyMode ? (
-                  isPositive ? (
-                    <ArrowUpRight size={14} color={deltaColor} strokeWidth={2.4} />
-                  ) : (
-                    <ArrowDownRight size={14} color={deltaColor} strokeWidth={2.4} />
-                  )
-                ) : null}
-                <Text style={[styles.deltaText, { color: deltaColor }]} numberOfLines={1}>
-                  {privacyMode
-                    ? '••••••'
-                    : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)} (${isPositive ? '+' : ''}${pnlPct.toFixed(1)}%)`}
-                </Text>
-              </>
-            ) : (
-              <Text style={styles.deltaMuted} numberOfLines={1}>
-                Cost basis not set
-              </Text>
-            )}
-          </View>
-
-          {/* Subtle Portfolio Weight Track + 50/50 Cost Basis | Return Split */}
-          <View style={styles.balanceSplitBlock}>
-            {sharePct > 0 ? (
-              <AnimatedProgressBar
-                percentage={privacyMode ? 0 : Math.min(100, sharePct)}
-                fillColor={accentColor}
-                trackColor={Palette.surfaceSoft}
-                height={3.5}
-                borderRadius={2}
-                style={styles.shareTrack}
-              />
-            ) : null}
-            <View style={styles.splitRow}>
-              <View style={styles.splitCol}>
-                <Text style={styles.splitLabel}>Cost Basis</Text>
-                <Text
-                  style={[styles.splitValue, !hasCost && styles.splitMuted]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
-                  {hasCost ? formatCurrency(costIdr, 'IDR', privacyMode) : '—'}
-                </Text>
-              </View>
-
-              <View style={styles.splitDivider} />
-
-              <View style={styles.splitCol}>
-                <Text style={styles.splitLabel}>
-                  {isFx
-                    ? isPositive
-                      ? 'FX Gain'
-                      : 'FX Loss'
-                    : isPositive
-                      ? 'Unrealized Gain'
-                      : 'Unrealized Loss'}
-                </Text>
+          {isDeposit && depositMetrics ? (
+            <>
+              <View style={styles.deltaRow}>
                 <Text
                   style={[
-                    styles.splitValue,
-                    hasCost ? { color: deltaColor } : styles.splitMuted,
+                    styles.deltaText,
+                    {
+                      color:
+                        depositMetrics.status === 'matured' || depositMetrics.status === 'maturing_today'
+                          ? Palette.primary
+                          : depositMetrics.status === 'maturing_soon'
+                            ? Palette.accentAmber
+                            : Palette.muted,
+                    },
                   ]}
                   numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
                 >
-                  {!hasCost
-                    ? '—'
-                    : privacyMode
-                      ? '••••••'
-                      : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)}`}
+                  {depositMetrics.hasSchedule && asset.maturityDate
+                    ? `${depositMetrics.countdownLabel} · ${formatDate(asset.maturityDate)}`
+                    : depositMetrics.countdownLabel}
                 </Text>
               </View>
-            </View>
-          </View>
+
+              <View style={styles.balanceSplitBlock}>
+                {depositMetrics.hasSchedule ? (
+                  <AnimatedProgressBar
+                    percentage={depositMetrics.progressPct}
+                    fillColor={
+                      depositMetrics.status === 'matured' || depositMetrics.status === 'maturing_today'
+                        ? Palette.primary
+                        : depositMetrics.status === 'maturing_soon'
+                          ? Palette.accentAmber
+                          : accentColor
+                    }
+                    trackColor={Palette.surfaceSoft}
+                    height={3.5}
+                    borderRadius={2}
+                    style={styles.shareTrack}
+                  />
+                ) : null}
+                <View style={styles.splitRow}>
+                  <View style={styles.splitCol}>
+                    <Text style={styles.splitLabel}>Est. Net Interest</Text>
+                    <Text
+                      style={[
+                        styles.splitValue,
+                        depositMetrics.netInterest > 0
+                          ? { color: privacyMode ? Palette.muted : Palette.success }
+                          : styles.splitMuted,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
+                      {depositMetrics.netInterest > 0
+                        ? privacyMode
+                          ? '••••••'
+                          : `+${formatCurrency(depositMetrics.netInterest, 'IDR', false)}`
+                        : '—'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.splitDivider} />
+
+                  <View style={styles.splitCol}>
+                    <Text style={styles.splitLabel}>At Maturity</Text>
+                    <Text
+                      style={styles.splitValue}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
+                      {formatCurrency(depositMetrics.maturityValue, 'IDR', privacyMode)}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.deltaRow}>
+                {hasCost ? (
+                  <>
+                    {!privacyMode ? (
+                      isPositive ? (
+                        <ArrowUpRight size={14} color={deltaColor} strokeWidth={2.4} />
+                      ) : (
+                        <ArrowDownRight size={14} color={deltaColor} strokeWidth={2.4} />
+                      )
+                    ) : null}
+                    <Text style={[styles.deltaText, { color: deltaColor }]} numberOfLines={1}>
+                      {privacyMode
+                        ? '••••••'
+                        : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)} (${isPositive ? '+' : ''}${pnlPct.toFixed(1)}%)`}
+                    </Text>
+                  </>
+                ) : (
+                  <Text style={styles.deltaMuted} numberOfLines={1}>
+                    Cost basis not set
+                  </Text>
+                )}
+              </View>
+
+              {/* Subtle Portfolio Weight Track + 50/50 Cost Basis | Return Split */}
+              <View style={styles.balanceSplitBlock}>
+                {sharePct > 0 ? (
+                  <AnimatedProgressBar
+                    percentage={privacyMode ? 0 : Math.min(100, sharePct)}
+                    fillColor={accentColor}
+                    trackColor={Palette.surfaceSoft}
+                    height={3.5}
+                    borderRadius={2}
+                    style={styles.shareTrack}
+                  />
+                ) : null}
+                <View style={styles.splitRow}>
+                  <View style={styles.splitCol}>
+                    <Text style={styles.splitLabel}>Cost Basis</Text>
+                    <Text
+                      style={[styles.splitValue, !hasCost && styles.splitMuted]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
+                      {hasCost ? formatCurrency(costIdr, 'IDR', privacyMode) : '—'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.splitDivider} />
+
+                  <View style={styles.splitCol}>
+                    <Text style={styles.splitLabel}>
+                      {isFx
+                        ? isPositive
+                          ? 'FX Gain'
+                          : 'FX Loss'
+                        : isPositive
+                          ? 'Unrealized Gain'
+                          : 'Unrealized Loss'}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.splitValue,
+                        hasCost ? { color: deltaColor } : styles.splitMuted,
+                      ]}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.75}
+                    >
+                      {!hasCost
+                        ? '—'
+                        : privacyMode
+                          ? '••••••'
+                          : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)}`}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+            </>
+          )}
         </View>
 
-        {/* 2. Symmetrical 3-Circle Quick Actions Bar (Buy / Sell / Edit) */}
+        {/* 2. Symmetrical 3-Circle Quick Actions Bar (Deposit: Disburse/Rollover/Edit | Other: Buy/Sell/Edit) */}
         <View style={styles.quickActionBar}>
-          <ScalePressable
-            style={styles.quickActionCol}
-            contentStyle={styles.quickActionInner}
-            scaleTo={0.92}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenTrade(asset, 'buy');
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={`Buy more ${displayTitle}`}
-          >
-            <View style={styles.quickCirclePrimary}>
-              <ArrowUpRight size={19} color={Palette.white} strokeWidth={2.2} />
-            </View>
-            <Text style={styles.quickActionLabel} numberOfLines={1}>
-              Buy
-            </Text>
-          </ScalePressable>
+          {isDeposit && onOpenDepositAction ? (
+            <>
+              <ScalePressable
+                style={styles.quickActionCol}
+                contentStyle={styles.quickActionInner}
+                scaleTo={0.92}
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenDepositAction(asset, 'disburse');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Disburse ${displayTitle}`}
+              >
+                <View style={styles.quickCirclePrimary}>
+                  <ArrowDownLeft size={19} color={Palette.white} strokeWidth={2.2} />
+                </View>
+                <Text style={styles.quickActionLabel} numberOfLines={1}>
+                  Disburse
+                </Text>
+              </ScalePressable>
 
-          <ScalePressable
-            style={styles.quickActionCol}
-            contentStyle={[styles.quickActionInner, !canSell && styles.quickActionDisabled]}
-            scaleTo={0.92}
-            disabled={!canSell}
-            onPress={() => {
-              AppHaptics.light();
-              onOpenTrade(asset, 'sell');
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={`Sell ${displayTitle}`}
-            accessibilityState={{ disabled: !canSell }}
-          >
-            <View style={styles.quickCircleNeutral}>
-              <ArrowDownLeft size={19} color={Palette.ink} strokeWidth={2.1} />
-            </View>
-            <Text style={styles.quickActionLabel} numberOfLines={1}>
-              Sell
-            </Text>
-          </ScalePressable>
+              <ScalePressable
+                style={styles.quickActionCol}
+                contentStyle={styles.quickActionInner}
+                scaleTo={0.92}
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenDepositAction(asset, 'rollover');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Rollover ${displayTitle}`}
+              >
+                <View style={styles.quickCircleNeutral}>
+                  <RefreshCw size={18} color={Palette.ink} strokeWidth={2.1} />
+                </View>
+                <Text style={styles.quickActionLabel} numberOfLines={1}>
+                  Rollover
+                </Text>
+              </ScalePressable>
+            </>
+          ) : (
+            <>
+              <ScalePressable
+                style={styles.quickActionCol}
+                contentStyle={styles.quickActionInner}
+                scaleTo={0.92}
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenTrade(asset, 'buy');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Buy more ${displayTitle}`}
+              >
+                <View style={styles.quickCirclePrimary}>
+                  <ArrowUpRight size={19} color={Palette.white} strokeWidth={2.2} />
+                </View>
+                <Text style={styles.quickActionLabel} numberOfLines={1}>
+                  Buy
+                </Text>
+              </ScalePressable>
+
+              <ScalePressable
+                style={styles.quickActionCol}
+                contentStyle={[styles.quickActionInner, !canSell && styles.quickActionDisabled]}
+                scaleTo={0.92}
+                disabled={!canSell}
+                onPress={() => {
+                  AppHaptics.light();
+                  onOpenTrade(asset, 'sell');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Sell ${displayTitle}`}
+                accessibilityState={{ disabled: !canSell }}
+              >
+                <View style={styles.quickCircleNeutral}>
+                  <ArrowDownLeft size={19} color={Palette.ink} strokeWidth={2.1} />
+                </View>
+                <Text style={styles.quickActionLabel} numberOfLines={1}>
+                  Sell
+                </Text>
+              </ScalePressable>
+            </>
+          )}
 
           <ScalePressable
             style={styles.quickActionCol}

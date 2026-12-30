@@ -15,6 +15,7 @@ import {
   Globe,
   Plus,
   RefreshCw,
+  ShieldCheck,
   TrendingUp,
 } from 'lucide-react-native';
 import { getInvestmentTypeMeta } from '../../constants/investments';
@@ -26,15 +27,17 @@ import {
   getFxRateToIdr,
   normalizeFxCode,
 } from '../../constants/currencies';
+import { useCurrentDate } from '../../hooks/useCurrentDate';
 import { ExchangeRateResult } from '../../services/currencyService';
 import { Palette, Typography } from '../../theme/tokens';
 import { InvestmentAsset, InvestmentAssetType } from '../../types';
-import { formatCurrency, roundCurrencyAmount } from '../../utils/formatters';
+import { computeDepositMetrics } from '../../utils/deposits';
+import { formatCurrency, formatDate, roundCurrencyAmount } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { CurrencyFlagIcon } from '../CurrencyFlagIcon';
 import { AnimatedChevron, triggerSmoothLayout } from '../MotionPrimitives';
 
-type PortfolioSection = 'investments' | 'currencies';
+type PortfolioSection = 'investments' | 'deposits' | 'currencies';
 
 interface PortfolioTabProps {
   investmentAssets: InvestmentAsset[];
@@ -160,8 +163,9 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
   const [selectedInvFilter, setSelectedInvFilter] = useState<InvestmentAssetType | 'all'>('all');
   const [showAllRates, setShowAllRates] = useState<boolean>(false);
   const [refreshingRates, setRefreshingRates] = useState<boolean>(false);
+  const { todayStr } = useCurrentDate();
 
-  // Calm full-opacity horizontal glide inside hero card (0 -> Investments, 1 -> Currencies)
+  // Calm full-opacity horizontal glide inside hero card (0 -> Investments, 1 -> Deposits, 2 -> Currencies)
   const [heroSlideAnim] = useState(() => new Animated.Value(0));
 
   const usdToIdr = getFxRateToIdr('USD', fxRatesToIdr, exchangeRate);
@@ -185,8 +189,9 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
 
   useEffect(() => {
     heroSlideAnim.stopAnimation();
+    const targetIdx = section === 'investments' ? 0 : section === 'deposits' ? 1 : 2;
     const anim = Animated.timing(heroSlideAnim, {
-      toValue: section === 'investments' ? 0 : 1,
+      toValue: targetIdx,
       duration: 230,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
@@ -214,10 +219,10 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
     }
   };
 
-  // ── Pure Investments (unified IDR valuation, US stocks auto-converted live) ──
+  // ── Pure Investments (excludes FX & Time Deposits) ──
   const pureInvestments = useMemo(() => {
     return investmentAssets
-      .filter((a) => a.type !== 'fx')
+      .filter((a) => a.type !== 'fx' && a.type !== 'deposit')
       .map((asset) => {
         const isUsd = asset.currency === 'USD';
         const valueIdr = isUsd
@@ -370,6 +375,60 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
     };
   }, [fxHoldings]);
 
+  // ── Time Deposits (sorted by maturity urgency, then principal) ──
+  const depositHoldings = useMemo(() => {
+    return investmentAssets
+      .filter((a) => a.type === 'deposit')
+      .map((asset) => {
+        const metrics = computeDepositMetrics({
+          principal: asset.currentValue,
+          interestRate: asset.interestRate,
+          taxRate: asset.taxRate,
+          startDate: asset.startDate,
+          maturityDate: asset.maturityDate,
+          tenorDays: asset.tenorDays,
+          todayStr,
+          currency: 'IDR',
+        });
+        return { asset, metrics };
+      })
+      .sort((a, b) => {
+        if (a.metrics.hasSchedule && b.metrics.hasSchedule) {
+          if (a.metrics.remainingDays !== b.metrics.remainingDays) {
+            return a.metrics.remainingDays - b.metrics.remainingDays;
+          }
+        } else if (a.metrics.hasSchedule !== b.metrics.hasSchedule) {
+          return a.metrics.hasSchedule ? -1 : 1;
+        }
+        return b.metrics.principal - a.metrics.principal;
+      });
+  }, [investmentAssets, todayStr]);
+
+  const depositTotals = useMemo(() => {
+    let totalPrincipal = 0;
+    let totalNetInterest = 0;
+    let maturedCount = 0;
+    let nextMaturing: (typeof depositHoldings)[number] | null = null;
+
+    depositHoldings.forEach((d) => {
+      totalPrincipal += d.metrics.principal;
+      totalNetInterest += d.metrics.netInterest;
+      if (d.metrics.status === 'matured' || d.metrics.status === 'maturing_today') {
+        maturedCount += 1;
+      }
+      if (!nextMaturing && d.metrics.hasSchedule) {
+        nextMaturing = d;
+      }
+    });
+
+    return {
+      totalPrincipal: roundCurrencyAmount(totalPrincipal, 'IDR'),
+      totalNetInterest: roundCurrencyAmount(totalNetInterest, 'IDR'),
+      maturedCount,
+      nextMaturing: nextMaturing as (typeof depositHoldings)[number] | null,
+    };
+  }, [depositHoldings]);
+
   const rateUpdatedTime = useMemo(() => {
     if (!exchangeRateInfo?.lastUpdated) return '';
     const d = new Date(exchangeRateInfo.lastUpdated);
@@ -385,6 +444,12 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
       label: 'Investments',
       Icon: TrendingUp,
       activeColor: Palette.primary,
+    },
+    {
+      key: 'deposits' as const,
+      label: 'Deposits',
+      Icon: ShieldCheck,
+      activeColor: '#4338CA',
     },
     {
       key: 'currencies' as const,
@@ -413,6 +478,87 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
     />
   );
 
+  const depositsHero = (() => {
+    const nextItem = depositTotals.nextMaturing;
+    const nextMaturityText = !nextItem
+      ? '—'
+      : nextItem.metrics.status === 'matured'
+        ? 'Matured · Ready'
+        : nextItem.metrics.status === 'maturing_today'
+          ? 'Today'
+          : nextItem.asset.maturityDate
+            ? formatDate(nextItem.asset.maturityDate)
+            : nextItem.metrics.countdownLabel;
+    const nextMaturityColor = !nextItem
+      ? Palette.mutedSoft
+      : nextItem.metrics.status === 'matured' || nextItem.metrics.status === 'maturing_today'
+        ? Palette.primary
+        : nextItem.metrics.status === 'maturing_soon'
+          ? Palette.accentAmber
+          : Palette.ink;
+
+    return (
+      <View>
+        <View style={styles.heroTopRow}>
+          <Text style={styles.heroLabel}>Total Deposits</Text>
+          <Text style={styles.heroMetaText}>
+            {depositHoldings.length === 0
+              ? 'IDR'
+              : `${depositHoldings.length} ${depositHoldings.length === 1 ? 'deposit' : 'deposits'}`}
+          </Text>
+        </View>
+
+        <Text
+          style={styles.heroAmount}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+        >
+          {formatCurrency(depositTotals.totalPrincipal, 'IDR', privacyMode)}
+        </Text>
+
+        <View style={styles.heroSplitFooter}>
+          <View style={styles.heroSplitCol}>
+            <Text style={styles.heroSplitLabel} numberOfLines={1}>
+              Est. Net Interest
+            </Text>
+            <Text
+              style={[
+                styles.heroSplitValue,
+                depositTotals.totalNetInterest > 0
+                  ? { color: privacyMode ? Palette.muted : Palette.success }
+                  : styles.heroSplitMuted,
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.72}
+            >
+              {depositTotals.totalNetInterest > 0
+                ? privacyMode
+                  ? '••••••'
+                  : `+${formatCurrency(depositTotals.totalNetInterest, 'IDR', false)}`
+                : '—'}
+            </Text>
+          </View>
+          <View style={styles.heroSplitDivider} />
+          <View style={styles.heroSplitCol}>
+            <Text style={styles.heroSplitLabel} numberOfLines={1}>
+              {depositTotals.maturedCount > 0 ? 'Action Needed' : 'Next Maturity'}
+            </Text>
+            <Text
+              style={[styles.heroSplitValue, { color: nextMaturityColor }]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.72}
+            >
+              {nextMaturityText}
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
+  })();
+
   const currenciesHero = (
     <PortfolioHeroSummary
       label="Total Currencies"
@@ -433,8 +579,8 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
   );
 
   const heroSlideTranslateX = heroSlideAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [0, -(heroStageWidth || 1)],
+    inputRange: [0, 1, 2],
+    outputRange: [0, -(heroStageWidth || 1), -((heroStageWidth || 1) * 2)],
   });
 
   const renderSectionContent = (targetSection: PortfolioSection) => {
@@ -577,7 +723,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                         </View>
 
                         <View style={styles.rowCenter}>
-                          <Text style={styles.rowTitle} numberOfLines={1}>
+                          <Text style={styles.rowTitle}>
                             {asset.name}
                           </Text>
                           <Text style={styles.rowSub} numberOfLines={1}>
@@ -614,6 +760,149 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                                 {privacyMode
                                   ? '••••'
                                   : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                        </View>
+                      </TouchableOpacity>
+                      {!isLast ? <View style={styles.insetDivider} /> : null}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        </View>
+      );
+    }
+
+    if (targetSection === 'deposits') {
+      const depositMeta = getInvestmentTypeMeta('deposit');
+      return (
+        <View>
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Active Deposits</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  AppHaptics.light();
+                  onAddInvestment('deposit');
+                }}
+                activeOpacity={0.7}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
+                accessibilityRole="button"
+                accessibilityLabel="Place time deposit"
+              >
+                <Text style={styles.headerActionLink}>+ Place</Text>
+              </TouchableOpacity>
+            </View>
+
+            {depositHoldings.length === 0 ? (
+              <TouchableOpacity
+                style={styles.editorialRow}
+                onPress={() => {
+                  AppHaptics.light();
+                  onAddInvestment('deposit');
+                }}
+                activeOpacity={0.62}
+                accessibilityRole="button"
+                accessibilityLabel="Place time deposit"
+              >
+                <View style={[styles.iconCircle, { backgroundColor: depositMeta.tintBg }]}>
+                  <Plus size={18} color={depositMeta.color} strokeWidth={2.4} />
+                </View>
+                <View style={styles.rowCenter}>
+                  <Text style={styles.rowTitle} numberOfLines={1}>
+                    Place Time Deposit
+                  </Text>
+                  <Text style={styles.rowSub} numberOfLines={1}>
+                    Track tenor, interest p.a., PPh 20% & maturity
+                  </Text>
+                </View>
+                <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+              </TouchableOpacity>
+            ) : (
+              <View>
+                {depositHoldings.map(({ asset, metrics }, idx) => {
+                  const isLast = idx === depositHoldings.length - 1;
+                  const isCriticalStatus =
+                    metrics.status === 'matured' || metrics.status === 'maturing_today';
+                  const isSoonStatus = metrics.status === 'maturing_soon';
+                  const statusColor = isCriticalStatus
+                    ? Palette.primary
+                    : isSoonStatus
+                      ? Palette.accentAmber
+                      : Palette.muted;
+                  const rateLabel =
+                    metrics.interestRate > 0 ? `${metrics.interestRate}% p.a.` : '';
+                  const unscheduledSub = [
+                    asset.platform?.trim() || 'Time Deposit',
+                    rateLabel,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+
+                  return (
+                    <View key={asset.id}>
+                      <TouchableOpacity
+                        style={styles.editorialRow}
+                        onPress={() => {
+                          AppHaptics.light();
+                          onSelectInvestment(asset);
+                        }}
+                        activeOpacity={0.62}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${asset.name}, ${formatCurrency(metrics.principal, 'IDR', privacyMode)}`}
+                      >
+                        <View style={[styles.iconCircle, { backgroundColor: depositMeta.tintBg }]}>
+                          <ShieldCheck size={18} color={depositMeta.color} strokeWidth={2.1} />
+                        </View>
+
+                        <View style={styles.rowCenter}>
+                          <Text style={styles.rowTitle}>
+                            {asset.name}
+                          </Text>
+                          {metrics.hasSchedule ? (
+                            <Text style={styles.rowSub}>
+                              {rateLabel ? `${rateLabel} · ` : ''}
+                              <Text
+                                style={[
+                                  { color: statusColor },
+                                  (isCriticalStatus || isSoonStatus) && styles.depositStatusUrgent,
+                                ]}
+                              >
+                                {metrics.countdownLabel}
+                              </Text>
+                            </Text>
+                          ) : (
+                            <Text style={styles.rowSub}>
+                              {unscheduledSub}
+                            </Text>
+                          )}
+                        </View>
+
+                        <View style={styles.rowRight}>
+                          <View style={styles.rowAmountCol}>
+                            <Text
+                              style={styles.rowAmount}
+                              numberOfLines={1}
+                              adjustsFontSizeToFit
+                              minimumFontScale={0.78}
+                            >
+                              {formatCurrency(metrics.principal, 'IDR', privacyMode)}
+                            </Text>
+                            {metrics.netInterest > 0 ? (
+                              <Text
+                                style={[
+                                  styles.rowPnl,
+                                  { color: privacyMode ? Palette.muted : Palette.success },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {privacyMode
+                                  ? '••••'
+                                  : `+${formatCurrency(metrics.netInterest, 'IDR', false)}`}
                               </Text>
                             ) : null}
                           </View>
@@ -716,7 +1005,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                       <View style={styles.rowCenter}>
                         <View style={styles.fxNameRow}>
                           <Text style={styles.rowTitle}>{fxCode}</Text>
-                          <Text style={styles.fxLabelInline} numberOfLines={1}>
+                          <Text style={styles.fxLabelInline}>
                             {secondaryLabel}
                           </Text>
                         </View>
@@ -831,7 +1120,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                     </View>
                     <View style={styles.rowCenter}>
                       <Text style={styles.rateCodeText}>{c.code}</Text>
-                      <Text style={styles.rateNameText} numberOfLines={1}>
+                      <Text style={styles.rateNameText}>
                         {c.name}
                       </Text>
                     </View>
@@ -927,16 +1216,19 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
               style={[
                 styles.heroSlideTrack,
                 {
-                  width: heroStageWidth * 2,
+                  width: heroStageWidth * 3,
                   transform: [{ translateX: heroSlideTranslateX }],
                 },
               ]}
             >
               <View style={{ width: heroStageWidth }}>{investmentsHero}</View>
+              <View style={{ width: heroStageWidth }}>{depositsHero}</View>
               <View style={{ width: heroStageWidth }}>{currenciesHero}</View>
             </Animated.View>
           ) : section === 'investments' ? (
             investmentsHero
+          ) : section === 'deposits' ? (
+            depositsHero
           ) : (
             currenciesHero
           )}
@@ -987,13 +1279,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 5,
     paddingVertical: 2,
   },
   iconTabCircle: {
-    width: 26,
-    height: 26,
-    borderRadius: 13,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1001,13 +1293,14 @@ const styles = StyleSheet.create({
   },
   iconTabLabel: {
     ...Typography.caption,
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 12,
+    fontWeight: '500',
     color: Palette.muted,
+    flexShrink: 1,
   },
   iconTabLabelActive: {
     color: Palette.ink,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   heroBodyStage: {
     minHeight: 124,
@@ -1158,18 +1451,19 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 14,
+    marginRight: 12,
     flexShrink: 0,
   },
   flagWrap: {
-    marginRight: 14,
+    marginRight: 12,
     flexShrink: 0,
   },
   rowCenter: {
     flex: 1,
     minWidth: 0,
-    paddingRight: 12,
+    paddingRight: 10,
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   rowTitle: {
     ...Typography.subheading,
@@ -1222,14 +1516,21 @@ const styles = StyleSheet.create({
   insetDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
-    marginLeft: 54,
+    marginLeft: 52,
+  },
+
+  /* ── Deposit Row Typography ─────────────────────────────────────────── */
+  depositStatusUrgent: {
+    fontWeight: '600',
   },
 
   /* ── FX Row Typography ──────────────────────────────────────────────── */
   fxNameRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'baseline',
-    gap: 6,
+    columnGap: 6,
+    rowGap: 0,
   },
   fxLabelInline: {
     ...Typography.caption,

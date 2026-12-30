@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import {
+  Animated,
   View,
   Text,
   TouchableOpacity,
@@ -10,6 +11,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Check,
+  ChevronDown,
   AlertCircle,
   MinusCircle,
   Building2,
@@ -277,64 +279,54 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Step 1: Source Account via AnchoredDropdown */}
+        {/* Step 1: Compact Frameless Source Account + 1-Line Balance Strip */}
         <Text style={styles.sectionTitle}>From Account</Text>
 
         {eligibleWallets.length === 0 ? (
           <View style={styles.noticeBox}>
-            <AlertCircle size={16} color={Palette.error} />
+            <AlertCircle size={15} color={Palette.error} />
             <Text style={styles.noticeText}>
               No eligible accounts found. Create one first to apply this plan.
             </Text>
           </View>
         ) : (
-          <View style={styles.sourceCard}>
+          <View style={styles.sourceSection}>
             <AnchoredDropdown
               value={currentWallet?.id || ''}
               options={accountDropdownOptions}
               placeholder="Select source account"
               accessibilityLabel="Select source account"
+              compact
               showSelectedRightText
               onSelect={(nextId) => {
                 setSelectedWalletId(nextId);
               }}
             />
 
-            {/* Live Available -> Remaining Summary Strip */}
-            <View style={styles.balanceImpactRow}>
-              <View style={styles.impactCol}>
-                <Text style={styles.impactLabel}>Available</Text>
-                <Text
-                  style={styles.impactValue}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
-                >
+            {/* Calm 1-Line Available · After Strip */}
+            <View style={styles.balanceStrip}>
+              <Text style={styles.balanceMetaText} numberOfLines={1}>
+                Available{' '}
+                <Text style={styles.balanceMetaNum}>
                   {formatCurrency(unallocatedAmount, planCurrency, privacyMode)}
                 </Text>
-              </View>
-
-              <View style={styles.impactDivider} />
-
-              <View style={styles.impactCol}>
-                <Text style={styles.impactLabel}>Remaining</Text>
+              </Text>
+              <Text style={styles.balanceMetaText} numberOfLines={1}>
+                After{' '}
                 <Text
                   style={[
-                    styles.impactValue,
+                    styles.balanceMetaNum,
                     hasInsufficientFunds && { color: Palette.error },
                   ]}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.75}
                 >
                   {formatCurrency(remainingAfterApply, planCurrency, privacyMode)}
                 </Text>
-              </View>
+              </Text>
             </View>
 
             {hasInsufficientFunds ? (
               <View style={styles.insufficientInline}>
-                <AlertCircle size={13} color={Palette.error} />
+                <AlertCircle size={12.5} color={Palette.error} />
                 <Text style={styles.insufficientText}>
                   Exceeds available main balance by{' '}
                   {formatCurrency(
@@ -348,7 +340,7 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
           </View>
         )}
 
-        {/* Step 2: Pocket Destinations (Open Editorial Rows + Inline AnchoredDropdown) */}
+        {/* Step 2: Single-Row Inline Pocket Mapping */}
         <View style={styles.destHeaderRow}>
           <Text style={styles.sectionTitle}>Destinations</Text>
           <Text style={styles.destCount}>
@@ -358,7 +350,7 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
 
         {currentWallet && walletPockets.length === 0 ? (
           <View style={styles.noticeBox}>
-            <AlertCircle size={16} color={Palette.muted} />
+            <AlertCircle size={15} color={Palette.muted} />
             <Text style={[styles.noticeText, { color: Palette.muted }]}>
               {currentWallet.name} has no pockets yet. Add pockets inside Account Detail first.
             </Text>
@@ -368,12 +360,13 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
             {planItems.map((item, idx) => {
               const isLast = idx === planItems.length - 1;
               const assignedPocketId = pocketMappings[item.id] || '';
-              const isAssigned = Boolean(assignedPocketId && pocketById.has(assignedPocketId));
+              const assignedPocket = assignedPocketId ? pocketById.get(assignedPocketId) : undefined;
+              const isAssigned = Boolean(assignedPocket);
 
               return (
                 <View key={item.id}>
                   <View style={styles.destRow}>
-                    <View style={styles.destTopLine}>
+                    <View style={styles.destInfoCol}>
                       <Text
                         style={[
                           styles.destItemLabel,
@@ -389,32 +382,64 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
                           !isAssigned && styles.destItemAmountMuted,
                         ]}
                         numberOfLines={1}
-                        adjustsFontSizeToFit
-                        minimumFontScale={0.75}
                       >
                         {formatCurrency(item.amount, planCurrency, privacyMode)}
                       </Text>
                     </View>
 
-                    <AnchoredDropdown
-                      value={isAssigned ? assignedPocketId : ''}
-                      options={pocketDropdownOptions}
-                      placeholder="Skip this item"
-                      accessibilityLabel={`Choose pocket for ${item.label}`}
-                      compact
-                      showSelectedRightText
-                      onSelect={(nextPocketId) => {
-                        setPocketMappings((prev) => {
-                          const next = { ...prev };
-                          if (!nextPocketId) {
-                            delete next[item.id];
-                          } else {
-                            next[item.id] = nextPocketId;
-                          }
-                          return next;
-                        });
-                      }}
-                    />
+                    <View style={styles.destPickerCol}>
+                      <AnchoredDropdown
+                        value={isAssigned ? assignedPocketId : ''}
+                        options={pocketDropdownOptions}
+                        placeholder="Skip"
+                        accessibilityLabel={`Choose pocket for ${item.label}`}
+                        compact
+                        detached
+                        minMenuWidth={220}
+                        triggerStyle={[
+                          styles.pocketPillTrigger,
+                          isAssigned && styles.pocketPillTriggerActive,
+                        ]}
+                        renderTriggerContent={(_selected, isOpen, chevronRotate) => (
+                          <>
+                            {assignedPocket ? (
+                              <View
+                                style={[
+                                  styles.pocketDot,
+                                  { backgroundColor: assignedPocket.color || Palette.primary },
+                                ]}
+                              />
+                            ) : null}
+                            <Text
+                              style={[
+                                styles.pocketPillText,
+                                isAssigned && styles.pocketPillTextActive,
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {assignedPocket ? assignedPocket.name : 'Skip'}
+                            </Text>
+                            <Animated.View style={{ transform: [{ rotate: chevronRotate }] }}>
+                              <ChevronDown
+                                size={13}
+                                color={isOpen ? Palette.primary : Palette.muted}
+                              />
+                            </Animated.View>
+                          </>
+                        )}
+                        onSelect={(nextPocketId) => {
+                          setPocketMappings((prev) => {
+                            const next = { ...prev };
+                            if (!nextPocketId) {
+                              delete next[item.id];
+                            } else {
+                              next[item.id] = nextPocketId;
+                            }
+                            return next;
+                          });
+                        }}
+                      />
+                    </View>
                   </View>
                   {!isLast ? <View style={styles.destDivider} /> : null}
                 </View>
@@ -425,7 +450,7 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
       </ScrollView>
 
       {/* Sticky Footer CTA */}
-      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 14) }]}>
         <TouchableOpacity
           style={[styles.confirmBtn, !canConfirm && styles.confirmBtnDisabled]}
           onPress={handleConfirm}
@@ -438,7 +463,7 @@ export const ApplyAllocationPlanModal: React.FC<ApplyAllocationPlanModalProps> =
           {applying ? (
             <ActivityIndicator size="small" color={Palette.white} style={{ marginRight: 8 }} />
           ) : (
-            <Check size={17} color={Palette.white} style={{ marginRight: 8 }} />
+            <Check size={16} color={Palette.white} style={{ marginRight: 7 }} />
           )}
           <Text style={styles.confirmBtnText} numberOfLines={1}>
             {ctaLabel}
@@ -455,52 +480,38 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingHorizontal: 20,
-    paddingTop: 14,
-    paddingBottom: 28,
+    paddingTop: 12,
+    paddingBottom: 24,
   },
   sectionTitle: {
-    ...Typography.subheading,
-    fontSize: 15,
-    fontWeight: '600',
-    color: Palette.ink,
-    marginBottom: 10,
+    ...Typography.caption,
+    fontSize: 13,
+    fontWeight: '500',
+    color: Palette.muted,
+    marginBottom: 8,
   },
-  sourceCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    padding: 14,
-    marginBottom: 22,
+  sourceSection: {
+    marginBottom: 20,
   },
-  balanceImpactRow: {
+  balanceStrip: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 14,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: 9,
+    paddingHorizontal: 2,
   },
-  impactCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  impactDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 26,
-    backgroundColor: Palette.hairline,
-    marginHorizontal: 14,
-  },
-  impactLabel: {
+  balanceMetaText: {
     ...Typography.caption,
-    fontSize: 11.5,
+    fontSize: 12,
+    fontWeight: '400',
     color: Palette.muted,
-    marginBottom: 3,
+    flexShrink: 1,
   },
-  impactValue: {
+  balanceMetaNum: {
     ...Typography.mono,
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '500',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
   },
@@ -508,30 +519,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 10,
+    marginTop: 8,
   },
   insufficientText: {
     ...Typography.caption,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '400',
     color: Palette.error,
     flex: 1,
   },
   noticeBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    borderRadius: 14,
-    padding: 14,
-    marginBottom: 18,
+    gap: 9,
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
   },
   noticeText: {
     ...Typography.caption,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '400',
     color: Palette.error,
     flex: 1,
   },
@@ -539,44 +549,83 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
-    marginBottom: 4,
+    marginBottom: 2,
   },
   destCount: {
     ...Typography.caption,
     fontSize: 12,
+    fontWeight: '400',
     color: Palette.muted,
   },
   destRow: {
-    paddingVertical: 14,
-    gap: 10,
-  },
-  destTopLine: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: 54,
+    paddingVertical: 10,
     gap: 12,
   },
-  destItemLabel: {
-    ...Typography.subheading,
-    fontSize: 14.5,
-    fontWeight: '600',
-    color: Palette.ink,
+  destInfoCol: {
     flex: 1,
     minWidth: 0,
+  },
+  destItemLabel: {
+    ...Typography.body,
+    fontSize: 14,
+    lineHeight: 19,
+    fontWeight: '500',
+    color: Palette.ink,
   },
   destItemLabelMuted: {
     color: Palette.muted,
   },
   destItemAmount: {
     ...Typography.mono,
-    fontSize: 14,
-    fontWeight: '700',
-    color: Palette.ink,
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '400',
+    color: Palette.muted,
     fontVariant: ['tabular-nums'],
-    flexShrink: 0,
+    marginTop: 1,
   },
   destItemAmountMuted: {
     color: Palette.mutedSoft,
+  },
+  destPickerCol: {
+    flexShrink: 0,
+    maxWidth: '48%',
+  },
+  pocketPillTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: Palette.surfaceSoft,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderWidth: 1,
+    borderColor: 'transparent',
+  },
+  pocketPillTriggerActive: {
+    backgroundColor: Palette.white,
+    borderColor: Palette.hairline,
+  },
+  pocketDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    flexShrink: 0,
+  },
+  pocketPillText: {
+    ...Typography.caption,
+    fontSize: 12.5,
+    fontWeight: '400',
+    color: Palette.muted,
+    flexShrink: 1,
+  },
+  pocketPillTextActive: {
+    color: Palette.ink,
+    fontWeight: '500',
   },
   destDivider: {
     height: StyleSheet.hairlineWidth,
@@ -584,7 +633,7 @@ const styles = StyleSheet.create({
   },
   footer: {
     paddingHorizontal: 20,
-    paddingTop: 14,
+    paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: Palette.hairline,
     backgroundColor: Palette.canvas,
@@ -594,17 +643,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: Palette.primary,
-    borderRadius: 14,
-    minHeight: 50,
-    paddingVertical: 14,
+    borderRadius: 13,
+    minHeight: 46,
+    paddingVertical: 12,
   },
   confirmBtnDisabled: {
     backgroundColor: Palette.primaryDisabled,
   },
   confirmBtnText: {
     ...Typography.body,
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 14.5,
+    fontWeight: '600',
     color: Palette.white,
   },
 });

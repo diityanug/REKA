@@ -17,7 +17,7 @@
     },
     "android": {
       "package": "com.aes.finance",
-      "versionCode": 25,
+      "versionCode": 26,
       "allowBackup": false,
       "softwareKeyboardLayoutMode": "resize",
       "blockedPermissions": [
@@ -66,7 +66,23 @@
           "microphonePermission": false
         }
       ],
-      "expo-font"
+      "expo-font",
+      "expo-background-task",
+      [
+        "react-native-nfc-manager",
+        {
+          "nfcPermission": "Allow REKA to read your contactless e-money card balance via NFC.",
+          "includeNdefEntitlement": false,
+          "selectIdentifiers": [
+            "A000000018300001",
+            "0000000000000001",
+            "A0000000180F0000018001",
+            "A00000000386980701",
+            "112233445566",
+            "315449432E494341534830310101"
+          ]
+        }
+      ]
     ],
     "owner": "descend12s-team",
     "extra": {
