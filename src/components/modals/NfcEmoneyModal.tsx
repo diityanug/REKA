@@ -46,6 +46,11 @@ import { BottomSheetModal } from '../BottomSheetModal';
 import { CardBrandArtwork } from '../CardBrandArtwork';
 import { CardBrandLogo } from '../CardBrandLogo';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
+import {
+  AnimatedChevron,
+  AnimatedDisclosure,
+  triggerSmoothLayout,
+} from '../MotionPrimitives';
 
 interface NfcEmoneyModalProps {
   visible: boolean;
@@ -72,6 +77,7 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [debugLog, setDebugLog] = useState<string>('');
   const [debugOpen, setDebugOpen] = useState<boolean>(false);
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<'card' | 'log' | null>(null);
   const [scanAttempt, setScanAttempt] = useState<number>(0);
 
@@ -87,6 +93,7 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
       setStatusMessage('');
       setDebugLog('');
       setDebugOpen(false);
+      setHistoryOpen(false);
       setCopiedKey(null);
       setScanAttempt((n) => n + 1);
     }
@@ -98,6 +105,7 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
     setStatusMessage('');
     setDebugLog('');
     setDebugOpen(false);
+    setHistoryOpen(false);
     setCopiedKey(null);
     setScanAttempt((n) => n + 1);
   }, []);
@@ -578,6 +586,67 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
                   </View>
                 ) : null}
               </View>
+
+              {cardResult.recentTransactions.length > 0 ? (
+                <>
+                  <View style={styles.summaryDivider} />
+                  <TouchableOpacity
+                    style={styles.historyToggleRow}
+                    onPress={() => {
+                      AppHaptics.selection();
+                      triggerSmoothLayout();
+                      setHistoryOpen((prev) => !prev);
+                    }}
+                    activeOpacity={0.72}
+                    accessibilityRole="button"
+                    accessibilityState={{ expanded: historyOpen }}
+                    accessibilityLabel={`Toggle card history, ${cardResult.recentTransactions.length} entries`}
+                  >
+                    <Text style={styles.historyToggleLabel}>
+                      {`Card History (${cardResult.recentTransactions.length})`}
+                    </Text>
+                    <AnimatedChevron open={historyOpen} size={15} color={Palette.muted} />
+                  </TouchableOpacity>
+
+                  {historyOpen ? (
+                    <AnimatedDisclosure>
+                      <View style={styles.historyList}>
+                        {cardResult.recentTransactions.map((item, idx) => {
+                          const isTopUp = item.type === 'Top Up';
+                          const isLast = idx === cardResult.recentTransactions.length - 1;
+                          return (
+                            <View
+                              key={`${item.timestampMs}_${item.amount}_${idx}`}
+                              style={[
+                                styles.historyRow,
+                                !isLast && styles.historyRowBorder,
+                              ]}
+                            >
+                              <View style={styles.historyLeft}>
+                                <Text style={styles.historyTitle} numberOfLines={1}>
+                                  {item.location || item.type}
+                                </Text>
+                                <Text style={styles.historyDate} numberOfLines={1}>
+                                  {item.date}
+                                </Text>
+                              </View>
+                              <Text
+                                style={[
+                                  styles.historyAmount,
+                                  { color: isTopUp ? Palette.success : Palette.ink },
+                                ]}
+                              >
+                                {isTopUp ? '+' : '−'}
+                                {formatCurrency(item.amount, 'IDR')}
+                              </Text>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </AnimatedDisclosure>
+                  ) : null}
+                </>
+              ) : null}
             </View>
 
             <Text style={styles.readOnlyFootnote}>
@@ -915,6 +984,57 @@ const styles = StyleSheet.create({
   },
   copyBtnTextCopied: {
     color: Palette.accentTeal,
+  },
+  historyToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+  },
+  historyToggleLabel: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '500',
+    fontSize: 13,
+    color: Palette.ink,
+  },
+  historyList: {
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+  },
+  historyRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    gap: 12,
+  },
+  historyRowBorder: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: Palette.hairlineSoft,
+  },
+  historyLeft: {
+    flex: 1,
+    minWidth: 0,
+  },
+  historyTitle: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '500',
+    fontSize: 13,
+    color: Palette.ink,
+  },
+  historyDate: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '400',
+    fontSize: 11.5,
+    color: Palette.muted,
+    marginTop: 2,
+  },
+  historyAmount: {
+    fontFamily: FontFamily.mono,
+    fontWeight: '600',
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
   },
   readOnlyFootnote: {
     fontFamily: FontFamily.sans,

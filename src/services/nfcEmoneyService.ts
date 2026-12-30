@@ -12,6 +12,14 @@ export type EmoneyCardIssuer =
   | 'jakcard'
   | 'unknown';
 
+export interface EmoneyChipTransaction {
+  date: string;
+  timestampMs: number;
+  amount: number;
+  type: 'Top Up' | 'Payment';
+  location?: string;
+}
+
 export interface EmoneyCardReadResult {
   issuer: EmoneyCardIssuer;
   cardName: string;
@@ -20,6 +28,7 @@ export interface EmoneyCardReadResult {
   uid: string;
   balance: number;
   balanceKnown: boolean;
+  recentTransactions: EmoneyChipTransaction[];
   debugLog: string;
 }
 
@@ -39,6 +48,10 @@ export interface NfcScanOutcome {
 
 /** Bank Indonesia maximum registered e-money balance cap (Rp 20,000,000). */
 export const MAX_PLAUSIBLE_EMONEY_BALANCE = 20_000_000;
+/** Max plausible single contactless e-money transaction (guards against corrupt/unsigned-overflow bytes). */
+const MAX_PLAUSIBLE_CHIP_TX_AMOUNT = 10_000_000;
+const MAX_CHIP_HISTORY_ENTRIES = 10;
+const MIN_PLAUSIBLE_TX_YEAR = 2015;
 
 /**
  * Android NfcAdapter reader-mode flags for ISO-DEP e-money cards:
@@ -133,6 +146,83 @@ function readUint24BE(bytes: number[], offset: number): number {
     ((bytes[offset + 1] & 0xff) << 8) +
     (bytes[offset + 2] & 0xff)
   );
+}
+
+/** Signed 24-bit Big-Endian two's complement integer (used by CEPAS / BNI TapCash). */
+export function readInt24BE(bytes: number[], offset: number): number {
+  const raw = readUint24BE(bytes, offset);
+  return (raw & 0x800000) !== 0 ? raw - 0x1000000 : raw;
+}
+
+function readUint24LE(bytes: number[], offset: number): number {
+  return (
+    (bytes[offset] & 0xff) +
+    ((bytes[offset + 1] & 0xff) << 8) +
+    ((bytes[offset + 2] & 0xff) << 16)
+  );
+}
+
+function isPlausibleChipTx(timestampMs: number, amount: number): boolean {
+  if (!Number.isFinite(amount) || amount <= 0 || amount > MAX_PLAUSIBLE_CHIP_TX_AMOUNT) {
+    return false;
+  }
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  const d = new Date(timestampMs);
+  if (!Number.isFinite(d.getTime())) return false;
+  const year = d.getUTCFullYear();
+  const maxYear = new Date().getUTCFullYear() + 2;
+  return year >= MIN_PLAUSIBLE_TX_YEAR && year <= maxYear;
+}
+
+function formatWibDateTime(timestampMs: number): string {
+  const wib = new Date(timestampMs + 7 * 60 * 60 * 1000);
+  if (!Number.isFinite(wib.getTime())) return '';
+  const dd = String(wib.getUTCDate()).padStart(2, '0');
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const mon = months[wib.getUTCMonth()] || 'Jan';
+  const yyyy = wib.getUTCFullYear();
+  const hh = String(wib.getUTCHours()).padStart(2, '0');
+  const mm = String(wib.getUTCMinutes()).padStart(2, '0');
+  return `${dd} ${mon} ${yyyy}, ${hh}:${mm}`;
+}
+
+function normalizeChipHistory(items: EmoneyChipTransaction[]): EmoneyChipTransaction[] {
+  const seen = new Set<string>();
+  const valid: EmoneyChipTransaction[] = [];
+  for (const item of items) {
+    if (!isPlausibleChipTx(item.timestampMs, item.amount)) continue;
+    const key = `${item.timestampMs}_${item.amount}_${item.type}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    valid.push({
+      ...item,
+      date: item.date || formatWibDateTime(item.timestampMs),
+    });
+  }
+  valid.sort((a, b) => b.timestampMs - a.timestampMs);
+  return valid.slice(0, MAX_CHIP_HISTORY_ENTRIES);
+}
+
+/** Non-fatal APDU read with 61 XX GET RESPONSE chaining for optional chip history logs. */
+async function transceiveHistoryBestEffort(
+  channel: ApduChannel,
+  cmd: number[]
+): Promise<number[]> {
+  let resp = await channel.transceive(cmd);
+  let moreLen = getIsoMoreDataLength(resp);
+  if (moreLen === null) return resp;
+
+  const combinedPayload = [...payloadOf(resp)];
+  let guard = 0;
+  while (moreLen !== null && guard < 4) {
+    guard += 1;
+    const next = await channel.transceive([0x00, 0xc0, 0x00, 0x00, moreLen]);
+    combinedPayload.push(...payloadOf(next));
+    resp = next;
+    moreLen = getIsoMoreDataLength(next);
+  }
+  const sw = resp.length >= 2 ? resp.slice(resp.length - 2) : [];
+  return [...combinedPayload, ...sw];
 }
 
 function extractValid16DigitCardNumber(hexCandidate: string): string {
@@ -239,6 +329,7 @@ async function selectAid(
 }
 
 export function sanitizeEmoneyReadResult(card: EmoneyCardReadResult): EmoneyCardReadResult {
+  const cleanHistory = normalizeChipHistory(card.recentTransactions || []);
   if (
     card.balanceKnown &&
     (!Number.isFinite(card.balance) ||
@@ -249,10 +340,14 @@ export function sanitizeEmoneyReadResult(card: EmoneyCardReadResult): EmoneyCard
       ...card,
       balance: 0,
       balanceKnown: false,
+      recentTransactions: cleanHistory,
       debugLog: `${card.debugLog}\nBalance outside plausible limit: ${card.balance}`,
     };
   }
-  return card;
+  return {
+    ...card,
+    recentTransactions: cleanHistory,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -322,6 +417,56 @@ async function tryParseMandiri(
     }
   }
 
+  // Optional read-only chip log (up to 10 entries; never fails valid card balance if tag moves)
+  const history: EmoneyChipTransaction[] = [];
+  try {
+    let rawHex = '';
+    for (let i = 0; i < 10; i += 1) {
+      const resp = await transceiveHistoryBestEffort(channel, [0x00, 0xd1, i, 0x00, 0x00]);
+      if (!isIsoSuccess(resp)) break;
+      const data = payloadOf(resp);
+      if (data.length === 0 || data.every((b) => b === 0)) break;
+      rawHex += bytesToHex(data);
+    }
+    if (rawHex.length > 0 && rawHex.length % 48 === 0) {
+      for (let j = 0; j < rawHex.length; j += 48) {
+        const rec = rawHex.slice(j, j + 48);
+        const dd = parseInt(rec.slice(0, 2), 10);
+        const mm = parseInt(rec.slice(2, 4), 10);
+        const yy = parseInt(rec.slice(4, 6), 10) + 2000;
+        const hh = parseInt(rec.slice(6, 8), 10);
+        const min = parseInt(rec.slice(8, 10), 10);
+        const ss = parseInt(rec.slice(10, 12), 10);
+        if (
+          mm < 1 || mm > 12 || dd < 1 || dd > 31 ||
+          hh < 0 || hh > 23 || min < 0 || min > 59 || ss < 0 || ss > 59
+        ) {
+          continue;
+        }
+        const utcMs = Date.UTC(yy, mm - 1, dd, hh - 7, min, ss);
+        const typeInt = parseInt(rec.slice(28, 32), 10) || 0;
+        const amtBytes = hexToBytes(rec.slice(32, 40));
+        const amount = amtBytes.length === 4 ? readUint32LE(amtBytes, 0) : 0;
+        const termBytes = hexToBytes(rec.slice(14, 28));
+        const termAscii = termBytes
+          .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ''))
+          .join('')
+          .trim();
+        if (isPlausibleChipTx(utcMs, amount)) {
+          history.push({
+            date: formatWibDateTime(utcMs),
+            timestampMs: utcMs,
+            amount,
+            type: typeInt === 100 ? 'Top Up' : 'Payment',
+            location: termAscii.length >= 3 ? termAscii : undefined,
+          });
+        }
+      }
+    }
+  } catch (err: any) {
+    logs.push(`Mandiri Hist ERR: ${err?.message || 'err'}`);
+  }
+
   return {
     issuer: 'mandiri',
     cardName: 'Mandiri e-Money',
@@ -330,6 +475,7 @@ async function tryParseMandiri(
     uid,
     balance: balance ?? 0,
     balanceKnown: balance !== null,
+    recentTransactions: normalizeChipHistory(history),
     debugLog: logs.join('\n'),
   };
 }
@@ -387,6 +533,37 @@ async function tryParseTapCash(
     if (err instanceof NfcTransportError) throw err;
   }
 
+  // Optional read-only chip log (CEPAS 16-byte records with signed 24-bit amount; up to 10 entries)
+  const history: EmoneyChipTransaction[] = [];
+  try {
+    const EPOCH_1995_WIB_UTC_MS = Date.UTC(1995, 0, 1, -7, 0, 0);
+    for (let i = 0; i <= MAX_CHIP_HISTORY_ENTRIES; i += 1) {
+      const resp = await transceiveHistoryBestEffort(channel, [
+        0x90, 0x32, 0x01, 0x00, 0x01, i, 0x00,
+      ]);
+      const data = payloadOf(resp);
+      if (!isIsoSuccess(resp) || data.length < 16) {
+        if (i === 0) continue; // Some TapCash applets index records starting at 1
+        break;
+      }
+      // Bytes 1..3 are signed 24-bit big-endian two's complement (negative = debit/payment, positive = top-up/credit)
+      const signedAmount = readInt24BE(data, 1);
+      const absAmount = Math.abs(signedAmount);
+      const secs = readUint32BE(data, 4);
+      const utcMs = EPOCH_1995_WIB_UTC_MS + secs * 1000;
+      if (isPlausibleChipTx(utcMs, absAmount)) {
+        history.push({
+          date: formatWibDateTime(utcMs),
+          timestampMs: utcMs,
+          amount: absAmount,
+          type: signedAmount > 0 ? 'Top Up' : 'Payment',
+        });
+      }
+    }
+  } catch (err: any) {
+    logs.push(`TapCash Hist ERR: ${err?.message || 'err'}`);
+  }
+
   return {
     issuer: 'tapcash',
     cardName: 'BNI TapCash',
@@ -395,6 +572,7 @@ async function tryParseTapCash(
     uid,
     balance: balance ?? 0,
     balanceKnown: balance !== null,
+    recentTransactions: normalizeChipHistory(history),
     debugLog: logs.join('\n'),
   };
 }
@@ -454,11 +632,64 @@ async function tryParseBrizzi(
       uid,
       balance: 0,
       balanceKnown: false,
+      recentTransactions: [],
       debugLog: logs.join('\n'),
     };
   }
 
   const balance = readUint32LE(respBal, 0);
+  const history: EmoneyChipTransaction[] = [];
+  try {
+    const logStart = await channel.transceive([
+      0x90, 0xbb, 0x00, 0x00, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    let rawHex = '';
+    if (isDesfireSuccess(logStart) || hasStatusWord(logStart, 0x91, 0xaf)) {
+      rawHex += bytesToHex(payloadOf(logStart));
+      let more = hasStatusWord(logStart, 0x91, 0xaf);
+      let guard = 0;
+      while (more && guard < 12) {
+        guard += 1;
+        const next = await channel.transceive([0x90, 0xaf, 0x00, 0x00, 0x00]);
+        if (next.length >= 2 && (next[next.length - 2] & 0xff) === 0x91) {
+          more = hasStatusWord(next, 0x91, 0xaf);
+          rawHex += bytesToHex(payloadOf(next));
+        } else {
+          break;
+        }
+      }
+    }
+    if (rawHex.length > 0 && rawHex.length % 64 === 0) {
+      for (let i = 0; i < rawHex.length; i += 64) {
+        const rec = rawHex.slice(i, i + 64);
+        const hh = parseInt(rec.slice(32, 34), 16);
+        const min = parseInt(rec.slice(34, 36), 16);
+        const ss = parseInt(rec.slice(36, 38), 16);
+        const dd = parseInt(rec.slice(38, 40), 16);
+        const mm = parseInt(rec.slice(40, 42), 16);
+        const yy = parseInt(rec.slice(42, 44), 16) + 2000;
+        const typeHex = rec.slice(44, 46).toUpperCase();
+        const amtBytes = hexToBytes(rec.slice(46, 52));
+        const amount = amtBytes.length === 3 ? readUint24LE(amtBytes, 0) : 0;
+        if (
+          mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 &&
+          hh >= 0 && hh <= 23 && min >= 0 && min <= 59 && ss >= 0 && ss <= 59
+        ) {
+          const utcMs = Date.UTC(yy, mm - 1, dd, hh - 7, min, ss);
+          if (isPlausibleChipTx(utcMs, amount)) {
+            history.push({
+              date: formatWibDateTime(utcMs),
+              timestampMs: utcMs,
+              amount,
+              type: typeHex === 'EC' || typeHex === 'ED' ? 'Top Up' : 'Payment',
+            });
+          }
+        }
+      }
+    }
+  } catch (err: any) {
+    logs.push(`BRIZZI Hist ERR: ${err?.message || 'err'}`);
+  }
 
   return {
     issuer: 'brizzi',
@@ -468,6 +699,7 @@ async function tryParseBrizzi(
     uid,
     balance,
     balanceKnown: true,
+    recentTransactions: normalizeChipHistory(history),
     debugLog: logs.join('\n'),
   };
 }
@@ -514,6 +746,49 @@ async function tryParseFlazz(
         const balanceKnown = respBal.length >= 5 && isIsoSuccess(respBal);
         const balance = balanceKnown ? readUint24BE(respBal, 1) : 0;
 
+        const history: EmoneyChipTransaction[] = [];
+        if (balanceKnown) {
+          try {
+            await channel.transceive([0x00, 0x00, 0x40, 0x0b, 0x00, 0x00, 0x04, 0x02, 0x00, 0x00]);
+            const rawLogs: number[][] = [];
+            for (const sfi of [0x84, 0x85]) {
+              for (let i = 0; i < 6; i += 1) {
+                const resp = await transceiveHistoryBestEffort(channel, [
+                  0x00, 0xb0, sfi, (i * 15) & 0xff, 0x3c,
+                ]);
+                if (isIsoSuccess(resp) && resp.length >= 62) {
+                  rawLogs.push(payloadOf(resp));
+                } else {
+                  break;
+                }
+              }
+            }
+            for (const rec of rawLogs) {
+              if (rec.length < 60) continue;
+              const typeInt = ((rec[0] & 0xff) << 8) | (rec[1] & 0xff);
+              const amount = readUint24BE(rec, 6);
+              const timeSecs = readUint32BE(rec, 38);
+              const utcMs = timeSecs * 1000;
+              const locAscii = rec
+                .slice(30, 38)
+                .map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ''))
+                .join('')
+                .trim();
+              if (isPlausibleChipTx(utcMs, amount)) {
+                history.push({
+                  date: formatWibDateTime(utcMs),
+                  timestampMs: utcMs,
+                  amount,
+                  type: typeInt === 1024 ? 'Payment' : 'Top Up',
+                  location: locAscii.length >= 2 ? locAscii : undefined,
+                });
+              }
+            }
+          } catch (err: any) {
+            logs.push(`Flazz Hist ERR: ${err?.message || 'err'}`);
+          }
+        }
+
         return {
           issuer: 'flazz',
           cardName: isGen2 ? 'BCA Flazz Gen 2' : 'BCA Flazz Gen 1',
@@ -522,6 +797,7 @@ async function tryParseFlazz(
           uid,
           balance,
           balanceKnown,
+          recentTransactions: normalizeChipHistory(history),
           debugLog: logs.join('\n'),
         };
       }
@@ -536,6 +812,7 @@ async function tryParseFlazz(
       uid,
       balance: 0,
       balanceKnown: false,
+      recentTransactions: [],
       debugLog: logs.join('\n'),
     };
   }
@@ -550,6 +827,7 @@ async function tryParseFlazz(
       uid,
       balance: 0,
       balanceKnown: false,
+      recentTransactions: [],
       debugLog: logs.join('\n'),
     };
   }
@@ -597,6 +875,7 @@ async function tryParseJakCard(
     uid,
     balance: balance ?? 0,
     balanceKnown: balance !== null,
+    recentTransactions: [],
     debugLog: logs.join('\n'),
   };
 }

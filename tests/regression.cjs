@@ -3143,7 +3143,49 @@ async function main() {
       (err) => err && err.name === 'NfcTransportError'
     );
 
-    // 8. Sanity check rejects implausible garbage balance (> Rp 20M)
+    // 8. Sanity check rejects implausible garbage balance (> Rp 20M) and signed-24-bit TapCash history decodes accurately
+    assert.strictEqual(nfcMod.readInt24BE([0xff, 0xd8, 0xf0], 0), -10000);
+    assert.strictEqual(nfcMod.readInt24BE([0xff, 0xec, 0x78], 0), -5000);
+    assert.strictEqual(nfcMod.readInt24BE([0xff, 0xf4, 0x48], 0), -3000);
+    assert.strictEqual(nfcMod.readInt24BE([0x00, 0x7e, 0xf6], 0), 32502);
+
+    const epoch1995Wib = Date.UTC(1995, 0, 1, -7, 0, 0);
+    const makeTapHistRec = (signedAmt, utcMs) => {
+      const u24 = signedAmt < 0 ? signedAmt + 0x1000000 : signedAmt;
+      const secs = Math.floor((utcMs - epoch1995Wib) / 1000);
+      return (
+        '01' +
+        u24.toString(16).padStart(6, '0').toUpperCase() +
+        secs.toString(16).padStart(8, '0').toUpperCase() +
+        '00'.repeat(8) +
+        '9000'
+      );
+    };
+    const tapHistRes = await nfcMod.parseEmoneyCardChannel(
+      {
+        transceive: async (cmd) => {
+          const hex = nfcMod.bytesToHex(cmd);
+          if (hex === '00A4040008A000424E49100001') return [0x90, 0x00];
+          if (hex === '00A4040008A000424E49999999') return [0x90, 0x00];
+          if (hex === '9032030000') return nfcMod.hexToBytes('0000' + '006978' + '000000' + '7546118900421234' + '9000'); // Rp 27,000
+          if (hex === '90320100010100') return nfcMod.hexToBytes(makeTapHistRec(-10000, Date.UTC(2026, 11, 29, 0, 0, 0)));
+          if (hex === '90320100010200') return nfcMod.hexToBytes(makeTapHistRec(-5000, Date.UTC(2026, 11, 29, 4, 50, 0)));
+          if (hex === '90320100010300') return nfcMod.hexToBytes(makeTapHistRec(32502, Date.UTC(2026, 11, 29, 3, 45, 0)));
+          if (hex === '90320100010400') return nfcMod.hexToBytes(makeTapHistRec(-3000, Date.UTC(2026, 11, 29, 10, 34, 0)));
+          return [0x6a, 0x82];
+        },
+      },
+      '04998879'
+    );
+    assert(tapHistRes.card && tapHistRes.card.balance === 27000);
+    assert.strictEqual(tapHistRes.card.recentTransactions.length, 4);
+    assert.strictEqual(tapHistRes.card.recentTransactions[0].amount, 3000, 'Newest tx must be sorted first');
+    assert.strictEqual(tapHistRes.card.recentTransactions[0].type, 'Payment');
+    assert.strictEqual(tapHistRes.card.recentTransactions[1].amount, 5000);
+    assert.strictEqual(tapHistRes.card.recentTransactions[2].amount, 32502);
+    assert.strictEqual(tapHistRes.card.recentTransactions[2].type, 'Top Up', 'Positive signed24 must decode as Top Up');
+    assert.strictEqual(tapHistRes.card.recentTransactions[3].amount, 10000);
+
     const crazy = nfcMod.sanitizeEmoneyReadResult({
       issuer: 'brizzi',
       cardName: 'BRI BRIZZI',
@@ -3152,16 +3194,21 @@ async function main() {
       uid: 'AA',
       balance: 1_354_956_800,
       balanceKnown: true,
+      recentTransactions: [
+        { date: 'bad', timestampMs: Date.UTC(1999, 0, 1), amount: 5000, type: 'Payment' },
+        { date: 'overflow', timestampMs: Date.UTC(2026, 5, 1), amount: 16_772_216, type: 'Payment' },
+      ],
       debugLog: '',
     });
     assert.strictEqual(crazy.balanceKnown, false);
     assert.strictEqual(crazy.balance, 0);
+    assert.strictEqual(crazy.recentTransactions.length, 0, 'Garbage year and >10M overflow tx must be filtered out');
 
-    // 9. Android Reader Mode, TapCash AIDs in app.json, standalone balance-only isolation & Option A card rendering
+    // 9. Android Reader Mode, TapCash AIDs in app.json, standalone isolation & Option A card rendering with collapsed history
     const nfcSrc = readRepo('src/services/nfcEmoneyService.ts');
     assert(nfcSrc.includes('isReaderModeEnabled: true'), 'Android NFC scan must enable Reader Mode with SKIP_NDEF_CHECK');
     assert(nfcSrc.includes('ANDROID_READER_MODE_FLAGS'), 'Android NFC scan must pass FLAG_READER_SKIP_NDEF_CHECK');
-    assert(!nfcSrc.includes('recentTransactions'), 'NFC service must stay balance-only without inaccurate chip history');
+    assert(nfcSrc.includes('readInt24BE'), 'TapCash log parser must decode signed 24-bit integers');
     const appJson = JSON.parse(readRepo('app.json'));
     const nfcPlugin = appJson.expo.plugins.find((p) => Array.isArray(p) && p[0] === 'react-native-nfc-manager');
     assert(nfcPlugin && nfcPlugin[1].selectIdentifiers.includes('A000424E49100001'), 'app.json must list BNI TapCash DF AID');
@@ -3170,7 +3217,7 @@ async function main() {
     const nfcModalSrc = readRepo('src/components/modals/NfcEmoneyModal.tsx');
     assert(!nfcModalSrc.includes('services/database'), 'NfcEmoneyModal must stay standalone without mutating DB');
     assert(nfcModalSrc.includes('Read-only check'), 'NfcEmoneyModal must clarify read-only behavior');
-    assert(!nfcModalSrc.includes('Recent Card Activity'), 'NfcEmoneyModal must not render chip activity history');
+    assert(nfcModalSrc.includes('useState<boolean>(false)'), 'NfcEmoneyModal Card History must stay collapsed by default');
     assert(nfcModalSrc.includes('CardBrandArtwork'), 'NfcEmoneyModal must render authentic CardBrandArtwork with exact pixel dimensions');
     assert(!nfcModalSrc.includes('width="100%"'), 'NfcEmoneyModal must avoid percentage SVG width clipping on Android');
 
