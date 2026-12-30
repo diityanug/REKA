@@ -362,15 +362,11 @@ export const DepositActionModal: React.FC<DepositActionModalProps> = ({
 
   const heroMetaText = isDisburse
     ? isEarlyBreak
-      ? `Total to account · Early break (${currentMetrics.remainingDays}d left)`
-      : 'Total to account'
+      ? `Early break · ${currentMetrics.remainingDays}d left`
+      : 'Total payout'
     : rolloverType === 'aro_plus'
-      ? netInterest > 0 && !privacyMode
-        ? `New principal · +${formatCurrency(netInterest, 'IDR', false)} compounded`
-        : 'New principal'
-      : netInterest > 0 && !privacyMode
-        ? `Principal stays · +${formatCurrency(netInterest, 'IDR', false)} to account`
-        : 'Principal renews as-is';
+      ? 'New principal'
+      : 'Renew principal';
 
   const formattedCtaIcon = isDisburse ? (
     <ArrowDownLeft size={17} color={Palette.white} strokeWidth={2.3} />
@@ -448,26 +444,22 @@ export const DepositActionModal: React.FC<DepositActionModalProps> = ({
             </Text>
           </View>
 
-          {/* Subtle Early-Break Strip (borderless warm tint) */}
-          {isEarlyBreak ? (
+          {/* Subtle Early-Break Strip */}
+          {isEarlyBreak && netInterest > 0 ? (
             <View style={styles.earlyStrip}>
               <AlertCircle size={14} color={Palette.accentAmber} strokeWidth={2.1} />
               <View style={styles.earlyStripBody}>
-                <Text style={styles.earlyStripText}>
-                  Forfeited interest on early break? Set net interest to Rp 0 below.
-                </Text>
-                {netInterest > 0 ? (
-                  <TouchableOpacity
-                    onPress={() => {
-                      AppHaptics.selection();
-                      setNetInterest(0);
-                    }}
-                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 8 }}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={styles.earlyResetLink}>Set interest to Rp 0</Text>
-                  </TouchableOpacity>
-                ) : null}
+                <Text style={styles.earlyStripText}>Early break penalty?</Text>
+                <TouchableOpacity
+                  onPress={() => {
+                    AppHaptics.selection();
+                    setNetInterest(0);
+                  }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 8 }}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.earlyResetLink}>Set interest Rp 0</Text>
+                </TouchableOpacity>
               </View>
             </View>
           ) : null}
@@ -489,7 +481,6 @@ export const DepositActionModal: React.FC<DepositActionModalProps> = ({
                 >
                   <View style={styles.kvLeft}>
                     <Text style={styles.kvLabel}>Principal Returned</Text>
-                    <Text style={styles.kvSub}>Transfer · neutral cashflow</Text>
                   </View>
                   <View style={styles.kvRight}>
                     <Text style={styles.kvValue} numberOfLines={1}>
@@ -514,7 +505,6 @@ export const DepositActionModal: React.FC<DepositActionModalProps> = ({
                 >
                   <View style={styles.kvLeft}>
                     <Text style={styles.kvLabel}>Net Interest</Text>
-                    <Text style={styles.kvSub}>Logged as Income (Interest)</Text>
                   </View>
                   <View style={styles.kvRight}>
                     <Text
@@ -614,11 +604,6 @@ export const DepositActionModal: React.FC<DepositActionModalProps> = ({
                 >
                   <View style={styles.kvLeft}>
                     <Text style={styles.kvLabel}>Cycle Net Interest</Text>
-                    <Text style={styles.kvSub}>
-                      {rolloverType === 'aro_plus'
-                        ? 'Compounded into principal'
-                        : 'Paid as Income (Interest)'}
-                    </Text>
                   </View>
                   <View style={styles.kvRight}>
                     <Text

@@ -1,18 +1,19 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
   Easing,
+  LayoutChangeEvent,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import {
   AlertCircle,
   Check,
@@ -42,6 +43,7 @@ import { FontFamily, Palette, Typography } from '../../theme/tokens';
 import { formatCurrency } from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { BottomSheetModal } from '../BottomSheetModal';
+import { CardBrandArtwork } from '../CardBrandArtwork';
 import { CardBrandLogo } from '../CardBrandLogo';
 import { ContactlessCardIcon } from '../icons/ContactlessCardIcon';
 
@@ -62,6 +64,9 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
   onClose,
 }) => {
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const svgInstanceId = useId();
+  const [measuredWidth, setMeasuredWidth] = useState<number>(0);
   const [phase, setPhase] = useState<ModalPhase>('scanning');
   const [cardResult, setCardResult] = useState<EmoneyCardReadResult | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -228,13 +233,29 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
     copyTimerRef.current = setTimeout(() => setCopiedKey(null), 1800);
   }, []);
 
+  const handleResultLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = Math.round(e.nativeEvent.layout.width);
+    if (w > 0) {
+      setMeasuredWidth((prev) => (prev === w ? prev : w));
+    }
+  }, []);
+
   const skinKey = (cardResult?.skinId || '') as CardSkinId;
   const resolvedSkin: CardSkinConfig =
     (skinKey && CARD_SKIN_REGISTRY[skinKey]) || CARD_SKIN_REGISTRY.mandiri_emoney;
+  const safeSvgId = `nfc_${resolvedSkin.id}_${svgInstanceId}`.replace(/[^a-zA-Z0-9_]/g, '_');
+
+  // Exact pixel dimensions (ISO/IEC 7810 ID-1 1.586:1 landscape) so Android react-native-svg
+  // fills 100% of the card shell cleanly without percentage-padding clipping.
+  const availableCardWidth = measuredWidth > 0 ? measuredWidth : Math.max(240, windowWidth - 40);
+  const cardWidth = Math.max(220, Math.min(availableCardWidth, 316));
+  const cardHeight = Math.round(cardWidth / 1.586);
+  const hasBuiltInCenterLogo = resolvedSkin.id === 'bni_tapcash';
 
   const formattedCardNumber = cardResult?.cardNumber
     ? formatEmoneyCardNumber(cardResult.cardNumber)
     : '';
+  const copyTargetValue = cardResult?.cardNumber || cardResult?.uid || '';
 
   const ringScale = pulseAnim.interpolate({
     inputRange: [0, 1],
@@ -268,7 +289,7 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
       </View>
 
       <ScrollView
-        style={styles.scroll}
+        style={{ maxHeight: Math.round(windowHeight * 0.82) }}
         contentContainerStyle={[
           styles.body,
           { paddingBottom: Math.max(insets.bottom, 16) + 12 },
@@ -294,10 +315,10 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
             </View>
             <Text style={styles.stateTitle}>Ready to Scan</Text>
             <Text style={styles.stateSubtitle}>
-              Hold your e-money card flat against the back of your phone for 1–2 seconds.
+              Hold card behind your phone
             </Text>
             <Text style={styles.supportedList}>
-              Mandiri e-Money · BCA Flazz · BNI TapCash · BRI BRIZZI · JakCard
+              e-Money · Flazz · TapCash · BRIZZI · JakCard
             </Text>
             <TouchableOpacity
               style={styles.secondaryFullBtn}
@@ -422,175 +443,145 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
         )}
 
         {phase === 'result' && cardResult && (
-          <View style={styles.resultWrap}>
-            {/* Authentic E-Money Card Surface */}
+          <View style={styles.resultWrap} onLayout={handleResultLayout}>
+            {/* 1. Authentic Physical Card Visual (ISO ID-1 1.586:1, exact pixel artwork) */}
             <View
               style={[
-                styles.cardSurface,
-                { borderColor: resolvedSkin.borderColor },
+                styles.cardShadowWrap,
+                { width: cardWidth, height: cardHeight },
               ]}
             >
-              <Svg
-                style={StyleSheet.absoluteFill}
-                width="100%"
-                height="100%"
-                preserveAspectRatio="none"
-                viewBox="0 0 100 100"
+              <View
+                style={[
+                  styles.cardShell,
+                  {
+                    width: cardWidth,
+                    height: cardHeight,
+                    borderColor: resolvedSkin.borderColor,
+                    backgroundColor: resolvedSkin.gradient[1],
+                  },
+                ]}
               >
-                <Defs>
-                  <LinearGradient id="nfcCardGrad" x1="0" y1="0" x2="1" y2="1">
-                    <Stop offset="0%" stopColor={resolvedSkin.gradient[0]} />
-                    <Stop offset="52%" stopColor={resolvedSkin.gradient[1]} />
-                    <Stop offset="100%" stopColor={resolvedSkin.gradient[2]} />
-                  </LinearGradient>
-                </Defs>
-                <Rect x="0" y="0" width="100" height="100" fill="url(#nfcCardGrad)" />
-              </Svg>
-
-              <View style={styles.cardTopRow}>
-                <CardBrandLogo skin={resolvedSkin} variant="compact" />
-                <ContactlessCardIcon
-                  size={18}
-                  color={resolvedSkin.secondaryText}
+                <CardBrandArtwork
+                  skin={resolvedSkin}
+                  width={cardWidth}
+                  height={cardHeight}
+                  svgId={safeSvgId}
                 />
-              </View>
 
-              <View style={styles.cardBalanceBlock}>
-                <Text
-                  style={[
-                    styles.cardBalanceLabel,
-                    { color: resolvedSkin.secondaryText },
-                  ]}
-                >
-                  {cardResult.balanceKnown ? 'Card Balance' : cardResult.cardName}
-                </Text>
+                <View style={styles.cardOverlay}>
+                  <View style={styles.cardTopRow}>
+                    <View style={styles.cardBrandSlot}>
+                      {!hasBuiltInCenterLogo ? (
+                        <CardBrandLogo skin={resolvedSkin} variant="landscape" />
+                      ) : null}
+                    </View>
+                    <View style={styles.cardContactlessBadge}>
+                      <ContactlessCardIcon
+                        size={17}
+                        color={resolvedSkin.primaryText}
+                      />
+                    </View>
+                  </View>
+
+                  {!hasBuiltInCenterLogo ? (
+                    <View style={styles.cardFooterRow}>
+                      <Text
+                        style={[
+                          styles.cardIssuerFoot,
+                          { color: resolvedSkin.secondaryText },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {resolvedSkin.issuerTag || 'E-Money'}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </View>
+            </View>
+
+            {/* 2. Unified Warm-White Hero Balance & Card Details */}
+            <View style={styles.summaryCard}>
+              <View style={styles.balanceHero}>
+                <Text style={styles.balanceEyebrow}>Card Balance</Text>
                 {cardResult.balanceKnown ? (
                   <Text
-                    style={[
-                      styles.cardBalanceValue,
-                      { color: resolvedSkin.primaryText },
-                    ]}
+                    style={styles.balanceHeroValue}
                     numberOfLines={1}
                     adjustsFontSizeToFit
+                    minimumFontScale={0.62}
                   >
                     {formatCurrency(cardResult.balance, 'IDR')}
                   </Text>
                 ) : (
-                  <Text
-                    style={[
-                      styles.cardProtectedValue,
-                      { color: resolvedSkin.primaryText },
-                    ]}
-                  >
-                    Balance Protected on Chip
-                  </Text>
+                  <>
+                    <Text style={styles.balanceProtectedTitle}>
+                      Balance Protected
+                    </Text>
+                    <Text style={styles.balanceProtectedHint}>
+                      Encrypted on this card chip.
+                    </Text>
+                  </>
                 )}
               </View>
 
-              <View style={styles.cardBottomRow}>
-                <View style={styles.cardNumberCol}>
-                  <Text
-                    style={[
-                      styles.cardNumberLabel,
-                      { color: resolvedSkin.secondaryText },
-                    ]}
-                  >
-                    {formattedCardNumber ? cardResult.cardName : 'Chip UID'}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.cardNumberText,
-                      { color: resolvedSkin.primaryText },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {formattedCardNumber || cardResult.uid || 'Read-only card'}
+              <View style={styles.summaryDivider} />
+
+              <View style={styles.detailRows}>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Card</Text>
+                  <Text style={styles.detailValue} numberOfLines={1}>
+                    {cardResult.cardName}
                   </Text>
                 </View>
 
-                {formattedCardNumber || cardResult.uid ? (
-                  <TouchableOpacity
-                    style={[
-                      styles.copyChipBtn,
-                      {
-                        backgroundColor: resolvedSkin.isDarkBackground
-                          ? 'rgba(255,255,255,0.16)'
-                          : 'rgba(20,16,2,0.10)',
-                      },
-                    ]}
-                    onPress={() =>
-                      handleCopy(
-                        cardResult.cardNumber || cardResult.uid,
-                        'card'
-                      )
-                    }
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel="Copy card number"
-                  >
-                    {copiedKey === 'card' ? (
-                      <Check size={13} color={resolvedSkin.primaryText} />
-                    ) : (
-                      <Copy size={13} color={resolvedSkin.primaryText} />
-                    )}
-                    <Text
+                {copyTargetValue ? (
+                  <View style={styles.detailNumberRow}>
+                    <View style={styles.detailNumberCol}>
+                      <Text style={styles.detailLabel}>
+                        {formattedCardNumber ? 'Card Number' : 'Chip UID'}
+                      </Text>
+                      <Text
+                        style={styles.detailMonoValue}
+                        numberOfLines={1}
+                        selectable
+                      >
+                        {formattedCardNumber || cardResult.uid}
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
                       style={[
-                        styles.copyChipText,
-                        { color: resolvedSkin.primaryText },
+                        styles.copyBtn,
+                        copiedKey === 'card' && styles.copyBtnCopied,
                       ]}
+                      onPress={() => handleCopy(copyTargetValue, 'card')}
+                      activeOpacity={0.75}
+                      accessibilityRole="button"
+                      accessibilityLabel="Copy card number"
                     >
-                      {copiedKey === 'card' ? 'Copied' : 'Copy'}
-                    </Text>
-                  </TouchableOpacity>
+                      {copiedKey === 'card' ? (
+                        <Check size={13} color={Palette.accentTeal} />
+                      ) : (
+                        <Copy size={13} color={Palette.ink} />
+                      )}
+                      <Text
+                        style={[
+                          styles.copyBtnText,
+                          copiedKey === 'card' && styles.copyBtnTextCopied,
+                        ]}
+                      >
+                        {copiedKey === 'card' ? 'Copied' : 'Copy'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 ) : null}
               </View>
             </View>
 
-            {!cardResult.balanceKnown && (
-              <Text style={styles.protectedHint}>
-                Card recognized, but this card generation encrypts its balance on the chip.
-              </Text>
-            )}
-
-            {/* Optional Read-Only Chip History */}
-            {cardResult.recentTransactions.length > 0 && (
-              <View style={styles.historySection}>
-                <Text style={styles.historyHeading}>Recent Card Activity</Text>
-                <View style={styles.historyList}>
-                  {cardResult.recentTransactions.map((item, idx) => {
-                    const isTopUp = item.type === 'Top Up';
-                    const isLast = idx === cardResult.recentTransactions.length - 1;
-                    return (
-                      <View
-                        key={`${item.date}_${item.amount}_${idx}`}
-                        style={[styles.historyRow, !isLast && styles.historyRowBorder]}
-                      >
-                        <View style={styles.historyLeft}>
-                          <Text style={styles.historyTitle} numberOfLines={1}>
-                            {item.location || item.type}
-                          </Text>
-                          <Text style={styles.historyDate} numberOfLines={1}>
-                            {item.date}
-                          </Text>
-                        </View>
-                        <Text
-                          style={[
-                            styles.historyAmount,
-                            { color: isTopUp ? Palette.accentTeal : Palette.ink },
-                          ]}
-                        >
-                          {isTopUp ? '+' : '−'}
-                          {formatCurrency(item.amount, 'IDR')}
-                        </Text>
-                      </View>
-                    );
-                  })}
-                </View>
-              </View>
-            )}
-
             <Text style={styles.readOnlyFootnote}>
-              Read-only check — your REKA accounts and history are not changed.
+              Read-only check
             </Text>
 
             {__DEV__ && debugLog ? (
@@ -685,9 +676,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  scroll: {
-    maxHeight: 540,
-  },
   body: {
     paddingHorizontal: 20,
     paddingTop: 6,
@@ -754,139 +742,179 @@ const styles = StyleSheet.create({
     marginBottom: 22,
   },
   resultWrap: {
-    paddingTop: 4,
+    paddingTop: 6,
   },
-  cardSurface: {
-    borderRadius: 20,
-    overflow: 'hidden',
-    padding: 20,
-    borderWidth: 1,
-    minHeight: 176,
-    justifyContent: 'space-between',
+  cardShadowWrap: {
+    alignSelf: 'center',
+    borderRadius: 18,
     marginBottom: 14,
+    shadowColor: '#12100E',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 14,
+    elevation: 5,
+  },
+  cardShell: {
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+  },
+  cardOverlay: {
+    flex: 1,
+    paddingHorizontal: 18,
+    paddingVertical: 15,
+    justifyContent: 'space-between',
   },
   cardTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  cardBalanceBlock: {
-    marginVertical: 14,
+  cardBrandSlot: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'flex-start',
   },
-  cardBalanceLabel: {
-    fontFamily: FontFamily.sans,
-    fontWeight: '500',
-    fontSize: 12,
-    marginBottom: 4,
+  cardContactlessBadge: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(15,23,42,0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  cardBalanceValue: {
-    fontFamily: FontFamily.mono,
-    fontWeight: '700',
-    fontSize: 28,
-    letterSpacing: -0.6,
-  },
-  cardProtectedValue: {
-    fontFamily: FontFamily.sans,
-    fontWeight: '600',
-    fontSize: 18,
-  },
-  cardBottomRow: {
+  cardFooterRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-between',
-    gap: 10,
   },
-  cardNumberCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  cardNumberLabel: {
+  cardIssuerFoot: {
     fontFamily: FontFamily.sans,
-    fontWeight: '400',
-    fontSize: 11,
-    marginBottom: 2,
-  },
-  cardNumberText: {
-    fontFamily: FontFamily.mono,
-    fontWeight: '500',
-    fontSize: 13,
+    fontWeight: '600',
+    fontSize: 11.5,
     letterSpacing: 0.4,
+    textTransform: 'uppercase',
   },
-  copyChipBtn: {
-    flexDirection: 'row',
+  summaryCard: {
+    borderRadius: 18,
+    backgroundColor: Palette.white,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+    marginBottom: 12,
+    overflow: 'hidden',
+  },
+  balanceHero: {
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 10,
-    height: 30,
-    minWidth: 74,
-    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 16,
   },
-  copyChipText: {
+  balanceEyebrow: {
     fontFamily: FontFamily.sans,
-    fontWeight: '500',
-    fontSize: 12,
+    fontWeight: '600',
+    fontSize: 11,
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    color: Palette.muted,
+    marginBottom: 6,
   },
-  protectedHint: {
+  balanceHeroValue: {
+    fontFamily: FontFamily.mono,
+    fontWeight: '700',
+    fontSize: 32,
+    letterSpacing: -0.8,
+    color: Palette.ink,
+    includeFontPadding: false,
+  },
+  balanceProtectedTitle: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '600',
+    fontSize: 17,
+    color: Palette.ink,
+    textAlign: 'center',
+  },
+  balanceProtectedHint: {
     fontFamily: FontFamily.sans,
     fontWeight: '400',
     fontSize: 12.5,
     lineHeight: 18,
     color: Palette.muted,
-    marginBottom: 12,
+    textAlign: 'center',
+    marginTop: 4,
+    maxWidth: 280,
   },
-  historySection: {
-    marginTop: 2,
-    marginBottom: 12,
+  summaryDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairlineSoft,
+    marginHorizontal: 16,
   },
-  historyHeading: {
-    fontFamily: FontFamily.sans,
-    fontWeight: '600',
-    fontSize: 12,
-    color: Palette.muted,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    marginBottom: 8,
+  detailRows: {
+    paddingHorizontal: 16,
+    paddingVertical: 13,
+    gap: 11,
   },
-  historyList: {
-    borderRadius: 14,
-    backgroundColor: Palette.white,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    paddingHorizontal: 14,
-  },
-  historyRow: {
+  detailRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 11,
     gap: 12,
   },
-  historyRowBorder: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairlineSoft,
+  detailNumberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
   },
-  historyLeft: {
+  detailNumberCol: {
     flex: 1,
     minWidth: 0,
   },
-  historyTitle: {
+  detailLabel: {
     fontFamily: FontFamily.sans,
     fontWeight: '500',
+    fontSize: 12.5,
+    color: Palette.muted,
+  },
+  detailValue: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '600',
     fontSize: 13.5,
     color: Palette.ink,
+    flexShrink: 1,
+    textAlign: 'right',
   },
-  historyDate: {
-    fontFamily: FontFamily.sans,
-    fontWeight: '400',
-    fontSize: 11.5,
-    color: Palette.muted,
-    marginTop: 2,
-  },
-  historyAmount: {
+  detailMonoValue: {
     fontFamily: FontFamily.mono,
     fontWeight: '600',
-    fontSize: 13,
+    fontSize: 13.5,
+    letterSpacing: 0.35,
+    color: Palette.ink,
+    marginTop: 2,
+  },
+  copyBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    width: 78,
+    height: 30,
+    borderRadius: 999,
+    backgroundColor: Palette.surfaceSoft,
+    borderWidth: 1,
+    borderColor: Palette.hairline,
+  },
+  copyBtnCopied: {
+    backgroundColor: Palette.tintIncome,
+    borderColor: 'rgba(20,89,74,0.22)',
+  },
+  copyBtnText: {
+    fontFamily: FontFamily.sans,
+    fontWeight: '600',
+    fontSize: 12,
+    color: Palette.ink,
+  },
+  copyBtnTextCopied: {
+    color: Palette.accentTeal,
   },
   readOnlyFootnote: {
     fontFamily: FontFamily.sans,

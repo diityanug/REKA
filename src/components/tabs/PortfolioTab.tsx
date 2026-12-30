@@ -11,7 +11,6 @@ import {
   View,
 } from 'react-native';
 import {
-  ChevronRight,
   Globe,
   Plus,
   RefreshCw,
@@ -87,13 +86,11 @@ const PortfolioHeroSummary = React.memo<PortfolioHeroSummaryProps>(({
 
   return (
     <View>
-      {/* Tier 1: Calm Eyebrow + Plain Count */}
       <View style={styles.heroTopRow}>
         <Text style={styles.heroLabel}>{label}</Text>
         <Text style={styles.heroMetaText}>{countText}</Text>
       </View>
 
-      {/* Tier 2: Primary Balance Anchor */}
       <Text
         style={styles.heroAmount}
         numberOfLines={1}
@@ -103,7 +100,6 @@ const PortfolioHeroSummary = React.memo<PortfolioHeroSummaryProps>(({
         {formatCurrency(totalValue, 'IDR', privacyMode)}
       </Text>
 
-      {/* Tier 3: Symmetrical 50/50 Cost Basis | Return Split */}
       <View style={styles.heroSplitFooter}>
         <View style={styles.heroSplitCol}>
           <Text style={styles.heroSplitLabel} numberOfLines={1}>
@@ -118,7 +114,6 @@ const PortfolioHeroSummary = React.memo<PortfolioHeroSummaryProps>(({
             {hasCostBasis ? formatCurrency(costBasis, 'IDR', privacyMode) : '—'}
           </Text>
         </View>
-        <View style={styles.heroSplitDivider} />
         <View style={styles.heroSplitCol}>
           <Text style={styles.heroSplitLabel} numberOfLines={1}>
             {isPositive ? gainLabel : lossLabel}
@@ -483,7 +478,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
     const nextMaturityText = !nextItem
       ? '—'
       : nextItem.metrics.status === 'matured'
-        ? 'Matured · Ready'
+        ? 'Matured'
         : nextItem.metrics.status === 'maturing_today'
           ? 'Today'
           : nextItem.asset.maturityDate
@@ -540,10 +535,9 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                 : '—'}
             </Text>
           </View>
-          <View style={styles.heroSplitDivider} />
           <View style={styles.heroSplitCol}>
             <Text style={styles.heroSplitLabel} numberOfLines={1}>
-              {depositTotals.maturedCount > 0 ? 'Action Needed' : 'Next Maturity'}
+              {depositTotals.maturedCount > 0 ? 'Status' : 'Next Maturity'}
             </Text>
             <Text
               style={[styles.heroSplitValue, { color: nextMaturityColor }]}
@@ -666,45 +660,28 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
 
             {pureInvestments.length === 0 ? (
               <TouchableOpacity
-                style={styles.editorialRow}
+                style={styles.emptyActionRow}
                 onPress={() => {
                   AppHaptics.light();
                   onAddInvestment('gold');
                 }}
                 activeOpacity={0.62}
                 accessibilityRole="button"
-                accessibilityLabel="Buy or add investment"
+                accessibilityLabel="Add investment"
               >
                 <View style={[styles.iconCircle, { backgroundColor: Palette.tintExpense }]}>
                   <Plus size={18} color={Palette.primary} strokeWidth={2.4} />
                 </View>
-                <View style={styles.rowCenter}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    Buy Investment
-                  </Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    Gold, mutual funds, bonds, or US stocks
-                  </Text>
-                </View>
-                <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                <Text style={styles.emptyActionTitle}>Add investment</Text>
               </TouchableOpacity>
             ) : (
               <View>
                 {visibleInvestments.map((item, idx) => {
-                  const { asset, isUsd, valueIdr, hasCost, pnlIdr, pnlPct } = item;
+                  const { asset, valueIdr, hasCost, pnlIdr, pnlPct } = item;
                   const meta = getInvestmentTypeMeta(asset.type);
                   const { Icon } = meta;
                   const isLast = idx === visibleInvestments.length - 1;
-                  const qtyLabel =
-                    asset.quantity && asset.quantity > 0
-                      ? `${asset.quantity}${asset.unitLabel ? ` ${asset.unitLabel}` : ''}`
-                      : '';
-                  const subParts = isUsd
-                    ? [
-                        formatCurrency(asset.currentValue, 'USD', privacyMode),
-                        asset.platform || meta.shortLabel,
-                      ].filter(Boolean)
-                    : [asset.platform || meta.shortLabel, qtyLabel].filter(Boolean);
+                  const subtitle = asset.platform?.trim() || meta.shortLabel;
 
                   return (
                     <View key={asset.id}>
@@ -723,47 +700,42 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                         </View>
 
                         <View style={styles.rowCenter}>
-                          <Text style={styles.rowTitle}>
-                            {asset.name}
-                          </Text>
+                          <Text style={styles.rowTitle}>{asset.name}</Text>
                           <Text style={styles.rowSub} numberOfLines={1}>
-                            {subParts.join(' · ')}
+                            {subtitle}
                           </Text>
                         </View>
 
-                        <View style={styles.rowRight}>
-                          <View style={styles.rowAmountCol}>
+                        <View style={styles.rowAmountCol}>
+                          <Text
+                            style={styles.rowAmount}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.78}
+                          >
+                            {formatCurrency(valueIdr, 'IDR', privacyMode)}
+                          </Text>
+                          {hasCost ? (
                             <Text
-                              style={styles.rowAmount}
+                              style={[
+                                styles.rowPnl,
+                                {
+                                  color: privacyMode
+                                    ? Palette.muted
+                                    : pnlIdr > 0
+                                      ? Palette.success
+                                      : pnlIdr < 0
+                                        ? Palette.error
+                                        : Palette.muted,
+                                },
+                              ]}
                               numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.78}
                             >
-                              {formatCurrency(valueIdr, 'IDR', privacyMode)}
+                              {privacyMode
+                                ? '••••'
+                                : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`}
                             </Text>
-                            {hasCost ? (
-                              <Text
-                                style={[
-                                  styles.rowPnl,
-                                  {
-                                    color: privacyMode
-                                      ? Palette.muted
-                                      : pnlIdr > 0
-                                        ? Palette.success
-                                        : pnlIdr < 0
-                                          ? Palette.error
-                                          : Palette.muted,
-                                  },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {privacyMode
-                                  ? '••••'
-                                  : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                          ) : null}
                         </View>
                       </TouchableOpacity>
                       {!isLast ? <View style={styles.insetDivider} /> : null}
@@ -800,7 +772,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
 
             {depositHoldings.length === 0 ? (
               <TouchableOpacity
-                style={styles.editorialRow}
+                style={styles.emptyActionRow}
                 onPress={() => {
                   AppHaptics.light();
                   onAddInvestment('deposit');
@@ -812,15 +784,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                 <View style={[styles.iconCircle, { backgroundColor: depositMeta.tintBg }]}>
                   <Plus size={18} color={depositMeta.color} strokeWidth={2.4} />
                 </View>
-                <View style={styles.rowCenter}>
-                  <Text style={styles.rowTitle} numberOfLines={1}>
-                    Place Time Deposit
-                  </Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    Track tenor, interest p.a., PPh 20% & maturity
-                  </Text>
-                </View>
-                <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                <Text style={styles.emptyActionTitle}>Add deposit</Text>
               </TouchableOpacity>
             ) : (
               <View>
@@ -834,14 +798,10 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                     : isSoonStatus
                       ? Palette.accentAmber
                       : Palette.muted;
-                  const rateLabel =
-                    metrics.interestRate > 0 ? `${metrics.interestRate}% p.a.` : '';
-                  const unscheduledSub = [
-                    asset.platform?.trim() || 'Time Deposit',
-                    rateLabel,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ');
+                  const fallbackSub =
+                    metrics.interestRate > 0
+                      ? `${metrics.interestRate}% p.a.`
+                      : asset.platform?.trim() || 'Time Deposit';
 
                   return (
                     <View key={asset.id}>
@@ -860,53 +820,43 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                         </View>
 
                         <View style={styles.rowCenter}>
-                          <Text style={styles.rowTitle}>
-                            {asset.name}
+                          <Text style={styles.rowTitle}>{asset.name}</Text>
+                          <Text
+                            style={[
+                              styles.rowSub,
+                              metrics.hasSchedule && { color: statusColor },
+                              metrics.hasSchedule &&
+                                (isCriticalStatus || isSoonStatus) &&
+                                styles.depositStatusUrgent,
+                            ]}
+                            numberOfLines={1}
+                          >
+                            {metrics.hasSchedule ? metrics.countdownLabel : fallbackSub}
                           </Text>
-                          {metrics.hasSchedule ? (
-                            <Text style={styles.rowSub}>
-                              {rateLabel ? `${rateLabel} · ` : ''}
-                              <Text
-                                style={[
-                                  { color: statusColor },
-                                  (isCriticalStatus || isSoonStatus) && styles.depositStatusUrgent,
-                                ]}
-                              >
-                                {metrics.countdownLabel}
-                              </Text>
-                            </Text>
-                          ) : (
-                            <Text style={styles.rowSub}>
-                              {unscheduledSub}
-                            </Text>
-                          )}
                         </View>
 
-                        <View style={styles.rowRight}>
-                          <View style={styles.rowAmountCol}>
+                        <View style={styles.rowAmountCol}>
+                          <Text
+                            style={styles.rowAmount}
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.78}
+                          >
+                            {formatCurrency(metrics.principal, 'IDR', privacyMode)}
+                          </Text>
+                          {metrics.netInterest > 0 ? (
                             <Text
-                              style={styles.rowAmount}
+                              style={[
+                                styles.rowPnl,
+                                { color: privacyMode ? Palette.muted : Palette.success },
+                              ]}
                               numberOfLines={1}
-                              adjustsFontSizeToFit
-                              minimumFontScale={0.78}
                             >
-                              {formatCurrency(metrics.principal, 'IDR', privacyMode)}
+                              {privacyMode
+                                ? '••••'
+                                : `+${formatCurrency(metrics.netInterest, 'IDR', false)}`}
                             </Text>
-                            {metrics.netInterest > 0 ? (
-                              <Text
-                                style={[
-                                  styles.rowPnl,
-                                  { color: privacyMode ? Palette.muted : Palette.success },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {privacyMode
-                                  ? '••••'
-                                  : `+${formatCurrency(metrics.netInterest, 'IDR', false)}`}
-                              </Text>
-                            ) : null}
-                          </View>
-                          <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                          ) : null}
                         </View>
                       </TouchableOpacity>
                       {!isLast ? <View style={styles.insetDivider} /> : null}
@@ -922,7 +872,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
 
     return (
       <View>
-        {/* FX Holdings (Open Editorial Rows with Circular Country Flags) */}
+        {/* FX Holdings (4 clean data points per row: Flag + Code / Native Amt | IDR Value / % ) */}
         <View style={styles.sectionBlock}>
           <View style={styles.sectionHeaderRow}>
             <Text style={styles.sectionTitle}>Holdings</Text>
@@ -942,7 +892,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
 
           {fxHoldings.length === 0 ? (
             <TouchableOpacity
-              style={styles.editorialRow}
+              style={styles.emptyActionRow}
               onPress={() => {
                 AppHaptics.light();
                 onAddInvestment('fx', 'USD');
@@ -954,15 +904,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
               <View style={[styles.iconCircle, { backgroundColor: Palette.tintIncome }]}>
                 <Plus size={18} color={Palette.accentTeal} strokeWidth={2.4} />
               </View>
-              <View style={styles.rowCenter}>
-                <Text style={styles.rowTitle} numberOfLines={1}>
-                  Buy Currency
-                </Text>
-                <Text style={styles.rowSub} numberOfLines={1}>
-                  Hold USD, SGD, EUR, JPY & more at live rates
-                </Text>
-              </View>
-              <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+              <Text style={styles.emptyActionTitle}>Add currency</Text>
             </TouchableOpacity>
           ) : (
             <View>
@@ -971,20 +913,13 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                   asset,
                   fxCode,
                   fxMeta,
-                  liveRate,
                   qty,
                   liveValueIdr,
                   hasCost,
                   pnlDiff,
                   pnlPct,
-                  avgBuyRate,
                 } = h;
                 const isLast = idx === fxHoldings.length - 1;
-                const secondaryLabel =
-                  asset.platform?.trim() ||
-                  (asset.name.trim().toLowerCase() !== fxMeta.name.toLowerCase()
-                    ? asset.name.trim()
-                    : fxMeta.name);
 
                 return (
                   <View key={asset.id}>
@@ -999,60 +934,46 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                       accessibilityLabel={`${fxCode} ${formatForeignAmount(qty, fxCode, privacyMode)}`}
                     >
                       <View style={styles.flagWrap}>
-                        <CurrencyFlagIcon code={fxCode} size={40} />
+                        <CurrencyFlagIcon code={fxCode} size={38} />
                       </View>
 
                       <View style={styles.rowCenter}>
-                        <View style={styles.fxNameRow}>
-                          <Text style={styles.rowTitle}>{fxCode}</Text>
-                          <Text style={styles.fxLabelInline}>
-                            {secondaryLabel}
-                          </Text>
-                        </View>
-                        <Text style={styles.fxCodeMeta} numberOfLines={1}>
-                          {avgBuyRate > 0
-                            ? `${formatFxRateIdr(liveRate)} · Avg ${formatFxRateIdr(avgBuyRate)}`
-                            : `1 ${fxCode} = ${formatFxRateIdr(liveRate)}`}
+                        <Text style={styles.rowTitle}>{fxCode}</Text>
+                        <Text style={styles.rowSub} numberOfLines={1}>
+                          {qty > 0 ? formatForeignAmount(qty, fxCode, privacyMode) : fxMeta.name}
                         </Text>
                       </View>
 
-                      <View style={styles.rowRight}>
-                        <View style={styles.rowAmountCol}>
+                      <View style={styles.rowAmountCol}>
+                        <Text
+                          style={styles.rowAmount}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.78}
+                        >
+                          {formatCurrency(liveValueIdr, 'IDR', privacyMode)}
+                        </Text>
+                        {hasCost ? (
                           <Text
-                            style={styles.rowAmount}
+                            style={[
+                              styles.rowPnl,
+                              {
+                                color: privacyMode
+                                  ? Palette.muted
+                                  : pnlDiff > 0
+                                    ? Palette.success
+                                    : pnlDiff < 0
+                                      ? Palette.error
+                                      : Palette.muted,
+                              },
+                            ]}
                             numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.78}
                           >
-                            {formatCurrency(liveValueIdr, 'IDR', privacyMode)}
+                            {privacyMode
+                              ? '••••'
+                              : `${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`}
                           </Text>
-                          <View style={styles.fxRightSubRow}>
-                            {qty > 0 ? (
-                              <Text style={styles.fxNativeSub} numberOfLines={1}>
-                                {formatForeignAmount(qty, fxCode, privacyMode)}
-                              </Text>
-                            ) : null}
-                            {hasCost && !privacyMode ? (
-                              <Text
-                                style={[
-                                  styles.rowPnl,
-                                  {
-                                    color:
-                                      pnlDiff > 0
-                                        ? Palette.success
-                                        : pnlDiff < 0
-                                          ? Palette.error
-                                          : Palette.muted,
-                                  },
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {`${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(1)}%`}
-                              </Text>
-                            ) : null}
-                          </View>
-                        </View>
-                        <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
+                        ) : null}
                       </View>
                     </TouchableOpacity>
                     {!isLast ? <View style={styles.insetDivider} /> : null}
@@ -1063,7 +984,7 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
           )}
         </View>
 
-        {/* Market Rates Board (Contextual Live Refresh here — no floating header pill) */}
+        {/* Market Rates */}
         <View style={styles.sectionBlock}>
           <View style={styles.sectionHeaderRow}>
             <Text style={styles.sectionTitle}>Market Rates</Text>
@@ -1083,20 +1004,18 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                     { backgroundColor: isLiveRate ? Palette.success : Palette.mutedSoft },
                   ]}
                 />
-                <Text style={styles.ratesUpdatedMeta}>
-                  {rateUpdatedTime ? `IDR · ${rateUpdatedTime}` : 'IDR'}
-                </Text>
+                {rateUpdatedTime ? (
+                  <Text style={styles.ratesUpdatedMeta}>{rateUpdatedTime}</Text>
+                ) : null}
                 {refreshingRates ? (
                   <ActivityIndicator size="small" color={Palette.primary} />
                 ) : (
                   <RefreshCw size={12} color={Palette.muted} strokeWidth={2.2} />
                 )}
               </TouchableOpacity>
-            ) : (
-              <Text style={styles.ratesUpdatedMeta}>
-                {rateUpdatedTime ? `IDR · ${rateUpdatedTime}` : 'IDR'}
-              </Text>
-            )}
+            ) : rateUpdatedTime ? (
+              <Text style={styles.ratesUpdatedMeta}>{rateUpdatedTime}</Text>
+            ) : null}
           </View>
 
           <View>
@@ -1116,16 +1035,15 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
                     accessibilityLabel={`Buy ${c.name} at ${formatFxRateIdr(rate)}`}
                   >
                     <View style={styles.rateFlagWrap}>
-                      <CurrencyFlagIcon code={c.code} size={32} />
+                      <CurrencyFlagIcon code={c.code} size={30} />
                     </View>
                     <View style={styles.rowCenter}>
                       <Text style={styles.rateCodeText}>{c.code}</Text>
-                      <Text style={styles.rateNameText}>
+                      <Text style={styles.rateNameText} numberOfLines={1}>
                         {c.name}
                       </Text>
                     </View>
                     <Text style={styles.rateAmountText}>{formatFxRateIdr(rate)}</Text>
-                    <ChevronRight size={15} color={Palette.mutedSoft} style={styles.rowChevron} />
                   </TouchableOpacity>
                   {!isLast ? <View style={styles.rateInsetDivider} /> : null}
                 </View>
@@ -1167,8 +1085,8 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
         <Text style={styles.headerTitle}>Portfolio</Text>
       </View>
 
-      {/* Anchored Unified Portfolio Hero Card (zero wobble, zero flash horizontal glide) */}
-      <View style={styles.portfolioCard}>
+      {/* Open Borderless Portfolio Hero (no boxed card, no internal dividers, subtle inset bottom line) */}
+      <View style={styles.portfolioHeroOpen}>
         <View style={styles.iconTabRow}>
           {sectionTabs.map(({ key, label, Icon, activeColor }) => {
             const active = section === key;
@@ -1233,6 +1151,8 @@ export const PortfolioTab = React.memo<PortfolioTabProps>(({
             currenciesHero
           )}
         </View>
+
+        <View style={styles.heroInsetDivider} />
       </View>
 
       {/* Tab Content Below Anchored Hero Card (solid zero-flash swap) */}
@@ -1248,7 +1168,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 14,
+    marginBottom: 16,
   },
   headerTitle: {
     ...Typography.editorialTitle,
@@ -1256,36 +1176,29 @@ const styles = StyleSheet.create({
     color: Palette.ink,
   },
 
-  /* ── Anchored Unified Portfolio Hero Card (1:1 Tracker Pattern) ─────── */
-  portfolioCard: {
-    backgroundColor: Palette.white,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    padding: 20,
-    marginBottom: 22,
+  /* ── Open Borderless Portfolio Hero (with subtle inset bottom line) ─── */
+  portfolioHeroOpen: {
+    paddingTop: 2,
+    marginBottom: 24,
   },
   iconTabRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingBottom: 14,
-    marginBottom: 16,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: Palette.hairline,
+    marginBottom: 20,
   },
   iconTabBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 5,
-    paddingVertical: 2,
+    gap: 6,
+    paddingVertical: 4,
   },
   iconTabCircle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     backgroundColor: Palette.surfaceSoft,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1293,7 +1206,7 @@ const styles = StyleSheet.create({
   },
   iconTabLabel: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '500',
     color: Palette.muted,
     flexShrink: 1,
@@ -1303,7 +1216,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   heroBodyStage: {
-    minHeight: 124,
+    minHeight: 112,
     overflow: 'hidden',
   },
   heroSlideTrack: {
@@ -1333,30 +1246,22 @@ const styles = StyleSheet.create({
   },
   heroAmount: {
     ...Typography.display,
-    fontSize: 29,
-    lineHeight: 35,
+    fontSize: 32,
+    lineHeight: 38,
     fontWeight: '700',
     color: Palette.ink,
-    marginTop: 10,
+    marginTop: 8,
     includeFontPadding: false,
   },
   heroSplitFooter: {
     flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 16,
-    paddingTop: 14,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: Palette.hairline,
+    alignItems: 'flex-start',
+    gap: 24,
+    marginTop: 18,
   },
   heroSplitCol: {
     flex: 1,
     minWidth: 0,
-  },
-  heroSplitDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 28,
-    backgroundColor: Palette.hairline,
-    marginHorizontal: 14,
   },
   heroSplitLabel: {
     ...Typography.caption,
@@ -1366,8 +1271,8 @@ const styles = StyleSheet.create({
   },
   heroSplitValue: {
     ...Typography.mono,
-    fontSize: 14,
-    lineHeight: 19,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '700',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
@@ -1375,16 +1280,22 @@ const styles = StyleSheet.create({
   heroSplitMuted: {
     color: Palette.mutedSoft,
   },
+  heroInsetDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: Palette.hairline,
+    marginHorizontal: 28,
+    marginTop: 22,
+  },
 
   /* ── Section Headers & Inline Text Filters ──────────────────────────── */
   sectionBlock: {
-    marginBottom: 22,
+    marginBottom: 28,
   },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
+    marginBottom: 10,
   },
   sectionTitle: {
     ...Typography.subheading,
@@ -1394,17 +1305,17 @@ const styles = StyleSheet.create({
   },
   headerActionLink: {
     ...Typography.caption,
-    fontSize: 12.5,
+    fontSize: 13,
     fontWeight: '600',
     color: Palette.primary,
   },
   textFilterScroll: {
-    marginBottom: 4,
+    marginBottom: 8,
   },
   textFilterContent: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 14,
     paddingVertical: 4,
   },
   textFilterItem: {
@@ -1419,7 +1330,7 @@ const styles = StyleSheet.create({
   },
   textFilterSep: {
     ...Typography.caption,
-    fontSize: 12,
+    fontSize: 11.5,
     color: Palette.hairline,
   },
   rateRefreshAction: {
@@ -1434,16 +1345,27 @@ const styles = StyleSheet.create({
   },
   ratesUpdatedMeta: {
     ...Typography.code,
-    fontSize: 11,
+    fontSize: 11.5,
     color: Palette.mutedSoft,
   },
 
-  /* ── Open Airy Editorial Rows (Unified with Home) ───────────────────── */
+  /* ── Spacious Editorial Rows ────────────────────────────────────────── */
   editorialRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 15,
-    minHeight: 68,
+    paddingVertical: 16,
+    minHeight: 72,
+  },
+  emptyActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 16,
+  },
+  emptyActionTitle: {
+    ...Typography.subheading,
+    fontSize: 14.5,
+    fontWeight: '600',
+    color: Palette.ink,
   },
   iconCircle: {
     width: 40,
@@ -1451,51 +1373,44 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    marginRight: 14,
     flexShrink: 0,
   },
   flagWrap: {
-    marginRight: 12,
+    marginRight: 14,
     flexShrink: 0,
   },
   rowCenter: {
     flex: 1,
     minWidth: 0,
-    paddingRight: 10,
+    paddingRight: 16,
     justifyContent: 'center',
-    overflow: 'hidden',
   },
   rowTitle: {
     ...Typography.subheading,
-    fontSize: 14.5,
+    fontSize: 15,
     lineHeight: 20,
     fontWeight: '600',
     color: Palette.ink,
   },
   rowSub: {
     ...Typography.caption,
-    fontSize: 12,
-    lineHeight: 16,
-    fontWeight: '500',
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '400',
     color: Palette.muted,
     marginTop: 3,
-  },
-  rowRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    flexShrink: 0,
-    maxWidth: '46%',
   },
   rowAmountCol: {
     alignItems: 'flex-end',
     justifyContent: 'center',
-    flexShrink: 1,
+    flexShrink: 0,
+    maxWidth: '46%',
   },
   rowAmount: {
     ...Typography.mono,
-    fontSize: 14,
-    lineHeight: 19,
+    fontSize: 14.5,
+    lineHeight: 20,
     fontWeight: '700',
     color: Palette.ink,
     textAlign: 'right',
@@ -1503,89 +1418,50 @@ const styles = StyleSheet.create({
   },
   rowPnl: {
     ...Typography.code,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     fontWeight: '600',
-    marginTop: 2,
+    marginTop: 3,
     includeFontPadding: false,
-  },
-  rowChevron: {
-    marginLeft: 6,
-    flexShrink: 0,
   },
   insetDivider: {
     height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
-    marginLeft: 52,
+    marginLeft: 54,
   },
-
-  /* ── Deposit Row Typography ─────────────────────────────────────────── */
   depositStatusUrgent: {
     fontWeight: '600',
-  },
-
-  /* ── FX Row Typography ──────────────────────────────────────────────── */
-  fxNameRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'baseline',
-    columnGap: 6,
-    rowGap: 0,
-  },
-  fxLabelInline: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    color: Palette.muted,
-    flexShrink: 1,
-  },
-  fxCodeMeta: {
-    ...Typography.code,
-    fontSize: 11,
-    color: Palette.mutedSoft,
-    marginTop: 3,
-  },
-  fxRightSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 2,
-  },
-  fxNativeSub: {
-    ...Typography.code,
-    fontSize: 11.5,
-    fontWeight: '600',
-    color: Palette.muted,
   },
 
   /* ── Market Rates Open Rows ─────────────────────────────────────────── */
   rateRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 13,
-    minHeight: 58,
+    paddingVertical: 14,
+    minHeight: 60,
   },
   rateFlagWrap: {
-    marginRight: 12,
+    marginRight: 14,
     flexShrink: 0,
   },
   rateCodeText: {
     ...Typography.body,
-    fontSize: 14,
-    lineHeight: 18,
-    fontWeight: '700',
+    fontSize: 14.5,
+    lineHeight: 19,
+    fontWeight: '600',
     color: Palette.ink,
   },
   rateNameText: {
     ...Typography.caption,
-    fontSize: 11.5,
-    lineHeight: 15,
+    fontSize: 12,
+    lineHeight: 16,
     color: Palette.muted,
-    marginTop: 1,
+    marginTop: 2,
   },
   rateAmountText: {
     ...Typography.mono,
-    fontSize: 13.5,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
   },

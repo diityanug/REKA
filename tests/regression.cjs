@@ -3152,16 +3152,16 @@ async function main() {
       uid: 'AA',
       balance: 1_354_956_800,
       balanceKnown: true,
-      recentTransactions: [],
       debugLog: '',
     });
     assert.strictEqual(crazy.balanceKnown, false);
     assert.strictEqual(crazy.balance, 0);
 
-    // 9. Android Reader Mode, TapCash AIDs in app.json, standalone read-only isolation
+    // 9. Android Reader Mode, TapCash AIDs in app.json, standalone balance-only isolation & Option A card rendering
     const nfcSrc = readRepo('src/services/nfcEmoneyService.ts');
     assert(nfcSrc.includes('isReaderModeEnabled: true'), 'Android NFC scan must enable Reader Mode with SKIP_NDEF_CHECK');
     assert(nfcSrc.includes('ANDROID_READER_MODE_FLAGS'), 'Android NFC scan must pass FLAG_READER_SKIP_NDEF_CHECK');
+    assert(!nfcSrc.includes('recentTransactions'), 'NFC service must stay balance-only without inaccurate chip history');
     const appJson = JSON.parse(readRepo('app.json'));
     const nfcPlugin = appJson.expo.plugins.find((p) => Array.isArray(p) && p[0] === 'react-native-nfc-manager');
     assert(nfcPlugin && nfcPlugin[1].selectIdentifiers.includes('A000424E49100001'), 'app.json must list BNI TapCash DF AID');
@@ -3170,6 +3170,9 @@ async function main() {
     const nfcModalSrc = readRepo('src/components/modals/NfcEmoneyModal.tsx');
     assert(!nfcModalSrc.includes('services/database'), 'NfcEmoneyModal must stay standalone without mutating DB');
     assert(nfcModalSrc.includes('Read-only check'), 'NfcEmoneyModal must clarify read-only behavior');
+    assert(!nfcModalSrc.includes('Recent Card Activity'), 'NfcEmoneyModal must not render chip activity history');
+    assert(nfcModalSrc.includes('CardBrandArtwork'), 'NfcEmoneyModal must render authentic CardBrandArtwork with exact pixel dimensions');
+    assert(!nfcModalSrc.includes('width="100%"'), 'NfcEmoneyModal must avoid percentage SVG width clipping on Android');
 
     const txSheetSrc = readRepo('src/components/modals/TransactionActionSheet.tsx');
     assert(txSheetSrc.includes('Check E-Money Card'), 'TransactionActionSheet must expose Check E-Money Card action');

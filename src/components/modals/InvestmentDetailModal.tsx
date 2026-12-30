@@ -93,12 +93,10 @@ interface InvestmentDetailModalProps {
 
 export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
   asset: propAsset,
-  allAssets,
   transactions,
   wallets,
   exchangeRate,
   fxRatesToIdr,
-  exchangeRateInfo,
   privacyMode,
   getCategoryIconName,
   onOpenTrade,
@@ -177,33 +175,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     const avgBuyRate = isFx && hasCost && qty > 0 ? costIdr / qty : 0;
     const avgUnitCostNative = !isFx && !isDeposit && hasCost && qty > 0 ? asset.costBasis / qty : 0;
 
-    // Group total (pure investments | deposits | currencies) for Portfolio Share %
-    let groupTotalIdr = 0;
-    allAssets.forEach((item) => {
-      const itemIsFx = item.type === 'fx';
-      const itemIsDeposit = item.type === 'deposit';
-      if (itemIsFx !== isFx || itemIsDeposit !== isDeposit) return;
-      if (itemIsFx) {
-        const code = normalizeFxCode(item.unitLabel || item.currency);
-        const rate = getFxRateToIdr(code, fxRatesToIdr, exchangeRate);
-        const q = item.quantity && item.quantity > 0 ? item.quantity : 0;
-        groupTotalIdr +=
-          q > 0
-            ? roundCurrencyAmount(q * rate, 'IDR')
-            : roundCurrencyAmount(
-                item.currency === 'USD' ? item.currentValue * usdToIdr : item.currentValue,
-                'IDR'
-              );
-      } else {
-        groupTotalIdr +=
-          item.currency === 'USD'
-            ? roundCurrencyAmount(item.currentValue * usdToIdr, 'IDR')
-            : roundCurrencyAmount(item.currentValue, 'IDR');
-      }
-    });
-
-    const sharePct = groupTotalIdr > 0 && valueIdr > 0 ? (valueIdr / groupTotalIdr) * 100 : 0;
-
     return {
       isFx,
       isDeposit,
@@ -221,10 +192,8 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       pnlPct,
       avgBuyRate,
       avgUnitCostNative,
-      sharePct,
-      groupTotalIdr,
     };
-  }, [asset, allAssets, fxRatesToIdr, exchangeRate, usdToIdr, todayStr]);
+  }, [asset, fxRatesToIdr, exchangeRate, usdToIdr, todayStr]);
 
   const assetTransactions = useMemo(() => {
     if (!asset) return [];
@@ -252,7 +221,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     pnlPct,
     avgBuyRate,
     avgUnitCostNative,
-    sharePct,
   } = metrics;
 
   const isPositive = pnlIdr >= 0;
@@ -280,21 +248,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
     : [typeMeta.label, asset.platform?.trim()].filter(Boolean).join(' · ');
 
   const depositRolloverLabel = getDepositRolloverLabel(asset.rolloverMode);
-  const nativeLine = isDeposit && depositMetrics
-    ? [
-        depositMetrics.interestRate > 0 ? `${depositMetrics.interestRate}% p.a.` : '',
-        depositMetrics.tenorLabel,
-        depositRolloverLabel,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : isFx
-      ? qty > 0
-        ? `${formatForeignAmount(qty, fxCode, privacyMode)} · 1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
-        : `1 ${fxCode} = ${formatFxRateIdr(liveRate)}`
-      : isUsd
-        ? `${formatCurrency(asset.currentValue, 'USD', privacyMode)} · 1 USD = ${formatFxRateIdr(usdToIdr)}`
-        : '';
 
   const detailRows: DetailRowItem[] = [];
   if (isDeposit && depositMetrics) {
@@ -306,78 +259,58 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
         mono: true,
       });
     }
-    if (depositMetrics.tenorDays > 0) {
-      detailRows.push({
-        key: 'tenor',
-        label: 'Tenor',
-        value: depositMetrics.tenorLabel
-          ? `${depositMetrics.tenorLabel} (${depositMetrics.tenorDays} days)`
-          : `${depositMetrics.tenorDays} days`,
-      });
-    }
-    if (asset.startDate) {
-      detailRows.push({
-        key: 'placed-on',
-        label: 'Placed On',
-        value: formatDate(asset.startDate),
-      });
-    }
     if (asset.maturityDate) {
       detailRows.push({
-        key: 'maturity-date',
-        label: 'Maturity Date',
-        value: formatDate(asset.maturityDate),
+        key: 'maturity',
+        label: 'Maturity',
+        value: `${formatDate(asset.maturityDate)} · ${depositRolloverLabel}`,
+      });
+    } else {
+      detailRows.push({
+        key: 'instruction',
+        label: 'At Maturity',
+        value: depositRolloverLabel,
       });
     }
-    detailRows.push({
-      key: 'instruction',
-      label: 'At Maturity',
-      value:
-        asset.rolloverMode === 'aro_plus'
-          ? 'ARO+ (Compound)'
-          : asset.rolloverMode === 'aro'
-            ? 'ARO (Renew Principal)'
-            : 'Non-ARO (Disburse All)',
-    });
-    if (depositMetrics.grossInterest > 0) {
+    if (depositMetrics.netInterest > 0) {
       detailRows.push({
-        key: 'gross-interest',
-        label: 'Est. Gross Interest',
-        value: formatCurrency(depositMetrics.grossInterest, 'IDR', privacyMode),
+        key: 'net-interest',
+        label: 'Est. Net Interest',
+        value: privacyMode
+          ? '••••••'
+          : `+${formatCurrency(depositMetrics.netInterest, 'IDR', false)}`,
         mono: true,
       });
       detailRows.push({
-        key: 'tax',
-        label: 'PPh Final Tax',
-        value:
-          depositMetrics.taxRate > 0
-            ? privacyMode
-              ? `${depositMetrics.taxRate}%`
-              : `${depositMetrics.taxRate}% (-${formatCurrency(depositMetrics.taxAmount, 'IDR', false)})`
-            : 'Tax-free (0%)',
+        key: 'maturity-total',
+        label: 'At Maturity',
+        value: formatCurrency(depositMetrics.maturityValue, 'IDR', privacyMode),
         mono: true,
       });
     }
   } else if (isFx) {
-    detailRows.push({
-      key: 'currency',
-      label: 'Currency',
-      value: fxMeta ? `${fxMeta.name} (${fxCode})` : fxCode,
-    });
     if (qty > 0) {
       detailRows.push({
         key: 'balance',
-        label: 'Balance',
+        label: 'Holding',
         value: formatForeignAmount(qty, fxCode, privacyMode),
         mono: true,
       });
     }
     detailRows.push({
       key: 'live-rate',
-      label: exchangeRateInfo?.isLive ? 'Live Rate' : 'Reference Rate',
+      label: 'Rate',
       value: `1 ${fxCode} = ${formatFxRateIdr(liveRate)}`,
       mono: true,
     });
+    if (hasCost) {
+      detailRows.push({
+        key: 'cost-basis',
+        label: 'Cost Basis',
+        value: formatCurrency(costIdr, 'IDR', privacyMode),
+        mono: true,
+      });
+    }
     if (avgBuyRate > 0) {
       detailRows.push({
         key: 'avg-rate',
@@ -387,11 +320,14 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       });
     }
   } else {
-    detailRows.push({
-      key: 'class',
-      label: 'Asset Class',
-      value: typeMeta.label,
-    });
+    if (hasCost) {
+      detailRows.push({
+        key: 'cost-basis',
+        label: 'Cost Basis',
+        value: formatCurrency(costIdr, 'IDR', privacyMode),
+        mono: true,
+      });
+    }
     if (qty > 0) {
       const unitSuffix = asset.unitLabel?.trim() ? ` ${asset.unitLabel.trim()}` : '';
       detailRows.push({
@@ -405,7 +341,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       const unitSuffix = asset.unitLabel?.trim() ? ` / ${asset.unitLabel.trim()}` : '';
       detailRows.push({
         key: 'avg-cost',
-        label: 'Avg. Unit Cost',
+        label: 'Avg. Cost',
         value: privacyMode
           ? '••••••'
           : `${formatCurrency(avgUnitCostNative, asset.currency, false)}${unitSuffix}`,
@@ -419,12 +355,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
         value: formatCurrency(asset.currentValue, 'USD', privacyMode),
         mono: true,
       });
-      detailRows.push({
-        key: 'usd-rate',
-        label: exchangeRateInfo?.isLive ? 'Live USD Rate' : 'Reference Rate',
-        value: `1 USD = ${formatFxRateIdr(usdToIdr)}`,
-        mono: true,
-      });
     }
   }
 
@@ -433,25 +363,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
       key: 'platform',
       label: 'Platform',
       value: asset.platform.trim(),
-    });
-  }
-
-  if (sharePct > 0) {
-    detailRows.push({
-      key: 'share',
-      label: 'Portfolio Share',
-      value: privacyMode
-        ? '••%'
-        : `${sharePct.toFixed(1)}% of ${isFx ? 'Currencies' : isDeposit ? 'Deposits' : 'Investments'}`,
-      mono: true,
-    });
-  }
-
-  if (asset.updatedAt) {
-    detailRows.push({
-      key: 'updated',
-      label: 'Updated',
-      value: formatDate(asset.updatedAt),
     });
   }
 
@@ -554,12 +465,6 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
             {formatCurrency(valueIdr, 'IDR', privacyMode)}
           </Text>
 
-          {nativeLine ? (
-            <Text style={styles.nativeSubText} numberOfLines={1}>
-              {nativeLine}
-            </Text>
-          ) : null}
-
           {isDeposit && depositMetrics ? (
             <>
               <View style={styles.deltaRow}>
@@ -583,142 +488,46 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
                 </Text>
               </View>
 
-              <View style={styles.balanceSplitBlock}>
-                {depositMetrics.hasSchedule ? (
-                  <AnimatedProgressBar
-                    percentage={depositMetrics.progressPct}
-                    fillColor={
-                      depositMetrics.status === 'matured' || depositMetrics.status === 'maturing_today'
-                        ? Palette.primary
-                        : depositMetrics.status === 'maturing_soon'
-                          ? Palette.accentAmber
-                          : accentColor
-                    }
-                    trackColor={Palette.surfaceSoft}
-                    height={3.5}
-                    borderRadius={2}
-                    style={styles.shareTrack}
-                  />
-                ) : null}
-                <View style={styles.splitRow}>
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>Est. Net Interest</Text>
-                    <Text
-                      style={[
-                        styles.splitValue,
-                        depositMetrics.netInterest > 0
-                          ? { color: privacyMode ? Palette.muted : Palette.success }
-                          : styles.splitMuted,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.75}
-                    >
-                      {depositMetrics.netInterest > 0
-                        ? privacyMode
-                          ? '••••••'
-                          : `+${formatCurrency(depositMetrics.netInterest, 'IDR', false)}`
-                        : '—'}
-                    </Text>
-                  </View>
-
-                  <View style={styles.splitDivider} />
-
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>At Maturity</Text>
-                    <Text
-                      style={styles.splitValue}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.75}
-                    >
-                      {formatCurrency(depositMetrics.maturityValue, 'IDR', privacyMode)}
-                    </Text>
-                  </View>
-                </View>
-              </View>
+              {depositMetrics.hasSchedule ? (
+                <AnimatedProgressBar
+                  percentage={depositMetrics.progressPct}
+                  fillColor={
+                    depositMetrics.status === 'matured' || depositMetrics.status === 'maturing_today'
+                      ? Palette.primary
+                      : depositMetrics.status === 'maturing_soon'
+                        ? Palette.accentAmber
+                        : accentColor
+                  }
+                  trackColor={Palette.surfaceSoft}
+                  height={3.5}
+                  borderRadius={2}
+                  style={styles.depositProgressBar}
+                />
+              ) : null}
             </>
           ) : (
-            <>
-              <View style={styles.deltaRow}>
-                {hasCost ? (
-                  <>
-                    {!privacyMode ? (
-                      isPositive ? (
-                        <ArrowUpRight size={14} color={deltaColor} strokeWidth={2.4} />
-                      ) : (
-                        <ArrowDownRight size={14} color={deltaColor} strokeWidth={2.4} />
-                      )
-                    ) : null}
-                    <Text style={[styles.deltaText, { color: deltaColor }]} numberOfLines={1}>
-                      {privacyMode
-                        ? '••••••'
-                        : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)} (${isPositive ? '+' : ''}${pnlPct.toFixed(1)}%)`}
-                    </Text>
-                  </>
-                ) : (
-                  <Text style={styles.deltaMuted} numberOfLines={1}>
-                    Cost basis not set
+            <View style={styles.deltaRow}>
+              {hasCost ? (
+                <>
+                  {!privacyMode ? (
+                    isPositive ? (
+                      <ArrowUpRight size={14} color={deltaColor} strokeWidth={2.4} />
+                    ) : (
+                      <ArrowDownRight size={14} color={deltaColor} strokeWidth={2.4} />
+                    )
+                  ) : null}
+                  <Text style={[styles.deltaText, { color: deltaColor }]} numberOfLines={1}>
+                    {privacyMode
+                      ? '••••••'
+                      : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)} (${isPositive ? '+' : ''}${pnlPct.toFixed(1)}%)`}
                   </Text>
-                )}
-              </View>
-
-              {/* Subtle Portfolio Weight Track + 50/50 Cost Basis | Return Split */}
-              <View style={styles.balanceSplitBlock}>
-                {sharePct > 0 ? (
-                  <AnimatedProgressBar
-                    percentage={privacyMode ? 0 : Math.min(100, sharePct)}
-                    fillColor={accentColor}
-                    trackColor={Palette.surfaceSoft}
-                    height={3.5}
-                    borderRadius={2}
-                    style={styles.shareTrack}
-                  />
-                ) : null}
-                <View style={styles.splitRow}>
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>Cost Basis</Text>
-                    <Text
-                      style={[styles.splitValue, !hasCost && styles.splitMuted]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.75}
-                    >
-                      {hasCost ? formatCurrency(costIdr, 'IDR', privacyMode) : '—'}
-                    </Text>
-                  </View>
-
-                  <View style={styles.splitDivider} />
-
-                  <View style={styles.splitCol}>
-                    <Text style={styles.splitLabel}>
-                      {isFx
-                        ? isPositive
-                          ? 'FX Gain'
-                          : 'FX Loss'
-                        : isPositive
-                          ? 'Unrealized Gain'
-                          : 'Unrealized Loss'}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.splitValue,
-                        hasCost ? { color: deltaColor } : styles.splitMuted,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.75}
-                    >
-                      {!hasCost
-                        ? '—'
-                        : privacyMode
-                          ? '••••••'
-                          : `${isPositive ? '+' : '-'}${formatCurrency(Math.abs(pnlIdr), 'IDR', false)}`}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </>
+                </>
+              ) : isFx && qty > 0 ? (
+                <Text style={styles.deltaMuted} numberOfLines={1}>
+                  {formatForeignAmount(qty, fxCode, privacyMode)}
+                </Text>
+              ) : null}
+            </View>
           )}
         </View>
 
@@ -829,32 +638,34 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
         </View>
 
         {/* 3. Position Details (Clean Hairline Key-Value List) */}
-        <View style={styles.sectionBlock}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionTitle}>Position</Text>
-          </View>
-          <View style={styles.detailCard}>
-            {detailRows.map((row, idx) => {
-              const isLast = idx === detailRows.length - 1;
-              return (
-                <View key={row.key}>
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel} numberOfLines={1}>
-                      {row.label}
-                    </Text>
-                    <Text
-                      style={[styles.detailValue, row.mono && styles.detailValueMono]}
-                      numberOfLines={1}
-                    >
-                      {row.value}
-                    </Text>
+        {detailRows.length > 0 ? (
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>Details</Text>
+            </View>
+            <View style={styles.detailCard}>
+              {detailRows.map((row, idx) => {
+                const isLast = idx === detailRows.length - 1;
+                return (
+                  <View key={row.key}>
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailLabel} numberOfLines={1}>
+                        {row.label}
+                      </Text>
+                      <Text
+                        style={[styles.detailValue, row.mono && styles.detailValueMono]}
+                        numberOfLines={1}
+                      >
+                        {row.value}
+                      </Text>
+                    </View>
+                    {!isLast ? <View style={styles.detailDivider} /> : null}
                   </View>
-                  {!isLast ? <View style={styles.detailDivider} /> : null}
-                </View>
-              );
-            })}
+                );
+              })}
+            </View>
           </View>
-        </View>
+        ) : null}
 
         {/* 4. Optional Notes (only when populated) */}
         {asset.notes?.trim() ? (
@@ -1017,25 +828,18 @@ const styles = StyleSheet.create({
   },
   heroBalanceAmount: {
     ...Typography.display,
-    fontSize: 32,
-    lineHeight: 39,
+    fontSize: 33,
+    lineHeight: 40,
     fontWeight: '700',
     color: Palette.ink,
-    marginTop: 18,
+    marginTop: 20,
     includeFontPadding: false,
-  },
-  nativeSubText: {
-    ...Typography.code,
-    fontSize: 12.5,
-    lineHeight: 17,
-    color: Palette.muted,
-    marginTop: 4,
   },
   deltaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    marginTop: 6,
+    marginTop: 8,
   },
   deltaText: {
     ...Typography.mono,
@@ -1046,46 +850,12 @@ const styles = StyleSheet.create({
   },
   deltaMuted: {
     ...Typography.caption,
-    fontSize: 12.5,
+    fontSize: 13,
     lineHeight: 18,
-    color: Palette.mutedSoft,
-  },
-  balanceSplitBlock: {
-    marginTop: 16,
-  },
-  shareTrack: {
-    marginBottom: 12,
-  },
-  splitRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  splitCol: {
-    flex: 1,
-    minWidth: 0,
-  },
-  splitDivider: {
-    width: StyleSheet.hairlineWidth,
-    height: 28,
-    backgroundColor: Palette.hairline,
-    marginHorizontal: 14,
-  },
-  splitLabel: {
-    ...Typography.caption,
-    fontSize: 11.5,
     color: Palette.muted,
-    marginBottom: 3,
   },
-  splitValue: {
-    ...Typography.mono,
-    fontSize: 14,
-    lineHeight: 19,
-    fontWeight: '700',
-    color: Palette.ink,
-    fontVariant: ['tabular-nums'],
-  },
-  splitMuted: {
-    color: Palette.mutedSoft,
+  depositProgressBar: {
+    marginTop: 14,
   },
 
   /* ── 2. 3-Circle Quick Actions ──────────────────────────────────────── */

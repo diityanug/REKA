@@ -1146,9 +1146,6 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                     </View>
                   </View>
                 </View>
-                <Text style={styles.depositHintText}>
-                  Auto-enabled above Rp 7.5M principal (PP 131/2000).
-                </Text>
 
                 <Text style={[styles.fieldLabel, { marginTop: 14 }]}>Tenor</Text>
                 <View style={styles.tenorChipRow}>
@@ -1240,54 +1237,24 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                     );
                   })}
                 </View>
-                <Text style={styles.depositHintText}>
-                  {DEPOSIT_ROLLOVER_OPTIONS.find((o) => o.value === depositRolloverMode)?.shortDesc}
-                </Text>
 
                 {depositPreviewMetrics &&
                 effectiveDepositPrincipal > 0 &&
-                depositPreviewMetrics.grossInterest > 0 ? (
-                  <View style={styles.depositPreviewCard}>
-                    <View style={styles.depositPreviewRow}>
-                      <Text style={styles.depositPreviewLabel}>
-                        Est. Gross ({depositPreviewMetrics.tenorDays}d)
-                      </Text>
-                      <Text style={styles.depositPreviewVal}>
-                        {formatCurrency(depositPreviewMetrics.grossInterest, 'IDR', privacyMode)}
-                      </Text>
-                    </View>
-                    <View style={styles.depositPreviewRow}>
-                      <Text style={styles.depositPreviewLabel}>
-                        {depositTaxEnabled ? 'PPh Final (20%)' : 'Tax (0%)'}
-                      </Text>
-                      <Text style={styles.depositPreviewVal}>
-                        {depositTaxEnabled && depositPreviewMetrics.taxAmount > 0
-                          ? privacyMode
-                            ? '••••••'
-                            : `-${formatCurrency(depositPreviewMetrics.taxAmount, 'IDR', false)}`
-                          : 'Rp 0'}
-                      </Text>
-                    </View>
-                    <View style={styles.depositPreviewRow}>
-                      <Text style={styles.depositPreviewLabel}>Est. Net Interest</Text>
-                      <Text
-                        style={[
-                          styles.depositPreviewVal,
-                          { color: privacyMode ? Palette.muted : Palette.success },
-                        ]}
-                      >
-                        {privacyMode
-                          ? '••••••'
-                          : `+${formatCurrency(depositPreviewMetrics.netInterest, 'IDR', false)}`}
-                      </Text>
-                    </View>
-                    <View style={styles.depositPreviewDivider} />
-                    <View style={styles.depositPreviewRow}>
-                      <Text style={styles.depositPreviewTotalLabel}>At Maturity</Text>
-                      <Text style={styles.depositPreviewTotalVal}>
-                        {formatCurrency(depositPreviewMetrics.maturityValue, 'IDR', privacyMode)}
-                      </Text>
-                    </View>
+                depositPreviewMetrics.netInterest > 0 ? (
+                  <View style={styles.depositNetRow}>
+                    <Text style={styles.depositPreviewLabel}>
+                      Est. Net Interest ({depositPreviewMetrics.tenorDays}d)
+                    </Text>
+                    <Text
+                      style={[
+                        styles.depositPreviewVal,
+                        { color: privacyMode ? Palette.muted : Palette.success },
+                      ]}
+                    >
+                      {privacyMode
+                        ? '••••••'
+                        : `+${formatCurrency(depositPreviewMetrics.netInterest, 'IDR', false)}`}
+                    </Text>
                   </View>
                 ) : null}
               </>
@@ -2196,14 +2163,6 @@ const styles = StyleSheet.create({
     color: Palette.ink,
     flexShrink: 1,
   },
-  depositHintText: {
-    ...Typography.caption,
-    fontSize: 11.5,
-    lineHeight: 16,
-    fontWeight: '400',
-    color: Palette.muted,
-    marginTop: 6,
-  },
   tenorChipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -2228,48 +2187,25 @@ const styles = StyleSheet.create({
     color: Palette.white,
     fontWeight: '500',
   },
-  depositPreviewCard: {
-    marginTop: 14,
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: Palette.canvas,
-    borderWidth: 1,
-    borderColor: Palette.hairline,
-    gap: 6,
-  },
-  depositPreviewRow: {
+  depositNetRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Palette.hairline,
   },
   depositPreviewLabel: {
     ...Typography.caption,
-    fontSize: 12,
-    fontWeight: '400',
+    fontSize: 12.5,
+    fontWeight: '500',
     color: Palette.muted,
   },
   depositPreviewVal: {
     ...Typography.mono,
-    fontSize: 12.5,
-    fontWeight: '500',
-    color: Palette.ink,
-    fontVariant: ['tabular-nums'],
-  },
-  depositPreviewDivider: {
-    height: StyleSheet.hairlineWidth,
-    backgroundColor: Palette.hairline,
-    marginVertical: 2,
-  },
-  depositPreviewTotalLabel: {
-    ...Typography.caption,
-    fontSize: 12.5,
-    fontWeight: '500',
-    color: Palette.ink,
-  },
-  depositPreviewTotalVal: {
-    ...Typography.mono,
-    fontSize: 14,
+    fontSize: 13.5,
     fontWeight: '600',
     color: Palette.ink,
     fontVariant: ['tabular-nums'],
