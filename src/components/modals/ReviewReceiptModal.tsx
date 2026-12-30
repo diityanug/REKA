@@ -165,7 +165,7 @@ export const ReviewReceiptModal: React.FC<ReviewReceiptModalProps> = ({
       setShowCatPicker(false);
       setSaveReceiptPhoto(true);
       setPhotoPreviewVisible(false);
-      setReviewNotes('');
+      setReviewNotes(currentData.notes || '');
       setAmountOverride(null);
       setAmountModalVisible(false);
       submittingRef.current = false;

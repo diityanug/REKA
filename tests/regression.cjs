@@ -2070,8 +2070,9 @@ async function main() {
     assert.strictEqual(createdFx.unit_label, 'SGD');
     assert.strictEqual(createdFx.quantity, 200);
     assert.strictEqual(createdFx.cost_basis, 2400000);
-    assert.strictEqual(state.txs[0].args[8], 12000); // exchange_rate logged
-    assert(state.txs[0].args[7].includes('200 SGD'));
+    assert.strictEqual(state.txs[0].args[7], 'Investment'); // payment_method for FX buy
+    assert(state.txs[0].args[8].includes('200 SGD'));
+    assert.strictEqual(state.txs[0].args[9], 12000); // exchange_rate logged
 
     // 2. Partial Sell SGD 100 @ Rp 12,500 = Rp 1,250,000 -> cost sold Rp 1,200,000 -> realized P&L +Rp 50,000
     const sellFx = await dbMod.executeInvestmentTrade({
@@ -3010,21 +3011,60 @@ async function main() {
     assert.strictEqual(mFallback.card.balance, 50000);
     assert.strictEqual(mFallback.card.balanceKnown, true);
 
-    // 3. BNI TapCash (3-byte Big-Endian balance + 16-digit card number)
+    // 3. BNI TapCash (authentic A000424E49100001 -> A000424E49999999 Case-3 without trailing 00 + legacy fallback)
     const tapBalResp = '0000' + '01E240' + '000000' + '7546118900421234' + '9000'; // Rp 123,456
-    const tRes = await nfcMod.parseEmoneyCardChannel(
-      makeMockChannel([
-        ['00A4040006112233445566', '9000'],
-        ['9032030000', tapBalResp],
-      ]),
+    const bniSeenCmds = [];
+    const tRealRes = await nfcMod.parseEmoneyCardChannel(
+      {
+        transceive: async (cmd) => {
+          const hex = nfcMod.bytesToHex(cmd);
+          bniSeenCmds.push(hex);
+          // Strict Case-3 check (13 bytes, NO trailing 00): reject if trailing 00 is sent
+          if (hex === '00A4040008A000424E49100001') return [0x90, 0x00];
+          if (hex === '00A4040008A000424E49999999') return [0x90, 0x00];
+          if (hex.startsWith('00A4040008A000424E49')) return [0x67, 0x00];
+          if (hex === '9032030000') return nfcMod.hexToBytes(tapBalResp);
+          return [0x6a, 0x82];
+        },
+      },
       '04998877'
     );
-    assert(tRes.card);
-    assert.strictEqual(tRes.card.issuer, 'tapcash');
-    assert.strictEqual(tRes.card.balance, 123456);
-    assert.strictEqual(tRes.card.cardNumber, '7546118900421234');
+    assert(tRealRes.card, 'Authentic BNI TapCash DF+Purse AIDs must succeed');
+    assert.strictEqual(tRealRes.card.issuer, 'tapcash');
+    assert.strictEqual(tRealRes.card.balance, 123456);
+    assert.strictEqual(tRealRes.card.cardNumber, '7546118900421234');
+    assert(bniSeenCmds.includes('00A4040008A000424E49100001'), 'Must select BNI DF AID');
+    assert(bniSeenCmds.includes('00A4040008A000424E49999999'), 'Must select BNI Purse AID');
 
-    // 4. BRI BRIZZI (DESFire 9100 + Little-Endian balance)
+    // 3b. BNI TapCash legacy 112233445566 + 61XX GET RESPONSE chaining
+    const tLegacyRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['00A404000611223344556600', '9000'],
+        ['9032030000', '6110'],
+        ['00C0000010', tapBalResp],
+      ]),
+      '04998878'
+    );
+    assert(tLegacyRes.card, 'Legacy BNI TapCash + GET RESPONSE must succeed');
+    assert.strictEqual(tLegacyRes.card.issuer, 'tapcash');
+    assert.strictEqual(tLegacyRes.card.balance, 123456);
+
+    // 3c. Case-3 -> Case-4 retry when a strict card returns 6700 on Case-3
+    const mCase4Res = await nfcMod.parseEmoneyCardChannel(
+      {
+        transceive: async (cmd) => {
+          const hex = nfcMod.bytesToHex(cmd);
+          if (hex === '00A4040008A000000018300001') return [0x67, 0x00];
+          if (hex === '00A4040008A00000001830000100') return [0x90, 0x00];
+          if (hex === '00B500000A') return nfcMod.hexToBytes('50C300000000000000009000');
+          return [0x6a, 0x82];
+        },
+      },
+      '04112244'
+    );
+    assert(mCase4Res.card && mCase4Res.card.balance === 50000, 'selectAid must retry Case-4 after 6700');
+
+    // 4. BRI BRIZZI (DESFire 9100 + Little-Endian balance, plus auth-locked balance with public PAN)
     const bRes = await nfcMod.parseEmoneyCardChannel(
       makeMockChannel([
         ['905A00000301000000', '9100'],
@@ -3037,7 +3077,21 @@ async function main() {
     assert.strictEqual(bRes.card.balance, 50000);
     assert.strictEqual(bRes.card.balanceKnown, true);
 
-    // 5. BCA Flazz Gen 2 (balance + ASCII 16-digit card number)
+    const brizziLockedPan = '000000' + '6013500112345678' + '00'.repeat(12) + '9100';
+    const bLockedRes = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([
+        ['905A00000301000000', '9100'],
+        ['90BD0000070000000017000000', brizziLockedPan],
+        ['906C0000010000', '91AE'],
+      ]),
+      '04556678'
+    );
+    assert(bLockedRes.card, 'Auth-locked BRIZZI with readable PAN must still be recognized');
+    assert.strictEqual(bLockedRes.card.issuer, 'brizzi');
+    assert.strictEqual(bLockedRes.card.cardNumber, '6013500112345678');
+    assert.strictEqual(bLockedRes.card.balanceKnown, false);
+
+    // 5. BCA Flazz Gen 2 (balance + ASCII 16-digit card number, plus protected fallback)
     const flazzAsciiNum = Array.from('0145889911223344')
       .map((c) => c.charCodeAt(0).toString(16).padStart(2, '0'))
       .join('');
@@ -3057,6 +3111,12 @@ async function main() {
     assert.strictEqual(fRes.card.balance, 90000);
     assert.strictEqual(fRes.card.cardNumber, '0145889911223344');
 
+    const fProtected = await nfcMod.parseEmoneyCardChannel(
+      makeMockChannel([['00A404000BA0000000180F0000018001', '9000']]),
+      '04FFAA12'
+    );
+    assert(fProtected.card && fProtected.card.issuer === 'flazz' && fProtected.card.balanceKnown === false);
+
     // 6. Bank DKI JakCard (Big-Endian 4-byte balance)
     const jRes = await nfcMod.parseEmoneyCardChannel(
       makeMockChannel([
@@ -3069,7 +3129,21 @@ async function main() {
     assert.strictEqual(jRes.card.issuer, 'jakcard');
     assert.strictEqual(jRes.card.balance, 80000);
 
-    // 7. Sanity check rejects implausible garbage balance (> Rp 20M)
+    // 7. Transport disconnect must propagate NfcTransportError instead of falsely claiming unrecognized
+    await assert.rejects(
+      () =>
+        nfcMod.parseEmoneyCardChannel(
+          {
+            transceive: async () => {
+              throw new Error('TagLostException: tag was lost');
+            },
+          },
+          '04DEAD'
+        ),
+      (err) => err && err.name === 'NfcTransportError'
+    );
+
+    // 8. Sanity check rejects implausible garbage balance (> Rp 20M)
     const crazy = nfcMod.sanitizeEmoneyReadResult({
       issuer: 'brizzi',
       cardName: 'BRI BRIZZI',
@@ -3084,7 +3158,15 @@ async function main() {
     assert.strictEqual(crazy.balanceKnown, false);
     assert.strictEqual(crazy.balance, 0);
 
-    // 8. Standalone read-only UI isolation: NfcEmoneyModal never imports database & TransactionActionSheet exposes Check E-Money Card
+    // 9. Android Reader Mode, TapCash AIDs in app.json, standalone read-only isolation
+    const nfcSrc = readRepo('src/services/nfcEmoneyService.ts');
+    assert(nfcSrc.includes('isReaderModeEnabled: true'), 'Android NFC scan must enable Reader Mode with SKIP_NDEF_CHECK');
+    assert(nfcSrc.includes('ANDROID_READER_MODE_FLAGS'), 'Android NFC scan must pass FLAG_READER_SKIP_NDEF_CHECK');
+    const appJson = JSON.parse(readRepo('app.json'));
+    const nfcPlugin = appJson.expo.plugins.find((p) => Array.isArray(p) && p[0] === 'react-native-nfc-manager');
+    assert(nfcPlugin && nfcPlugin[1].selectIdentifiers.includes('A000424E49100001'), 'app.json must list BNI TapCash DF AID');
+    assert(nfcPlugin && nfcPlugin[1].selectIdentifiers.includes('A000424E49999999'), 'app.json must list BNI TapCash Purse AID');
+
     const nfcModalSrc = readRepo('src/components/modals/NfcEmoneyModal.tsx');
     assert(!nfcModalSrc.includes('services/database'), 'NfcEmoneyModal must stay standalone without mutating DB');
     assert(nfcModalSrc.includes('Read-only check'), 'NfcEmoneyModal must clarify read-only behavior');
@@ -3092,6 +3174,145 @@ async function main() {
     const txSheetSrc = readRepo('src/components/modals/TransactionActionSheet.tsx');
     assert(txSheetSrc.includes('Check E-Money Card'), 'TransactionActionSheet must expose Check E-Money Card action');
     assert(txSheetSrc.includes('onCheckEmoney'), 'TransactionActionSheet must wire onCheckEmoney callback');
+  });
+
+  await test('QA Hardening: Deposit tx labels, Wipe receipt preservation, Delete revert guard & Auto-Backup safety', async () => {
+    const depMod = loadTsModule('src/utils/deposits.ts');
+    assert.deepStrictEqual(
+      depMod.classifyDepositTransaction({ investmentAssetId: 'dep_1', merchantName: 'Place bluDeposit 1M', category: 'Transfer' }),
+      { kind: 'place', depositName: 'bluDeposit 1M' }
+    );
+    assert.deepStrictEqual(
+      depMod.classifyDepositTransaction({ investmentAssetId: 'dep_1', merchantName: 'Disburse bluDeposit 1M', category: 'Transfer' }),
+      { kind: 'disburse', depositName: 'bluDeposit 1M' }
+    );
+    assert.deepStrictEqual(
+      depMod.classifyDepositTransaction({ investmentAssetId: 'dep_1', merchantName: 'Early Break bluDeposit 1M', category: 'Transfer' }),
+      { kind: 'disburse', isEarlyBreak: true, depositName: 'bluDeposit 1M' }
+    );
+    assert.deepStrictEqual(
+      depMod.classifyDepositTransaction({ investmentAssetId: 'dep_1', merchantName: 'Interest · Krom Max 6M', category: 'Interest' }),
+      { kind: 'interest', depositName: 'Krom Max 6M' }
+    );
+    assert.strictEqual(
+      depMod.classifyDepositTransaction({ investmentAssetId: 'inv_1', merchantName: 'Buy BBCA', category: 'Transfer' }),
+      null
+    );
+    assert.strictEqual(
+      depMod.classifyDepositTransaction({ merchantName: 'Interest · Bank Promo', category: 'Interest' }),
+      null
+    );
+
+    const dbSrc = readRepo('src/services/database.ts');
+    assert(
+      dbSrc.includes('if (!preWipeSnapshot && !existingSnapshot)'),
+      'wipeAllData must preserve receipt photos when a pre-wipe/restore snapshot is retained'
+    );
+    assert(
+      dbSrc.includes('disallowNegativeWalletIds.length > 0 ? { disallowNegativeWalletIds } : undefined'),
+      'deleteInvestmentAsset revertTrades must guard against negative Main Balance'
+    );
+    assert(
+      dbSrc.includes('Time deposits must be managed using Disburse or Rollover.'),
+      'executeInvestmentTrade must block deposit assets at DB layer'
+    );
+    assert(!dbSrc.includes('export async function hasPreRestoreSnapshot'), 'Unused hasPreRestoreSnapshot export should be removed');
+
+    const autoSrc = readRepo('src/services/autoBackupService.ts');
+    assert(autoSrc.includes('writeTextSafelyToSlot'), 'Auto-backup rolling writes must overwrite safely before removing old files');
+    assert(autoSrc.includes('clearAutoBackupWipeGuardNotice'), 'Auto-backup must clear stale wipe-guard banner after Undo Last Wipe');
+
+    const hooksSrc = readRepo('src/hooks/useFinanceData.ts');
+    assert(hooksSrc.includes('clearAutoBackupWipeGuardNotice()'), 'handleUndoRestore must clear auto-backup wipe-guard notice');
+    assert(hooksSrc.includes('Delete Deposit Entry'), 'handleDeleteTransaction must label deposit entries accurately');
+    assert(hooksSrc.includes('Selected deposit entries will NOT automatically roll back'), 'Batch delete must distinguish deposit entries');
+
+    const txRowSrc = readRepo('src/components/TransactionItemRow.tsx');
+    assert(txRowSrc.includes('classifyDepositTransaction'), 'TransactionItemRow must label Deposit/Interest instead of Investment');
+
+    const txDetailSrc = readRepo('src/components/modals/TxDetailModal.tsx');
+    assert(
+      txDetailSrc.includes('Deposit Placement') &&
+        txDetailSrc.includes('Deposit Interest') &&
+        txDetailSrc.includes('Early Break Principal') &&
+        txDetailSrc.includes('ShieldCheck') &&
+        txDetailSrc.includes("'Time Deposit'"),
+      'TxDetailModal must render unified ShieldCheck icon, Early Break labels & Time Deposit channel'
+    );
+
+    const invDetailSrc = readRepo('src/components/modals/InvestmentDetailModal.tsx');
+    assert(invDetailSrc.includes('No deposit activity logged yet'), 'InvestmentDetailModal empty state must say deposit activity for deposits');
+
+    const invModalSrc = readRepo('src/components/modals/InvestmentModal.tsx');
+    assert(invModalSrc.includes('Principal Amount (IDR)'), 'InvestmentModal calculator title must say Principal Amount for deposits');
+    assert(invModalSrc.includes('alertId={alertConfig.id}'), 'InvestmentModal must pass alertId to CustomAlertModal');
+
+    const invTradeSrc = readRepo('src/components/modals/InvestmentTradeModal.tsx');
+    assert(invTradeSrc.includes('alertId={alertConfig.id}'), 'InvestmentTradeModal must pass alertId to CustomAlertModal');
+
+    // USD -> IDR auto-conversion helpers for receipt & statement scanners
+    const receiptMod = loadTsModule('src/services/receiptScanner.ts', {
+      '@google/genai': { GoogleGenAI: class {}, Type: {} },
+    });
+    const convertedReceipt = receiptMod.convertScannedReceiptToIdr(
+      {
+        merchantName: 'OpenAI',
+        transactionDate: '2026-12-20',
+        category: 'Bills',
+        type: 'expense',
+        totalAmount: 20,
+        currency: 'USD',
+        paymentMethod: 'Credit Card',
+        taxAmount: 2,
+        items: [{ name: 'Plus', quantity: 1, unitPrice: 20, totalPrice: 20 }],
+      },
+      16500
+    );
+    assert.strictEqual(convertedReceipt.currency, 'IDR');
+    assert.strictEqual(convertedReceipt.totalAmount, 330000);
+    assert.strictEqual(convertedReceipt.taxAmount, 33000);
+    assert.strictEqual(convertedReceipt.items[0].totalPrice, 330000);
+    assert(convertedReceipt.notes.includes('$20.00'), 'Converted receipt note must preserve original USD amount');
+
+    const stmtMod = loadTsModule('src/services/statementScanner.ts', {
+      '@google/genai': { GoogleGenAI: class {}, Type: {} },
+      'react-native': { Platform: { OS: 'android' } },
+      'expo-file-system/legacy': {},
+      'expo-document-picker': {},
+    });
+    const convertedStmt = stmtMod.convertScannedStatementToIdr(
+      {
+        bankName: 'Chase',
+        accountNumber: '1234',
+        accountType: 'Bank',
+        currency: 'USD',
+        periodLabel: 'Dec 2026',
+        openingBalance: 100,
+        closingBalance: 80,
+        transactions: [
+          {
+            id: 's1',
+            merchantName: 'GitHub',
+            transactionDate: '2026-12-10',
+            transactionTime: '10:00',
+            category: 'Bills',
+            type: 'expense',
+            amount: 10,
+            paymentMethod: 'Card',
+            notes: '',
+            selected: true,
+          },
+        ],
+      },
+      16000
+    );
+    assert.strictEqual(convertedStmt.currency, 'IDR');
+    assert.strictEqual(convertedStmt.openingBalance, 1600000);
+    assert.strictEqual(convertedStmt.transactions[0].amount, 160000);
+    assert(convertedStmt.transactions[0].notes.includes('$10.00'));
+
+    const settingsSrc = readRepo('src/components/modals/SettingsModal.tsx');
+    assert(settingsSrc.includes('Optional daily auto-backup') && settingsSrc.includes('NFC e-money check (read-only)'), 'Privacy sheet must reflect local auto-backup & read-only NFC');
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

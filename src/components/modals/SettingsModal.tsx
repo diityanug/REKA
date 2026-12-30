@@ -169,8 +169,18 @@ const PRIVACY_SECTIONS: PrivacySection[] = [
     items: [
       {
         key: 'records',
-        title: 'Financial records',
-        body: 'Accounts, pockets, budgets, transactions, and saved receipt photos are stored exclusively on your device. Uninstalling the app or wiping data removes them permanently.',
+        title: 'Financial records & local safety net',
+        body: 'Accounts, pockets, budgets, transactions, and saved receipt photos are stored exclusively on your device. If you wipe data, a local recovery snapshot stays available under "Undo Last Wipe" until replaced or uninstalled.',
+      },
+      {
+        key: 'autobackup',
+        title: 'Optional daily auto-backup',
+        body: 'When enabled on Android, REKA writes rolling backup files (latest and previous) directly into the local folder you choose via Android storage permissions. Files never touch REKA servers.',
+      },
+      {
+        key: 'nfc',
+        title: 'NFC e-money check (read-only)',
+        body: 'Scanning a contactless e-money card reads its public balance and card number locally on your device without sending card data anywhere or modifying your REKA accounts.',
       },
       {
         key: 'lock',
@@ -556,8 +566,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
       AppHaptics.success();
       showAlert(
-        'Auto-Backup Active',
-        `Daily backups (rolling 2 files) are now saved in "${res.status?.directoryLabel || 'selected folder'}".`,
+        res.preservedExistingBackup ? 'Auto-Backup Connected' : 'Auto-Backup Active',
+        res.preservedExistingBackup
+          ? `Connected "${res.status?.directoryLabel || 'selected folder'}". Existing backup files in this folder were kept safe because your current data is empty — daily backups will resume once you restore or add data.`
+          : `Daily backups (rolling 2 files) are now saved in "${res.status?.directoryLabel || 'selected folder'}".`,
         undefined,
         'success'
       );
@@ -651,6 +663,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             setUndoing(true);
             try {
               await onUndoRestore();
+              const nextAutoStatus = await getAutoBackupStatus().catch(() => null);
+              if (nextAutoStatus) setAutoBackupStatus(nextAutoStatus);
               AppHaptics.success();
               showAlert(
                 isUndoWipe ? 'Data Recovered' : 'Restore Undone',

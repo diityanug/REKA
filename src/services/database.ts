@@ -2569,6 +2569,8 @@ export async function updateTransaction(
       type: TransactionType;
       amount: number;
       currency?: CurrencyType;
+      merchant_name?: string;
+      category?: string;
       transfer_pair_id?: string;
       investment_asset_id?: string;
       is_lent?: number;
@@ -2578,7 +2580,7 @@ export async function updateTransaction(
       deleted_wallet_name?: string;
       deleted_pocket_name?: string;
     }>(
-      'SELECT wallet_id, pocket_id, type, amount, currency, transfer_pair_id, investment_asset_id, is_lent, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name FROM transactions WHERE id = ?',
+      'SELECT wallet_id, pocket_id, type, amount, currency, merchant_name, category, transfer_pair_id, investment_asset_id, is_lent, lent_repaid_amount, lent_status, lent_parent_tx_id, deleted_wallet_name, deleted_pocket_name FROM transactions WHERE id = ?',
       id
     );
 
@@ -2589,8 +2591,15 @@ export async function updateTransaction(
       throw new Error('This archived transaction belongs to a deleted account or pocket and cannot be modified.');
     }
     if (oldTx.investment_asset_id) {
+      const mName = (oldTx.merchant_name || '').trim();
+      const isDepositEntry =
+        /^(Place|Disburse|Early Break)\s+/i.test(mName) ||
+        /^Interest\s*·\s*/i.test(mName) ||
+        (oldTx.category || '').trim().toLowerCase() === 'interest';
       throw new Error(
-        'Investment trade entries cannot be edited directly. Delete the entry or edit the asset in Portfolio.'
+        isDepositEntry
+          ? 'Time deposit entries cannot be edited directly. Delete this entry or update the deposit in Portfolio.'
+          : 'Investment trade entries cannot be edited directly. Delete the entry or edit the asset in Portfolio.'
       );
     }
     if (oldTx.transfer_pair_id) {
@@ -4275,6 +4284,9 @@ export async function executeInvestmentTrade(
     if (!asset) {
       throw new Error('Investment asset was not found.');
     }
+    if (normalizeInvestmentType(asset.type) === 'deposit') {
+      throw new Error('Time deposits must be managed using Disburse or Rollover.');
+    }
 
     const wCurr: CurrencyType = wallet.currency === 'USD' ? 'USD' : 'IDR';
     const aCurr: CurrencyType = asset.currency === 'USD' ? 'USD' : 'IDR';
@@ -4641,7 +4653,7 @@ export async function createAndBuyInvestmentAsset(
     await db.runAsync(
       `INSERT INTO transactions
          (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
-       VALUES (?, ?, ?, ?, 'Transfer', 'expense', ?, ?, 0, 0, ?, 'Investment', ?, '', NULL, ?, ?, 'buy')`,
+       VALUES (?, ?, ?, ?, 'Transfer', 'expense', ?, ?, 0, 0, ?, ?, ?, '', NULL, ?, ?, 'buy')`,
       txId,
       wallet.id,
       pocketId,
@@ -4649,6 +4661,7 @@ export async function createAndBuyInvestmentAsset(
       walletAmount,
       wCurr,
       updatedAt,
+      isDepositAsset ? 'Time Deposit' : 'Investment',
       noteParts.join(' • ').slice(0, 500),
       safeRate,
       assetId
@@ -4780,7 +4793,7 @@ export async function disburseDepositAsset(
       await db.runAsync(
         `INSERT INTO transactions
            (id, wallet_id, pocket_id, merchant_name, category, type, amount, currency, tax_amount, discount_amount, timestamp, payment_method, notes, image_uri, transfer_pair_id, exchange_rate, investment_asset_id, investment_action)
-         VALUES (?, ?, ?, ?, 'Transfer', 'income', ?, 'IDR', 0, 0, ?, 'Investment', ?, '', NULL, 0, ?, 'sell')`,
+         VALUES (?, ?, ?, ?, 'Transfer', 'income', ?, 'IDR', 0, 0, ?, 'Time Deposit', ?, '', NULL, 0, ?, 'sell')`,
         principalTxId,
         wallet.id,
         pocketId,
@@ -5043,14 +5056,25 @@ export async function deleteInvestmentAsset(
           );
         }
 
-        // Reverse all linked buy (+amount) and sell (-amount) legs atomically
+        // Reverse all linked buy/placement (+amount) and sell/interest (-amount) legs atomically,
+        // preventing any affected wallet's Main Balance from dropping below zero.
+        const reversalLegs = linkedRows.map((row) => ({
+          walletId: row.wallet_id,
+          pocketId: row.pocket_id || '',
+          delta: row.type === 'expense' ? row.amount : -row.amount,
+        }));
+        const netByWallet = new Map<string, number>();
+        for (const leg of reversalLegs) {
+          netByWallet.set(leg.walletId, (netByWallet.get(leg.walletId) || 0) + leg.delta);
+        }
+        const disallowNegativeWalletIds = Array.from(netByWallet.entries())
+          .filter(([, net]) => net < -1e-9)
+          .map(([walletId]) => walletId);
+
         await applyBalanceDeltasBatch(
           db,
-          linkedRows.map((row) => ({
-            walletId: row.wallet_id,
-            pocketId: row.pocket_id || '',
-            delta: row.type === 'expense' ? row.amount : -row.amount,
-          }))
+          reversalLegs,
+          disallowNegativeWalletIds.length > 0 ? { disallowNegativeWalletIds } : undefined
         );
 
         for (const row of linkedRows) {
@@ -5851,7 +5875,11 @@ export async function wipeAllData(): Promise<void> {
       );
     }
   });
-  await clearAllReceiptImages();
+  // Only delete local receipt photos when no recovery snapshot is retained;
+  // otherwise Undo Last Wipe would restore transactions with broken photo links.
+  if (!preWipeSnapshot && !existingSnapshot) {
+    await clearAllReceiptImages();
+  }
 }
 
 // ---------------------------------------------------------------
@@ -5875,11 +5903,6 @@ export async function getPreRestoreSnapshotInfo(): Promise<PreRestoreSnapshotInf
     available: snapshot.trim().length > 2,
     reason: rawReason === 'wipe' ? 'wipe' : 'restore',
   };
-}
-
-export async function hasPreRestoreSnapshot(): Promise<boolean> {
-  const info = await getPreRestoreSnapshotInfo();
-  return info.available;
 }
 
 export async function restorePreRestoreSnapshot(): Promise<void> {

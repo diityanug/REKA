@@ -4,6 +4,7 @@ import { Check } from 'lucide-react-native';
 import { Palette, Typography } from '../theme/tokens';
 import { Transaction } from '../types';
 import { formatCurrency, formatDateTime } from '../utils/formatters';
+import { classifyDepositTransaction } from '../utils/deposits';
 import { CategoryIcon } from './CategoryIcon';
 import { ScalePressable } from './MotionPrimitives';
 
@@ -119,11 +120,16 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
     : effectiveFlow === 'in'
       ? Palette.accentTeal
       : Palette.ink;
-  const ledgerCategoryLabel = tx.investmentAssetId
-    ? 'Investment'
-    : isTransfer
-      ? 'Transfer'
-      : tx.category?.trim() || (isExpense ? 'Expense' : 'Income');
+  const depositTx = classifyDepositTransaction(tx);
+  const ledgerCategoryLabel = depositTx
+    ? depositTx.kind === 'interest'
+      ? 'Interest'
+      : 'Deposit'
+    : tx.investmentAssetId
+      ? 'Investment'
+      : isTransfer
+        ? 'Transfer'
+        : tx.category?.trim() || (isExpense ? 'Expense' : 'Income');
   const ledgerAccountText = resolvedAccountLabel || 'Main Balance';
   const ledgerDateStr = formatDateTime(tx.timestamp);
 

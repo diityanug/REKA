@@ -110,6 +110,8 @@ import {
   BiometricCapabilities,
 } from '../services/authService';
 import { generateAndShareStatementPdf } from '../services/statementPdfGenerator';
+import { clearAutoBackupWipeGuardNotice } from '../services/autoBackupService';
+import { classifyDepositTransaction } from '../utils/deposits';
 import { clearSensitiveTempFiles } from '../utils/fileStorage';
 
 interface UseFinanceDataProps {
@@ -1367,6 +1369,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
 
   const handleDeleteTransaction = useCallback(
     (tx: Transaction, onDeleted?: () => void) => {
+      const depositTx = classifyDepositTransaction(tx);
       const isInvestmentTrade = Boolean(tx.investmentAssetId);
       const isTransfer =
         !isInvestmentTrade &&
@@ -1374,16 +1377,20 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
           tx.paymentMethod === 'Transfer' ||
           Boolean(tx.transferPairId));
 
-      const alertTitle = isInvestmentTrade
-        ? 'Delete Investment Entry'
-        : isTransfer
-          ? 'Delete Transfer'
-          : 'Delete Transaction';
-      const alertMessage = isInvestmentTrade
-        ? `Delete "${tx.merchantName}"? Your wallet balance will be reverted, but the investment asset's cost basis, quantity, and current value will NOT automatically roll back.`
-        : isTransfer
-          ? `Delete this transfer record? The amount will be reversed for both source and destination accounts.`
-          : `Delete transaction from "${tx.merchantName}"? The amount will be reverted to your balance.`;
+      const alertTitle = depositTx
+        ? 'Delete Deposit Entry'
+        : isInvestmentTrade
+          ? 'Delete Investment Entry'
+          : isTransfer
+            ? 'Delete Transfer'
+            : 'Delete Transaction';
+      const alertMessage = depositTx
+        ? `Delete "${tx.merchantName}"? Your wallet balance will be reverted, and any active deposit terms in Portfolio will NOT automatically roll back.`
+        : isInvestmentTrade
+          ? `Delete "${tx.merchantName}"? Your wallet balance will be reverted, but the investment asset's cost basis, quantity, and current value will NOT automatically roll back.`
+          : isTransfer
+            ? `Delete this transfer record? The amount will be reversed for both source and destination accounts.`
+            : `Delete transaction from "${tx.merchantName}"? The amount will be reverted to your balance.`;
 
       showAlert(
         alertTitle,
@@ -1415,14 +1422,22 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     (ids: string[], onDeleted?: () => void) => {
       if (!ids || ids.length === 0) return;
       const idSet = new Set(ids);
-      const hasInvestmentTrade = transactions.some(
+      const selectedLinked = transactions.filter(
         (tx) => idSet.has(tx.id) && Boolean(tx.investmentAssetId)
       );
+      const hasDepositEntry = selectedLinked.some((tx) => Boolean(classifyDepositTransaction(tx)));
+      const hasInvestmentTrade = selectedLinked.some((tx) => !classifyDepositTransaction(tx));
+      const batchMessage =
+        hasDepositEntry && hasInvestmentTrade
+          ? 'Account balances will be restored. Linked investment and deposit entries will NOT automatically roll back their Portfolio positions.'
+          : hasDepositEntry
+            ? 'Account balances will be restored. Selected deposit entries will NOT automatically roll back active deposit terms in Portfolio.'
+            : hasInvestmentTrade
+              ? 'Account balances will be restored. Some selected entries are investment trades — their asset cost basis, quantity, and value will NOT automatically roll back.'
+              : 'This will restore all corresponding account balances and cannot be undone.';
       showAlert(
         `Delete ${ids.length} Transaction${ids.length > 1 ? 's' : ''}?`,
-        hasInvestmentTrade
-          ? 'Account balances will be restored. Some selected entries are investment trades — their asset cost basis, quantity, and value will NOT automatically roll back.'
-          : 'This will restore all corresponding account balances and cannot be undone.',
+        batchMessage,
         [
           { text: 'Cancel', style: 'cancel' },
           {
@@ -1607,6 +1622,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
 
   const handleUndoRestore = useCallback(async () => {
     await restorePreRestoreSnapshot();
+    await clearAutoBackupWipeGuardNotice();
     await loadData();
   }, [loadData]);
 
@@ -1878,7 +1894,13 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         AppHaptics.success();
         return true;
       } catch (err: any) {
-        showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+        const noticeTitle =
+          input.type === 'deposit'
+            ? 'Deposit Notice'
+            : input.type === 'fx'
+              ? 'Currency Notice'
+              : 'Investment Notice';
+        showAlert(noticeTitle, toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
         return false;
       }
     },
@@ -1887,6 +1909,13 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
 
   const handleDeleteInvestmentAsset = useCallback(
     async (id: string, options?: DeleteInvestmentAssetOptions): Promise<boolean> => {
+      const targetAsset = investmentAssets.find((item) => item.id === id);
+      const noticeTitle =
+        targetAsset?.type === 'deposit'
+          ? 'Deposit Notice'
+          : targetAsset?.type === 'fx'
+            ? 'Currency Notice'
+            : 'Investment Notice';
       try {
         await deleteInvestmentAsset(id, options);
         await loadData();
@@ -1897,7 +1926,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
           showAlert('Cannot Revert Balance', err.message, undefined, 'warning');
         } else {
           showAlert(
-            'Investment Notice',
+            noticeTitle,
             toUserFriendlyErrorMessage(err, 'database'),
             undefined,
             'error'
@@ -1906,7 +1935,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         return false;
       }
     },
-    [loadData, showAlert]
+    [investmentAssets, loadData, showAlert]
   );
 
   const handleExecuteInvestmentTrade = useCallback(
@@ -1953,7 +1982,13 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
             'warning'
           );
         } else {
-          showAlert('Investment Notice', toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
+          const noticeTitle =
+            params.type === 'deposit'
+              ? 'Deposit Notice'
+              : params.type === 'fx'
+                ? 'Currency Notice'
+                : 'Investment Notice';
+          showAlert(noticeTitle, toUserFriendlyErrorMessage(err, 'database'), undefined, 'error');
         }
         return null;
       }

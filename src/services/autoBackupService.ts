@@ -211,6 +211,43 @@ function getEntryName(entry: File | Directory): string {
  * Writes the new latest JSON into the chosen SAF directory while preserving the prior
  * latest snapshot in `reka-auto-previous.json` (rolling 2-file rotation, max 2 files).
  */
+async function writeTextSafelyToSlot(
+  directory: Directory,
+  existingMatches: File[],
+  basename: string,
+  content: string
+): Promise<void> {
+  // Prefer overwriting the primary existing file in-place so there is never a window
+  // where the backup disappears if storage is full or SAF throws mid-write.
+  if (existingMatches.length > 0) {
+    try {
+      await existingMatches[0].write(content);
+      for (const extra of existingMatches.slice(1)) {
+        try {
+          extra.delete();
+        } catch {
+          // Best-effort duplicate cleanup
+        }
+      }
+      return;
+    } catch {
+      // Fall back to create-first then remove old files only after the new write succeeds
+    }
+  }
+
+  const nextFile = directory.createFile(basename, 'application/json');
+  await nextFile.write(content);
+
+  for (const oldFile of existingMatches) {
+    if (oldFile.uri === nextFile.uri) continue;
+    try {
+      oldFile.delete();
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
 async function writeRollingBackupFiles(
   directoryUri: string,
   freshJson: string
@@ -240,29 +277,17 @@ async function writeRollingBackupFiles(
     }
 
     if (existingLatestContent.trim().startsWith('{')) {
-      for (const oldPrev of prevMatches) {
-        try {
-          oldPrev.delete();
-        } catch {
-          // Best-effort cleanup
-        }
-      }
-      const nextPrevFile = directory.createFile(AUTO_BACKUP_PREV_BASENAME, 'application/json');
-      await nextPrevFile.write(existingLatestContent);
+      await writeTextSafelyToSlot(
+        directory,
+        prevMatches,
+        AUTO_BACKUP_PREV_BASENAME,
+        existingLatestContent
+      );
       rotatedPrevious = true;
-    }
-
-    for (const oldLatest of latestMatches) {
-      try {
-        oldLatest.delete();
-      } catch {
-        // Best-effort cleanup
-      }
     }
   }
 
-  const nextLatestFile = directory.createFile(AUTO_BACKUP_LATEST_BASENAME, 'application/json');
-  await nextLatestFile.write(freshJson);
+  await writeTextSafelyToSlot(directory, latestMatches, AUTO_BACKUP_LATEST_BASENAME, freshJson);
   return { rotatedPrevious };
 }
 
@@ -306,7 +331,7 @@ export async function getAutoBackupStatus(): Promise<AutoBackupStatus> {
   };
 }
 
-export async function syncAutoBackupTaskRegistration(enabled: boolean): Promise<void> {
+async function syncAutoBackupTaskRegistration(enabled: boolean): Promise<void> {
   if (Platform.OS !== 'android') return;
   const mods = loadBackgroundModules();
   if (!mods) return;
@@ -462,6 +487,7 @@ export async function runAutoBackupNow(options: {
 export async function pickAndConfigureAutoBackupFolder(): Promise<{
   configured: boolean;
   cancelled?: boolean;
+  preservedExistingBackup?: boolean;
   status?: AutoBackupStatus;
   error?: string;
 }> {
@@ -479,27 +505,103 @@ export async function pickAndConfigureAutoBackupFolder(): Promise<{
     }
 
     const label = formatBackupDirectoryLabel(picked.uri);
-    await Promise.all([
-      setSetting(KEY_DIR_URI, picked.uri),
-      setSetting(KEY_DIR_LABEL, label),
-      setSetting(KEY_ENABLED, '1'),
-      setSetting(KEY_LAST_ERROR, ''),
-    ]);
+    const nowIso = new Date().toISOString();
 
-    await syncAutoBackupTaskRegistration(true);
-    const runResult = await runAutoBackupNow({ force: true, trigger: 'manual' });
-    if (runResult.outcome === 'error') {
+    // Verify we can actually write to the selected folder BEFORE persisting config/enabling it,
+    // so a failed or read-only folder never leaves Settings stuck in an enabled error state.
+    try {
+      const exportJson = await exportAllData();
+      const parsed = JSON.parse(exportJson);
+      const currentTxCount = Array.isArray(parsed.transactions) ? parsed.transactions.length : 0;
+      const currentAssetCount = Array.isArray(parsed.investmentAssets)
+        ? parsed.investmentAssets.length
+        : 0;
+      const currentWallets: { balance?: number }[] = Array.isArray(parsed.wallets)
+        ? parsed.wallets
+        : [];
+      const currentTotalBalance = currentWallets.reduce(
+        (sum, w) => sum + (Number(w.balance) || 0),
+        0
+      );
+      const currentHash = computeBackupContentFingerprint(exportJson);
+
+      const isEffectivelyEmpty =
+        currentTxCount === 0 &&
+        currentAssetCount === 0 &&
+        currentWallets.length <= 1 &&
+        Math.abs(currentTotalBalance) < 0.01;
+
+      const directory = new Directory(picked.uri);
+      const existingEntries = directory.list();
+      const hasExistingBackup = existingEntries.some(
+        (entry) =>
+          entry instanceof File &&
+          matchesAutoBackupFile(getEntryName(entry), AUTO_BACKUP_LATEST_BASENAME)
+      );
+
+      // Protect existing backup files if user connects a previous backup folder from a fresh/empty install
+      if (isEffectivelyEmpty && hasExistingBackup) {
+        const probeName = `reka-write-probe-${Date.now()}`;
+        const probeFile = directory.createFile(probeName, 'application/json');
+        try {
+          await probeFile.write('{}');
+        } finally {
+          try {
+            probeFile.delete();
+          } catch {
+            // Best-effort probe cleanup
+          }
+        }
+
+        const safeMsg =
+          'Folder connected. Existing backup files were preserved because your current data is empty.';
+        await Promise.all([
+          setSetting(KEY_DIR_URI, picked.uri),
+          setSetting(KEY_DIR_LABEL, label),
+          setSetting(KEY_ENABLED, '1'),
+          setSetting(KEY_LAST_CHECKED_AT, nowIso),
+          setSetting(KEY_LAST_STATUS, 'skipped_empty'),
+          setSetting(KEY_LAST_ERROR, safeMsg),
+        ]);
+
+        await syncAutoBackupTaskRegistration(true);
+        return {
+          configured: true,
+          preservedExistingBackup: true,
+          status: await getAutoBackupStatus(),
+        };
+      }
+
+      await writeRollingBackupFiles(picked.uri, exportJson);
+
+      await Promise.all([
+        setSetting(KEY_DIR_URI, picked.uri),
+        setSetting(KEY_DIR_LABEL, label),
+        setSetting(KEY_ENABLED, '1'),
+        setSetting(KEY_LAST_AT, nowIso),
+        setSetting(KEY_LAST_CHECKED_AT, nowIso),
+        setSetting(KEY_LAST_HASH, currentHash),
+        setSetting(KEY_LAST_TX_COUNT, String(currentTxCount)),
+        setSetting(KEY_LAST_STATUS, 'ok'),
+        setSetting(KEY_LAST_ERROR, ''),
+      ]);
+
+      await syncAutoBackupTaskRegistration(true);
+      return {
+        configured: true,
+        status: await getAutoBackupStatus(),
+      };
+    } catch (writeErr: any) {
+      const writeMsg = String(writeErr?.message || '');
+      const friendly = /permission|denied|security|eacces/i.test(writeMsg)
+        ? 'Could not write to the selected folder. Please pick a writable folder in Documents or Downloads.'
+        : 'Could not write the initial backup to the selected folder. Please try another folder.';
       return {
         configured: false,
-        error: runResult.error || 'Could not write initial backup to the selected folder.',
-        status: runResult.status,
+        error: friendly,
+        status: await getAutoBackupStatus(),
       };
     }
-
-    return {
-      configured: true,
-      status: runResult.status,
-    };
   } catch (err: any) {
     const msg = String(err?.message || '');
     if (/cancel|dismiss/i.test(msg)) {
@@ -519,6 +621,21 @@ export async function setAutoBackupEnabled(enabled: boolean): Promise<AutoBackup
   }
   await syncAutoBackupTaskRegistration(enabled);
   return getAutoBackupStatus();
+}
+
+/**
+ * Clears a stale `skipped_wipe_guard` pause banner once the user recovers data
+ * (e.g. via Undo Last Wipe), so Settings immediately reflects a healthy state.
+ */
+export async function clearAutoBackupWipeGuardNotice(): Promise<void> {
+  try {
+    const status = await getSetting(KEY_LAST_STATUS, '');
+    if (status === 'skipped_wipe_guard') {
+      await Promise.all([setSetting(KEY_LAST_STATUS, ''), setSetting(KEY_LAST_ERROR, '')]);
+    }
+  } catch {
+    // Best-effort cleanup
+  }
 }
 
 /**

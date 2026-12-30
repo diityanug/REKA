@@ -353,3 +353,47 @@ export function computeNextRolloverDates(
     nextTenorDays: safeDays,
   };
 }
+
+export type DepositTxKind = 'place' | 'disburse' | 'interest';
+
+/**
+ * Classifies a Time Deposit-linked transaction (`Place ...`, `Disburse ...`, `Early Break ...`, `Interest · ...`)
+ * even after the deposit matures/disburses and is removed from active `investment_assets`.
+ */
+export function classifyDepositTransaction(tx: {
+  investmentAssetId?: string;
+  merchantName?: string;
+  category?: string;
+}): { kind: DepositTxKind; depositName: string; isEarlyBreak?: boolean } | null {
+  if (!tx.investmentAssetId) return null;
+  const merchant = (tx.merchantName || '').trim();
+  if (/^Place\s+/i.test(merchant)) {
+    return {
+      kind: 'place',
+      depositName: merchant.replace(/^Place\s+/i, '').trim() || merchant,
+    };
+  }
+  if (/^Early Break\s+/i.test(merchant)) {
+    return {
+      kind: 'disburse',
+      isEarlyBreak: true,
+      depositName: merchant.replace(/^Early Break\s+/i, '').trim() || merchant,
+    };
+  }
+  if (/^Disburse\s+/i.test(merchant)) {
+    return {
+      kind: 'disburse',
+      depositName: merchant.replace(/^Disburse\s+/i, '').trim() || merchant,
+    };
+  }
+  if (
+    /^Interest\s*·\s*/i.test(merchant) ||
+    (tx.category || '').trim().toLowerCase() === 'interest'
+  ) {
+    return {
+      kind: 'interest',
+      depositName: merchant.replace(/^Interest\s*·\s*/i, '').trim() || merchant,
+    };
+  }
+  return null;
+}

@@ -780,3 +780,42 @@ export function markDuplicateStatementTransactions(
     };
   });
 }
+
+/**
+ * Converts a USD bank e-statement into IDR when the user only holds IDR accounts,
+ * preserving the original USD amount and applied rate on each transaction's notes.
+ */
+export function convertScannedStatementToIdr(
+  data: ExtractedStatementData,
+  usdToIdrRate: number
+): ExtractedStatementData {
+  if (data.currency !== 'USD') return data;
+  const safeRate = Number.isFinite(usdToIdrRate) && usdToIdrRate > 0 ? usdToIdrRate : 16000;
+  const toIdr = (v: number) => Math.round(Math.max(0, v) * safeRate);
+  const rateStr = `Rp ${Math.round(safeRate).toLocaleString('id-ID')}`;
+
+  return {
+    ...data,
+    currency: 'IDR',
+    openingBalance:
+      typeof data.openingBalance === 'number' && Number.isFinite(data.openingBalance)
+        ? Math.round(data.openingBalance * safeRate)
+        : data.openingBalance,
+    closingBalance:
+      typeof data.closingBalance === 'number' && Number.isFinite(data.closingBalance)
+        ? Math.round(data.closingBalance * safeRate)
+        : data.closingBalance,
+    transactions: data.transactions.map((tx) => {
+      const origUsdStr = `$${tx.amount.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+      const fxNote = `Converted from ${origUsdStr} (1 USD = ${rateStr})`;
+      return {
+        ...tx,
+        amount: toIdr(tx.amount),
+        notes: [tx.notes?.trim(), fxNote].filter(Boolean).join(' • ').slice(0, 300),
+      };
+    }),
+  };
+}

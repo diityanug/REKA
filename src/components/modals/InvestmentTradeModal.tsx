@@ -988,6 +988,7 @@ export const InvestmentTradeModal: React.FC<InvestmentTradeModalProps> = ({
 
       <CustomAlertModal
         visible={alertConfig.visible}
+        alertId={alertConfig.id}
         title={alertConfig.title}
         message={alertConfig.message}
         buttons={alertConfig.buttons}

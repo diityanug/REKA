@@ -880,7 +880,9 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
           </View>
 
           {assetTransactions.length === 0 ? (
-            <Text style={styles.emptyActivityText}>No buy or sell activity logged yet</Text>
+            <Text style={styles.emptyActivityText}>
+              {isDeposit ? 'No deposit activity logged yet' : 'No buy or sell activity logged yet'}
+            </Text>
           ) : (
             <View>
               {displayedTxs.map((tx, idx) => {

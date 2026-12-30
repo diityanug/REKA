@@ -22,6 +22,7 @@ import {
   Building2,
   Smartphone,
   Banknote,
+  ShieldCheck,
   TrendingUp,
   CreditCard,
   HandCoins,
@@ -43,6 +44,7 @@ import {
   isReservedTransferCategory,
 } from '../../types';
 import { getTransactionItems, getLentRepayments } from '../../services/database';
+import { classifyDepositTransaction } from '../../utils/deposits';
 import { sanitizeLocalReceiptUri } from '../../utils/receiptStorage';
 import { useLastDefined } from '../../hooks/useLastDefined';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
@@ -190,6 +192,7 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       : [];
 
   const isExpense = currentTx.type === 'expense';
+  const depositTx = classifyDepositTransaction(currentTx);
   const isInvestmentTrade = Boolean(currentTx.investmentAssetId);
   const isInvestmentSell =
     isInvestmentTrade && (currentTx.investmentAction === 'sell' || !isExpense);
@@ -497,19 +500,27 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     };
   })();
 
-  const heroPillLabel = isInvestmentTrade
-    ? isInvestmentSell
-      ? 'Investment Sell'
-      : 'Investment Buy'
-    : isTransfer
-      ? isCrossCurrency
-        ? `Cross-Currency · ${fromCurrency} → ${toCurrency}`
-        : 'Account Transfer'
-      : currentTx.isLent
-        ? currentTx.type === 'income'
-          ? 'Borrowed Money'
-          : 'Lent Money'
-        : currentTx.category;
+  const heroPillLabel = depositTx
+    ? depositTx.kind === 'place'
+      ? 'Deposit Placement'
+      : depositTx.kind === 'disburse'
+        ? depositTx.isEarlyBreak
+          ? 'Early Break Principal'
+          : 'Deposit Principal'
+        : 'Deposit Interest'
+    : isInvestmentTrade
+      ? isInvestmentSell
+        ? 'Investment Sell'
+        : 'Investment Buy'
+      : isTransfer
+        ? isCrossCurrency
+          ? `Cross-Currency · ${fromCurrency} → ${toCurrency}`
+          : 'Account Transfer'
+        : currentTx.isLent
+          ? currentTx.type === 'income'
+            ? 'Borrowed Money'
+            : 'Lent Money'
+          : currentTx.category;
 
   const statusInfo = (() => {
     if (isArchived) return { label: 'Archived', color: Palette.muted };
@@ -521,27 +532,35 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
     return { label: 'Completed', color: '#1F7A54' };
   })();
 
-  const typeDisplayLabel = isInvestmentTrade
-    ? isInvestmentSell
-      ? 'Sell Investment'
-      : 'Buy Investment'
-    : isTransfer
-      ? isCrossCurrency
-        ? `Cross-Currency (${fromCurrency} → ${toCurrency})`
-        : isExpense
-          ? 'Transfer Out'
-          : 'Transfer In'
-      : currentTx.isLent
-        ? currentTx.type === 'income'
-          ? 'Borrowed Money'
-          : 'Lent Money'
-        : currentTx.lentParentTxId
-          ? currentTx.type === 'expense'
-            ? 'Debt Repayment'
-            : 'Loan Repayment'
+  const typeDisplayLabel = depositTx
+    ? depositTx.kind === 'place'
+      ? 'Place Deposit'
+      : depositTx.kind === 'disburse'
+        ? depositTx.isEarlyBreak
+          ? 'Early Break Deposit'
+          : 'Disburse Deposit'
+        : 'Deposit Interest'
+    : isInvestmentTrade
+      ? isInvestmentSell
+        ? 'Sell Investment'
+        : 'Buy Investment'
+      : isTransfer
+        ? isCrossCurrency
+          ? `Cross-Currency (${fromCurrency} → ${toCurrency})`
           : isExpense
-            ? 'Expense'
-            : 'Income';
+            ? 'Transfer Out'
+            : 'Transfer In'
+        : currentTx.isLent
+          ? currentTx.type === 'income'
+            ? 'Borrowed Money'
+            : 'Lent Money'
+          : currentTx.lentParentTxId
+            ? currentTx.type === 'expense'
+              ? 'Debt Repayment'
+              : 'Loan Repayment'
+            : isExpense
+              ? 'Expense'
+              : 'Income';
 
   // Card 1: Core transaction summary rows (matches reference top card)
   const summaryRows: DetailRowItem[] = [
@@ -577,13 +596,15 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
   // Card 2: Account & Merchant / Payment details (matches reference second card for non-transfer)
   const channelRows: DetailRowItem[] = [];
   if (!isTransfer) {
-    const assetDisplayName = isInvestmentTrade
-      ? currentTx.merchantName.replace(/^(Buy|Sell)\s+/i, '').trim() || currentTx.merchantName
-      : currentTx.merchantName;
+    const assetDisplayName = depositTx
+      ? depositTx.depositName
+      : isInvestmentTrade
+        ? currentTx.merchantName.replace(/^(Buy|Sell)\s+/i, '').trim() || currentTx.merchantName
+        : currentTx.merchantName;
 
     channelRows.push({
       key: 'merchant',
-      label: isInvestmentTrade ? 'Asset' : isExpense ? 'Merchant' : 'Source',
+      label: depositTx ? 'Deposit' : isInvestmentTrade ? 'Asset' : isExpense ? 'Merchant' : 'Source',
       content: (
         <Text style={styles.detailValue}>
           {assetDisplayName}
@@ -650,16 +671,25 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
       });
     }
 
+    const displayChannel =
+      depositTx && currentTx.paymentMethod === 'Investment'
+        ? 'Time Deposit'
+        : currentTx.paymentMethod;
+
     channelRows.push({
       key: 'paymentMethod',
       label: isInvestmentTrade ? 'Channel' : 'Payment Channel',
       content: (
         <View style={styles.detailValueInline}>
           <View style={styles.inlineIconOffset}>
-            <PaymentMethodIcon method={currentTx.paymentMethod} size={14} color={Palette.ink} />
+            {depositTx && displayChannel === 'Time Deposit' ? (
+              <ShieldCheck size={14} color={Palette.ink} />
+            ) : (
+              <PaymentMethodIcon method={displayChannel} size={14} color={Palette.ink} />
+            )}
           </View>
           <Text style={styles.detailValue}>
-            {currentTx.paymentMethod}
+            {displayChannel}
           </Text>
         </View>
       ),
@@ -788,7 +818,9 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
                 },
               ]}
             >
-              {isInvestmentTrade ? (
+              {depositTx ? (
+                <ShieldCheck size={27} color={Palette.white} strokeWidth={2.1} />
+              ) : isInvestmentTrade ? (
                 <TrendingUp size={28} color={Palette.white} strokeWidth={2.1} />
               ) : isTransfer ? (
                 <ArrowLeftRight size={28} color={Palette.white} strokeWidth={2.1} />
@@ -847,7 +879,9 @@ export const TxDetailModal: React.FC<TxDetailModalProps> = ({
               { backgroundColor: heroTheme.pillBg },
             ]}
           >
-            {isInvestmentTrade ? (
+            {depositTx ? (
+              <ShieldCheck size={14} color={heroTheme.pillIcon} />
+            ) : isInvestmentTrade ? (
               <TrendingUp size={14} color={heroTheme.pillIcon} />
             ) : isTransfer ? (
               <ArrowLeftRight size={14} color={heroTheme.pillIcon} />

@@ -285,3 +285,42 @@ Rules:
     throw new Error('Invalid JSON format returned by receipt parser.');
   }
 }
+
+/**
+ * Converts a USD scanned receipt into IDR when the user only holds IDR accounts,
+ * preserving the original USD amount and applied rate in `notes`.
+ */
+export function convertScannedReceiptToIdr(
+  data: ExtractedReceiptData,
+  usdToIdrRate: number
+): ExtractedReceiptData {
+  if (data.currency !== 'USD') return data;
+  const safeRate = Number.isFinite(usdToIdrRate) && usdToIdrRate > 0 ? usdToIdrRate : 16000;
+  const toIdr = (v: number) => Math.round(Math.max(0, v) * safeRate);
+  const origUsdStr = `$${data.totalAmount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+  const rateStr = `Rp ${Math.round(safeRate).toLocaleString('id-ID')}`;
+  const fxNote = `Converted from ${origUsdStr} (1 USD = ${rateStr})`;
+  const mergedNotes = [data.notes?.trim(), fxNote].filter(Boolean).join(' • ').slice(0, 300);
+
+  return {
+    ...data,
+    currency: 'IDR',
+    totalAmount: toIdr(data.totalAmount),
+    taxAmount: typeof data.taxAmount === 'number' && data.taxAmount > 0 ? toIdr(data.taxAmount) : data.taxAmount,
+    discountAmount:
+      typeof data.discountAmount === 'number' && data.discountAmount > 0
+        ? toIdr(data.discountAmount)
+        : data.discountAmount,
+    notes: mergedNotes,
+    items: Array.isArray(data.items)
+      ? data.items.map((it) => ({
+          ...it,
+          unitPrice: toIdr(it.unitPrice),
+          totalPrice: toIdr(it.totalPrice),
+        }))
+      : data.items,
+  };
+}

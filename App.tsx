@@ -42,12 +42,17 @@ import {
   getSetting,
   setSetting,
 } from './src/services/database';
-import { extractReceiptFromBase64, isReceiptScannerConfigured } from './src/services/receiptScanner';
+import {
+  extractReceiptFromBase64,
+  isReceiptScannerConfigured,
+  convertScannedReceiptToIdr,
+} from './src/services/receiptScanner';
 import { maybeRunScheduledForegroundAutoBackup } from './src/services/autoBackupService';
 import {
   pickStatementFile,
   extractStatementFromFile,
   matchWalletForStatement,
+  convertScannedStatementToIdr,
   ExtractedStatementTx,
 } from './src/services/statementScanner';
 import { Palette, Typography } from './src/theme/tokens';
@@ -67,6 +72,7 @@ import {
 } from './src/utils/fileStorage';
 import { PAYMENT_METHODS } from './src/constants/presets';
 import { AppHaptics } from './src/utils/haptics';
+import { classifyDepositTransaction } from './src/utils/deposits';
 import { toUserFriendlyErrorMessage } from './src/utils/errorHandling';
 import {
   TabType,
@@ -382,6 +388,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
     categories,
     initialAppReady,
     activeCurrency,
+    exchangeRate,
     setSelectedMonth,
     lockSettingsLoaded,
     lockSettings,
@@ -1105,22 +1112,32 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       })();
 
       try {
-        const data = await extractReceiptFromBase64(base64, normalizedMime, controller.signal);
+        const rawData = await extractReceiptFromBase64(base64, normalizedMime, controller.signal);
         if (controller.signal.aborted || scanAbortRef.current !== controller) {
           if (sourceUri) void deleteTempCacheUri(sourceUri);
           return;
         }
         AppHaptics.success();
+
+        // In full-IDR setups (no USD accounts), auto-convert scanned USD receipts into IDR
+        // so the user never hits a dead-end asking to create a USD account.
+        const hasUsdWallet = wallets.some((w) => w.currency === 'USD');
+        const hasIdrWallet = wallets.some((w) => w.currency === 'IDR');
+        const data =
+          rawData.currency === 'USD' && !hasUsdWallet && hasIdrWallet
+            ? convertScannedReceiptToIdr(rawData, exchangeRate)
+            : rawData;
+
         setExtractedData(data);
         setScannedReceiptImageUri(sourceUri || '');
         setScannedReceiptBase64(base64);
 
         const preferredScanId = preferredScanWalletIdRef.current;
         preferredScanWalletIdRef.current = '';
-        const preferredWallet = preferredScanId
-          ? wallets.find((w) => w.id === preferredScanId)
-          : undefined;
         const detectedCurrency = data.currency || activeCurrency;
+        const preferredWallet = preferredScanId
+          ? wallets.find((w) => w.id === preferredScanId && w.currency === detectedCurrency)
+          : undefined;
         const matchingWallet =
           preferredWallet || wallets.find((w) => w.currency === detectedCurrency);
         if (matchingWallet) {
@@ -1164,6 +1181,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       setScannedReceiptImageUri,
       setScannedReceiptBase64,
       activeCurrency,
+      exchangeRate,
       wallets,
       setSelectedWalletId,
       setSelectedPocketId,
@@ -1291,13 +1309,21 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
           setScanning(true);
 
           try {
-            const stmtData = await extractStatementFromFile(
+            const rawStmtData = await extractStatementFromFile(
               file as any,
               [],
               controller.signal
             );
             if (controller.signal.aborted || scanAbortRef.current !== controller) return;
             AppHaptics.success();
+
+            // In full-IDR setups (no USD accounts), auto-convert scanned USD statements into IDR
+            const hasUsdWallet = wallets.some((w) => w.currency === 'USD');
+            const hasIdrWallet = wallets.some((w) => w.currency === 'IDR');
+            const stmtData =
+              rawStmtData.currency === 'USD' && !hasUsdWallet && hasIdrWallet
+                ? convertScannedStatementToIdr(rawStmtData, exchangeRate)
+                : rawStmtData;
 
             const { matchedWallet, isAutoMatched } = matchWalletForStatement(
               stmtData,
@@ -1330,7 +1356,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         }
       });
     },
-    [promptScannerNotConfigured, withAiConsent, wallets, openReviewStatement, showAlert]
+    [promptScannerNotConfigured, withAiConsent, wallets, exchangeRate, openReviewStatement, showAlert]
   );
 
   const handlePickStatementForTab = useCallback(() => {
@@ -1915,9 +1941,12 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
   const handleEditFromTxDetail = useCallback(
     (tx: Transaction) => {
       if (tx.investmentAssetId) {
+        const depositTx = classifyDepositTransaction(tx);
         showAlert(
-          'Cannot Edit Investment Entry',
-          'Buy/Sell investment entries cannot be edited as a transfer. Delete this entry (and update the asset manually in Portfolio) or edit the asset directly.',
+          depositTx ? 'Cannot Edit Deposit Entry' : 'Cannot Edit Investment Entry',
+          depositTx
+            ? 'Time deposit entries cannot be edited directly. Delete this entry or update the deposit in Portfolio.'
+            : 'Buy/Sell investment entries cannot be edited as a transfer. Delete this entry (and update the asset manually in Portfolio) or edit the asset directly.',
           undefined,
           'info'
         );

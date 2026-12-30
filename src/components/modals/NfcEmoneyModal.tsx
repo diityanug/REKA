@@ -365,14 +365,14 @@ export const NfcEmoneyModal: React.FC<NfcEmoneyModalProps> = ({
             <Text style={styles.stateTitle}>Could Not Read Card</Text>
             <Text style={styles.stateSubtitle}>{statusMessage}</Text>
 
-            {__DEV__ && debugLog ? (
+            {debugLog ? (
               <View style={styles.debugBox}>
                 <TouchableOpacity
                   style={styles.debugToggle}
                   onPress={() => setDebugOpen((v) => !v)}
                   activeOpacity={0.75}
                 >
-                  <Text style={styles.debugToggleText}>Dev APDU Log</Text>
+                  <Text style={styles.debugToggleText}>Scan Details</Text>
                   {debugOpen ? (
                     <ChevronUp size={15} color={Palette.muted} />
                   ) : (

@@ -38,6 +38,8 @@ function resolvePaymentGlyph(method?: string): MciGlyphName {
   ) {
     return 'contactless-payment';
   }
+  if (m.includes('deposit')) return 'shield-check-outline';
+  if (m.includes('invest') || m.includes('portfolio')) return 'chart-line';
   return 'dots-horizontal-circle-outline';
 }
 

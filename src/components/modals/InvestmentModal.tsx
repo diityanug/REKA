@@ -749,9 +749,26 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       const trade = linkedTrades[0];
       const w = wallets.find((item) => item.id === trade.walletId);
       const accountLabel = w?.name || trade.deletedWalletName || 'an account';
-      const tradeKind = trade.type === 'expense' ? 'Buy' : 'Sell';
+      const tradeKind = isDepositMode
+        ? trade.type === 'expense'
+          ? 'Placement'
+          : /^Interest\s*·/i.test(trade.merchantName)
+            ? 'Interest'
+            : 'Disbursement'
+        : trade.type === 'expense'
+          ? 'Buy'
+          : 'Sell';
       const amtStr = formatCurrency(trade.amount, trade.currency, privacyMode);
-      tradeSummary = `1 linked trade (${tradeKind} ${amtStr} · ${accountLabel})`;
+      tradeSummary = isDepositMode
+        ? `1 linked entry (${tradeKind} ${amtStr} · ${accountLabel})`
+        : `1 linked trade (${tradeKind} ${amtStr} · ${accountLabel})`;
+    } else if (isDepositMode) {
+      const placeCount = linkedTrades.filter((t) => t.type === 'expense').length;
+      const payoutCount = linkedTrades.length - placeCount;
+      const parts: string[] = [];
+      if (placeCount > 0) parts.push(`${placeCount} ${placeCount === 1 ? 'placement' : 'placements'}`);
+      if (payoutCount > 0) parts.push(`${payoutCount} ${payoutCount === 1 ? 'payout' : 'payouts'}`);
+      tradeSummary = `${linkedTrades.length} linked entries (${parts.join(', ')})`;
     } else {
       const buyCount = linkedTrades.filter((t) => t.type === 'expense').length;
       const sellCount = linkedTrades.length - buyCount;
@@ -761,14 +778,18 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
       tradeSummary = `${linkedTrades.length} linked trades (${parts.join(', ')})`;
     }
 
+    const deleteOnlyLabel = isDepositMode ? 'Delete Deposit Only' : 'Delete Asset Only';
+    const recordNoun = isDepositMode ? 'deposit records' : 'trade records';
+    const entityNoun = isDepositMode ? 'deposit' : 'asset';
+
     if (hasArchivedLinkedTrade) {
       showAlert(
         title,
-        `"${asset.name}" has ${tradeSummary}. Automatic balance reversal is unavailable because a linked account or pocket was deleted.\n\nYou can still remove this asset while keeping your transaction history.`,
+        `"${asset.name}" has ${tradeSummary}. Automatic balance reversal is unavailable because a linked account or pocket was deleted.\n\nYou can still remove this ${entityNoun} while keeping your transaction history.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Delete Asset Only',
+            text: deleteOnlyLabel,
             style: 'destructive',
             onPress: () => {
               void runDelete(false);
@@ -782,7 +803,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
     showAlert(
       title,
-      `"${asset.name}" has ${tradeSummary}.\n\nDelete those trade records and restore your account balance, or remove the asset only?`,
+      `"${asset.name}" has ${tradeSummary}.\n\nDelete those ${recordNoun} and restore your account balance, or remove the ${entityNoun} only?`,
       [
         {
           text: 'Delete & Revert Balance',
@@ -792,7 +813,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
           },
         },
         {
-          text: 'Delete Asset Only',
+          text: deleteOnlyLabel,
           style: 'secondary',
           onPress: () => {
             void runDelete(false);
@@ -1726,7 +1747,9 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
         visible={amountField !== null}
         title={
           amountField === 'buy'
-            ? `Purchase Amount (${wCurr})`
+            ? isDepositMode
+              ? 'Principal Amount (IDR)'
+              : `Purchase Amount (${wCurr})`
             : amountField === 'rate'
               ? `Exchange Rate (1 ${isFxMode ? fxCode : 'USD'} → IDR)`
               : amountField === 'fxQty'
@@ -1737,7 +1760,9 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
                     ? isFxMode
                       ? 'Cost Basis (IDR)'
                       : 'Cost Basis'
-                    : 'Current Value'
+                    : isDepositMode
+                      ? 'Principal Amount (IDR)'
+                      : 'Current Value'
         }
         subtitle={name.trim() || (isFxMode ? activeFxMeta.name : activeMeta.label)}
         initialAmount={
@@ -1897,6 +1922,7 @@ export const InvestmentModal: React.FC<InvestmentModalProps> = ({
 
       <CustomAlertModal
         visible={alertConfig.visible}
+        alertId={alertConfig.id}
         title={alertConfig.title}
         message={alertConfig.message}
         buttons={alertConfig.buttons}
