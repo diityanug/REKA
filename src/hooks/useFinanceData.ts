@@ -3,6 +3,7 @@ import {
   Wallet,
   Pocket,
   InvestmentAsset,
+  InvestmentSnapshot,
   Transaction,
   Category,
   AllocationPlan,
@@ -56,7 +57,10 @@ import {
   getDailyRoutines,
   saveDailyRoutines,
   getInvestmentAssets,
+  getInvestmentSnapshots,
   saveInvestmentAsset,
+  updateInvestmentAssetValue,
+  syncFxInvestmentSnapshots,
   deleteInvestmentAsset,
   executeInvestmentTrade,
   createAndBuyInvestmentAsset,
@@ -311,6 +315,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
   });
   const [dailyRoutines, setDailyRoutines] = useState<RoutineBundle[]>([]);
   const [investmentAssets, setInvestmentAssets] = useState<InvestmentAsset[]>([]);
+  const [investmentSnapshots, setInvestmentSnapshots] = useState<InvestmentSnapshot[]>([]);
   const [monthlyBudgetsMap, setMonthlyBudgetsMap] = useState<Record<CurrencyType, number>>({
     IDR: 0,
     USD: 0,
@@ -480,6 +485,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         usdPlans,
         fetchedRoutines,
         fetchedInvestments,
+        fetchedSnapshots,
       ] = await Promise.all([
         getWallets(),
         getPockets(),
@@ -493,6 +499,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
         getAllocationPlans('USD'),
         getDailyRoutines(),
         getInvestmentAssets(),
+        getInvestmentSnapshots(),
       ]);
       if (reqSeq !== loadSeqRef.current) return;
       setWallets(wList);
@@ -510,12 +517,26 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       setAllocationPlansMap(nextPlansMap);
       setDailyRoutines(cleanRoutines);
       setInvestmentAssets(fetchedInvestments);
+      setInvestmentSnapshots(fetchedSnapshots);
 
       // Load cached exchange rate first for instant render, then refresh in background
       const rateResult = await getLiveExchangeRate(false);
       if (reqSeq === loadSeqRef.current && rateResult.rate > 0) {
         setExchangeRate(rateResult.rate);
         setExchangeRateInfo(rateResult);
+        if (rateResult.isLive && fetchedInvestments.some((a) => a.type === 'fx')) {
+          try {
+            const synced = await syncFxInvestmentSnapshots(rateResult.ratesToIdr);
+            if (synced && reqSeq === loadSeqRef.current) {
+              const refreshedSnaps = await getInvestmentSnapshots();
+              if (reqSeq === loadSeqRef.current) {
+                setInvestmentSnapshots(refreshedSnaps);
+              }
+            }
+          } catch {
+            // Non-blocking: live rate UI stays intact even if snapshot write skips
+          }
+        }
       }
     } catch (err: any) {
       if (reqSeq === loadSeqRef.current) {
@@ -1602,6 +1623,17 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
       if (result.rate > 0) {
         setExchangeRate(result.rate);
         setExchangeRateInfo(result);
+        if (result.isLive) {
+          try {
+            const synced = await syncFxInvestmentSnapshots(result.ratesToIdr);
+            if (synced) {
+              const refreshedSnaps = await getInvestmentSnapshots();
+              setInvestmentSnapshots(refreshedSnaps);
+            }
+          } catch {
+            // Non-blocking snapshot sync
+          }
+        }
         if (result.isLive && !result.fromCache) {
           AppHaptics.success();
         }
@@ -1907,6 +1939,26 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     [loadData, showAlert]
   );
 
+  const handleUpdateInvestmentValue = useCallback(
+    async (assetId: string, newCurrentValue: number): Promise<boolean> => {
+      try {
+        await updateInvestmentAssetValue(assetId, newCurrentValue);
+        await loadData();
+        AppHaptics.success();
+        return true;
+      } catch (err: any) {
+        showAlert(
+          'Investment Notice',
+          toUserFriendlyErrorMessage(err, 'database'),
+          undefined,
+          'error'
+        );
+        return false;
+      }
+    },
+    [loadData, showAlert]
+  );
+
   const handleDeleteInvestmentAsset = useCallback(
     async (id: string, options?: DeleteInvestmentAssetOptions): Promise<boolean> => {
       const targetAsset = investmentAssets.find((item) => item.id === id);
@@ -2057,6 +2109,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     allocationPlans,
     dailyRoutines,
     investmentAssets,
+    investmentSnapshots,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -2120,6 +2173,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteRoutine,
     handleRunRoutine,
     handleSaveInvestmentAsset,
+    handleUpdateInvestmentValue,
     handleDeleteInvestmentAsset,
     handleExecuteInvestmentTrade,
     handleCreateAndBuyInvestment,
@@ -2138,6 +2192,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     allocationPlans,
     dailyRoutines,
     investmentAssets,
+    investmentSnapshots,
     monthlyBudget,
     categoryBudgets,
     billingCycle,
@@ -2200,6 +2255,7 @@ export function useFinanceData({ showAlert, privacyMode = false }: UseFinanceDat
     handleDeleteRoutine,
     handleRunRoutine,
     handleSaveInvestmentAsset,
+    handleUpdateInvestmentValue,
     handleDeleteInvestmentAsset,
     handleExecuteInvestmentTrade,
     handleCreateAndBuyInvestment,

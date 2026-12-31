@@ -2375,6 +2375,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
       <InvestmentDetailModal
         asset={currentViewingInvestment}
         allAssets={finance.investmentAssets}
+        investmentSnapshots={finance.investmentSnapshots}
         transactions={finance.transactions}
         wallets={finance.wallets}
         exchangeRate={finance.exchangeRate}
@@ -2384,6 +2385,7 @@ function MainApp({ fontsReady }: { fontsReady: boolean }) {
         getCategoryIconName={finance.getCategoryIconName}
         onOpenTrade={handleOpenInvestmentTrade}
         onOpenDepositAction={handleOpenDepositAction}
+        onQuickUpdateValue={finance.handleUpdateInvestmentValue}
         onEdit={handleOpenEditInvestment}
         onSelectTransaction={(tx) => modals.setSelectedTx(tx)}
         onRefreshExchangeRate={finance.handleRefreshExchangeRate}

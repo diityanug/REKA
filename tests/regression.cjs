@@ -3457,6 +3457,232 @@ async function main() {
     assert(!applySrc.includes('.sort('), 'ApplyAllocationPlanModal must preserve manual item order without sorting');
   });
 
+  await test('Investment Trend Chart: daily snapshots, honest timeframe gating, unit-price isolation & quick Update', async () => {
+    const histMod = loadTsModule('src/utils/investmentHistory.ts');
+    assert.deepStrictEqual(histMod.INVESTMENT_CHART_RANGES, ['1W', '1M', '1Y', '3Y', '5Y', 'ALL']);
+
+    const goldAsset = {
+      id: 'inv_gold_test',
+      name: 'Antam Gold',
+      type: 'gold',
+      currency: 'IDR',
+      quantity: 2,
+      unitLabel: 'g',
+      costBasis: 3200000,
+      currentValue: 3400000,
+      updatedAt: '2026-12-31T10:00:00.000Z',
+    };
+
+    // 1. Fresh purchase (single point today): ONLY ALL is available; 1W..5Y must report unavailable
+    const singleSnap = [
+      {
+        id: 's1',
+        assetId: 'inv_gold_test',
+        snapshotDate: '2026-12-31',
+        recordedAt: '2026-12-31T10:00:00.000Z',
+        value: 2000000,
+        unitPrice: 1000000,
+        quantity: 2,
+        source: 'initial',
+      },
+    ];
+    const availSingle = histMod.getInvestmentChartRangeAvailability({
+      asset: goldAsset,
+      snapshots: singleSnap,
+      todayStr: '2026-12-31',
+    });
+    assert.strictEqual(availSingle.ALL, true);
+    assert.strictEqual(availSingle['1W'], false);
+    assert.strictEqual(availSingle['1M'], false);
+    assert.strictEqual(availSingle['1Y'], false);
+    assert.strictEqual(availSingle['3Y'], false);
+    assert.strictEqual(availSingle['5Y'], false);
+    assert.strictEqual(histMod.getDefaultInvestmentChartRange(availSingle), 'ALL');
+
+    const oneYrEmpty = histMod.buildInvestmentChartSeries({
+      asset: goldAsset,
+      snapshots: singleSnap,
+      range: '1Y',
+      todayStr: '2026-12-31',
+    });
+    assert.strictEqual(oneYrEmpty.available, false);
+    assert(oneYrEmpty.emptyReason && oneYrEmpty.emptyReason.includes('No 1Y history yet'));
+
+    // 2. Unit-price isolation: buying more gold at the SAME price must show 0% flat, NOT +100% spike
+    const flatTopUpSnaps = [
+      {
+        id: 's_a',
+        assetId: 'inv_gold_test',
+        snapshotDate: '2026-12-26',
+        recordedAt: '2026-12-26T10:00:00.000Z',
+        value: 1600000,
+        unitPrice: 1600000,
+        quantity: 1,
+        source: 'initial',
+      },
+      {
+        id: 's_b',
+        assetId: 'inv_gold_test',
+        snapshotDate: '2026-12-31',
+        recordedAt: '2026-12-31T10:00:00.000Z',
+        value: 3200000,
+        unitPrice: 1600000,
+        quantity: 2,
+        source: 'buy',
+      },
+    ];
+    const weeklyFlat = histMod.buildInvestmentChartSeries({
+      asset: goldAsset,
+      snapshots: flatTopUpSnaps,
+      range: '1W',
+      todayStr: '2026-12-31',
+    });
+    assert.strictEqual(weeklyFlat.available, true);
+    assert.strictEqual(weeklyFlat.metricMode, 'unit_price');
+    assert.strictEqual(weeklyFlat.metricLabel, 'Price / g');
+    assert.strictEqual(weeklyFlat.direction, 'flat');
+    assert.strictEqual(weeklyFlat.delta, 0);
+
+    // 3. 400-day asset unlocks 1W, 1M, 1Y, ALL while keeping 3Y and 5Y unavailable
+    const yearSnaps = [
+      { id: 'y1', assetId: 'inv_gold_test', snapshotDate: '2025-11-20', recordedAt: '2025-11-20T00:00:00Z', value: 2800000, unitPrice: 1400000, quantity: 2, source: 'initial' },
+      { id: 'y2', assetId: 'inv_gold_test', snapshotDate: '2026-06-15', recordedAt: '2026-06-15T00:00:00Z', value: 3100000, unitPrice: 1550000, quantity: 2, source: 'update' },
+      { id: 'y3', assetId: 'inv_gold_test', snapshotDate: '2026-12-27', recordedAt: '2026-12-27T00:00:00Z', value: 3300000, unitPrice: 1650000, quantity: 2, source: 'update' },
+      { id: 'y4', assetId: 'inv_gold_test', snapshotDate: '2026-12-31', recordedAt: '2026-12-31T00:00:00Z', value: 3400000, unitPrice: 1700000, quantity: 2, source: 'update' },
+    ];
+    const availYear = histMod.getInvestmentChartRangeAvailability({
+      asset: goldAsset,
+      snapshots: yearSnaps,
+      todayStr: '2026-12-31',
+    });
+    assert.strictEqual(availYear['1W'], true);
+    assert.strictEqual(availYear['1M'], true);
+    assert.strictEqual(availYear['1Y'], true);
+    assert.strictEqual(availYear['3Y'], false);
+    assert.strictEqual(availYear['5Y'], false);
+    assert.strictEqual(histMod.getDefaultInvestmentChartRange(availYear), '1W');
+
+    // 4. Downsampling preserves endpoints and global min/max on 5Y+ multi-year datasets
+    const densePts = [];
+    const startUtc = Date.UTC(2021, 0, 1);
+    for (let i = 0; i < 400; i += 1) {
+      const ms = startUtc + i * 5 * 86400000;
+      const d = new Date(ms).toISOString().slice(0, 10);
+      const val = i === 123 ? 2500000 : i === 250 ? 900000 : 1500000 + i * 500;
+      densePts.push({ date: d, value: val, totalValue: val * 2, quantity: 2, dayMs: ms, source: 'update' });
+    }
+    const sampled = histMod.downsampleChartPoints(densePts, 72);
+    assert(sampled.length <= 72, 'Downsampled points must stay within cap');
+    assert.strictEqual(sampled[0].date, densePts[0].date);
+    assert.strictEqual(sampled[sampled.length - 1].date, densePts[densePts.length - 1].date);
+    assert(sampled.some((p) => p.value === 2500000), 'Downsampling must preserve global max');
+    assert(sampled.some((p) => p.value === 900000), 'Downsampling must preserve global min');
+
+    // 5. DB layer: updateInvestmentAssetValue daily overwrite, Edit name-only no-op, FX sync & delete cleanup
+    const snapStore = new Map();
+    const assetStore = new Map([
+      ['inv_g', { id: 'inv_g', name: 'Gold', type: 'gold', currency: 'IDR', quantity: 2, cost_basis: 3000000, current_value: 3200000, updated_at: '2026-12-31T08:00:00Z' }],
+      ['inv_d', { id: 'inv_d', name: 'Depo', type: 'deposit', currency: 'IDR', quantity: 0, cost_basis: 10000000, current_value: 10000000, updated_at: '2026-12-31T08:00:00Z' }],
+      ['inv_fx', { id: 'inv_fx', name: 'USD', type: 'fx', currency: 'IDR', unit_label: 'USD', quantity: 100, cost_basis: 1600000, current_value: 1620000, updated_at: '2026-12-31T08:00:00Z' }],
+    ]);
+    const fakeDb = {
+      execAsync: async () => {},
+      withTransactionAsync: async (fn) => fn(),
+      withExclusiveTransactionAsync: async (fn) => fn(),
+      getFirstAsync: async (sql, ...args) => {
+        if (sql.includes('FROM investment_assets WHERE id = ?')) return assetStore.get(args[0]) || null;
+        if (sql.includes('FROM investment_snapshots WHERE asset_id = ? AND snapshot_date = ?')) {
+          return snapStore.get(`${args[0]}|${args[1]}`) || null;
+        }
+        if (sql.includes('FROM app_settings')) return { value: '1' };
+        if (sql.includes('COUNT(*)')) return { count: 1 };
+        return null;
+      },
+      getAllAsync: async (sql) => {
+        if (sql.includes("FROM investment_assets WHERE type = 'fx'")) {
+          return Array.from(assetStore.values()).filter((a) => a.type === 'fx');
+        }
+        if (sql.includes('FROM investment_assets')) return Array.from(assetStore.values());
+        if (sql.includes('FROM investment_snapshots')) return Array.from(snapStore.values());
+        return [];
+      },
+      runAsync: async (sql, ...args) => {
+        if (sql.includes('INSERT INTO investment_snapshots')) {
+          snapStore.set(`${args[1]}|${args[2]}`, {
+            id: args[0],
+            asset_id: args[1],
+            snapshot_date: args[2],
+            recorded_at: args[3],
+            value: args[4],
+            unit_price: args[5],
+            quantity: args[6],
+            source: args[7],
+          });
+        } else if (sql.includes('UPDATE investment_assets SET current_value = ?')) {
+          const a = assetStore.get(args[2]);
+          if (a) {
+            a.current_value = args[0];
+            a.updated_at = args[1];
+          }
+        } else if (sql.includes('DELETE FROM investment_snapshots WHERE asset_id = ?')) {
+          for (const k of Array.from(snapStore.keys())) {
+            if (k.startsWith(`${args[0]}|`)) snapStore.delete(k);
+          }
+        } else if (sql.includes('DELETE FROM investment_assets WHERE id = ?')) {
+          assetStore.delete(args[0]);
+        }
+      },
+    };
+    const dbMod = loadTsModule('src/services/database.ts', {
+      'expo-sqlite': { openDatabaseAsync: async () => fakeDb },
+      '../utils/receiptStorage': { deleteReceiptImageIfLocal: async () => {}, clearAllReceiptImages: async () => {}, sanitizeLocalReceiptUri: (u) => u },
+    });
+
+    // Reject deposit and fx in quick updateInvestmentAssetValue
+    await assert.rejects(() => dbMod.updateInvestmentAssetValue('inv_d', 11000000), /manually valued/i);
+    await assert.rejects(() => dbMod.updateInvestmentAssetValue('inv_fx', 1700000), /manually valued/i);
+
+    // Quick update twice on same day overwrites single daily row
+    await dbMod.updateInvestmentAssetValue('inv_g', 3300000);
+    await dbMod.updateInvestmentAssetValue('inv_g', 3400000);
+    const goldSnaps = Array.from(snapStore.values()).filter((s) => s.asset_id === 'inv_g');
+    assert.strictEqual(goldSnaps.length, 1, 'Updating twice on the same day must upsert 1 daily snapshot');
+    assert.strictEqual(goldSnaps[0].value, 3400000);
+    assert.strictEqual(goldSnaps[0].unit_price, 1700000);
+
+    // FX sync records once and skips redundant write when rate is unchanged
+    const synced1 = await dbMod.syncFxInvestmentSnapshots({ USD: 16250 }, '2026-12-31');
+    const synced2 = await dbMod.syncFxInvestmentSnapshots({ USD: 16250 }, '2026-12-31');
+    const synced3 = await dbMod.syncFxInvestmentSnapshots({ USD: 16310 }, '2026-12-31');
+    assert.strictEqual(synced1, true);
+    assert.strictEqual(synced2, false, 'Unchanged FX rate on same day must skip redundant write');
+    assert.strictEqual(synced3, true, 'Changed FX rate on same day must update today snapshot');
+
+    // Deleting asset also clears its snapshots
+    await dbMod.deleteInvestmentAsset('inv_g', { revertTrades: false });
+    assert.strictEqual(
+      Array.from(snapStore.values()).filter((s) => s.asset_id === 'inv_g').length,
+      0,
+      'Deleting investment asset must remove orphan snapshots'
+    );
+
+    // 6. UI structural invariants
+    const detailSrc = readRepo('src/components/modals/InvestmentDetailModal.tsx');
+    assert(detailSrc.includes('<InvestmentTrendChart'), 'InvestmentDetailModal must render InvestmentTrendChart');
+    assert(detailSrc.includes('scrollEnabled={!isScrubbingChart}'), 'InvestmentDetailModal must lock ScrollView while scrubbing chart');
+    assert(detailSrc.includes('canQuickUpdate'), 'InvestmentDetailModal must wire quick Update button for non-FX/non-Deposit investments');
+    const chartSrc = readRepo('src/components/InvestmentTrendChart.tsx');
+    assert(
+      chartSrc.includes('height: 22') &&
+        chartSrc.includes('height: 18') &&
+        chartSrc.includes('height: 34') &&
+        !chartSrc.includes('anchorSpacer'),
+      'InvestmentTrendChart must keep every band at a strict fixed height across range switches'
+    );
+    const dummySrc = readRepo('src/utils/devDummyData.ts');
+    assert(dummySrc.includes('investmentSnapshots'), 'devDummyData must seed investmentSnapshots for testing');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
   process.exit(failed > 0 ? 1 : 0);
 }

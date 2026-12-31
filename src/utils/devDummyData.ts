@@ -2,6 +2,7 @@ import type {
   AppExportData,
   Category,
   InvestmentAsset,
+  InvestmentSnapshot,
   Pocket,
   Transaction,
   TransactionItem,
@@ -1757,6 +1758,100 @@ export function buildDevDummyBackupJson(): string {
     },
   ];
 
+  const investmentSnapshots: InvestmentSnapshot[] = (() => {
+    const out: InvestmentSnapshot[] = [];
+    const pushSeries = (
+      assetId: string,
+      qty: number,
+      points: readonly { offsetDays: number; unitPrice: number; source?: InvestmentSnapshot['source'] }[]
+    ) => {
+      points.forEach((pt, idx) => {
+        const snapDate = formatDateOffset(now, pt.offsetDays);
+        const value = qty > 0 ? Math.round(qty * pt.unitPrice) : Math.round(pt.unitPrice);
+        out.push({
+          id: `snap_${assetId}_${snapDate}`,
+          assetId,
+          snapshotDate: snapDate,
+          recordedAt: makeLocalIsoOffset(now, pt.offsetDays, 10, 0),
+          value,
+          unitPrice: qty > 0 ? pt.unitPrice : 0,
+          quantity: qty,
+          source: pt.source || (idx === 0 ? 'initial' : 'update'),
+        });
+      });
+    };
+
+    // Antam Gold: >1 year history (tests 1W, 1M, 1Y, ALL active + 3Y/5Y empty)
+    pushSeries('inv_dummy_gold', 30, [
+      { offsetDays: -395, unitPrice: 1380000, source: 'initial' },
+      { offsetDays: -350, unitPrice: 1410000 },
+      { offsetDays: -290, unitPrice: 1465000 },
+      { offsetDays: -230, unitPrice: 1440000 },
+      { offsetDays: -170, unitPrice: 1520000 },
+      { offsetDays: -110, unitPrice: 1595000 },
+      { offsetDays: -60, unitPrice: 1630000 },
+      { offsetDays: -28, unitPrice: 1655000 },
+      { offsetDays: -21, unitPrice: 1672000 },
+      { offsetDays: -14, unitPrice: 1660000 },
+      { offsetDays: -6, unitPrice: 1685000 },
+      { offsetDays: -5, unitPrice: 1692000 },
+      { offsetDays: -4, unitPrice: 1692000 },
+      { offsetDays: -3, unitPrice: 1705000 },
+      { offsetDays: -2, unitPrice: 1698000 },
+      { offsetDays: -1, unitPrice: 1712000 },
+      { offsetDays: 0, unitPrice: 1720000 },
+    ]);
+
+    // RDPU: 45 days smooth daily money-market NAV climb (tests 1W, 1M, ALL active + 1Y empty)
+    pushSeries('inv_dummy_rdpu', 24500, [
+      { offsetDays: -45, unitPrice: 1831.2, source: 'initial' },
+      { offsetDays: -30, unitPrice: 1835.4 },
+      { offsetDays: -20, unitPrice: 1838.1 },
+      { offsetDays: -12, unitPrice: 1840.2 },
+      { offsetDays: -6, unitPrice: 1841.9 },
+      { offsetDays: -5, unitPrice: 1842.3 },
+      { offsetDays: -4, unitPrice: 1842.3 },
+      { offsetDays: -3, unitPrice: 1842.8 },
+      { offsetDays: -2, unitPrice: 1843.2 },
+      { offsetDays: -1, unitPrice: 1843.7 },
+      { offsetDays: 0, unitPrice: 1844.08 },
+    ]);
+
+    // ETH: 20 days downward trend (tests red chart line)
+    pushSeries('inv_dummy_crypto_eth', 0.45, [
+      { offsetDays: -20, unitPrice: 55000000, source: 'initial' },
+      { offsetDays: -14, unitPrice: 52800000 },
+      { offsetDays: -6, unitPrice: 51200000 },
+      { offsetDays: -4, unitPrice: 50400000 },
+      { offsetDays: -2, unitPrice: 49100000 },
+      { offsetDays: -1, unitPrice: 48600000 },
+      { offsetDays: 0, unitPrice: 48000000 },
+    ]);
+
+    // FX USD: 35 days daily FX movement (tests 1W, 1M, ALL for Valas)
+    pushSeries('inv_dummy_fx_usd', 2400, [
+      { offsetDays: -35, unitPrice: 15700, source: 'initial' },
+      { offsetDays: -24, unitPrice: 15840, source: 'fx_refresh' },
+      { offsetDays: -14, unitPrice: 15950, source: 'fx_refresh' },
+      { offsetDays: -6, unitPrice: 16050, source: 'fx_refresh' },
+      { offsetDays: -4, unitPrice: 16120, source: 'fx_refresh' },
+      { offsetDays: -2, unitPrice: 16090, source: 'fx_refresh' },
+      { offsetDays: -1, unitPrice: 16160, source: 'fx_refresh' },
+      { offsetDays: 0, unitPrice: 16200, source: 'fx_refresh' },
+    ]);
+
+    // FX JPY: 12 days slight dip (tests red FX chart + sub-100 rate formatting)
+    pushSeries('inv_dummy_fx_jpy', 220000, [
+      { offsetDays: -12, unitPrice: 110, source: 'initial' },
+      { offsetDays: -6, unitPrice: 108.5, source: 'fx_refresh' },
+      { offsetDays: -3, unitPrice: 106.8, source: 'fx_refresh' },
+      { offsetDays: -1, unitPrice: 105.6, source: 'fx_refresh' },
+      { offsetDays: 0, unitPrice: 105, source: 'fx_refresh' },
+    ]);
+
+    return out;
+  })();
+
   const payload: AppExportData = {
     version: 1,
     exportedAt: nowIso,
@@ -1780,6 +1875,7 @@ export function buildDevDummyBackupJson(): string {
     transactions,
     transactionItems,
     investmentAssets,
+    investmentSnapshots,
   };
 
   return JSON.stringify(payload);

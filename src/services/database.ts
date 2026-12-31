@@ -82,6 +82,19 @@ export interface InvestmentAsset {
   rolloverMode?: DepositRolloverMode;
 }
 
+export type InvestmentSnapshotSource = 'initial' | 'update' | 'buy' | 'sell' | 'fx_refresh';
+
+export interface InvestmentSnapshot {
+  id: string;
+  assetId: string;
+  snapshotDate: string; // YYYY-MM-DD (1 point per calendar day per asset)
+  recordedAt: string;
+  value: number;
+  unitPrice: number;
+  quantity: number;
+  source: InvestmentSnapshotSource;
+}
+
 export interface Category {
   id: string;
   name: string;
@@ -846,6 +859,20 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
           tenor_days INTEGER DEFAULT 0,
           rollover_mode TEXT DEFAULT 'non_aro'
         );
+
+        CREATE TABLE IF NOT EXISTS investment_snapshots (
+          id TEXT PRIMARY KEY,
+          asset_id TEXT NOT NULL,
+          snapshot_date TEXT NOT NULL,
+          recorded_at TEXT NOT NULL,
+          value REAL NOT NULL DEFAULT 0,
+          unit_price REAL NOT NULL DEFAULT 0,
+          quantity REAL NOT NULL DEFAULT 0,
+          source TEXT NOT NULL DEFAULT 'update',
+          UNIQUE(asset_id, snapshot_date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_investment_snapshots_asset_date
+          ON investment_snapshots (asset_id, snapshot_date ASC);
       `);
 
       // Migrate legacy tables missing newer columns safely
@@ -4059,6 +4086,344 @@ async function resolveDepositInterestCategory(db: SQLite.SQLiteDatabase): Promis
   return fallback?.name || 'Interest';
 }
 
+function getLocalIsoDateFromTimestamp(ts?: string): string {
+  if (ts && typeof ts === 'string') {
+    const trimmed = ts.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const valid = sanitizeDepositIsoDate(trimmed);
+      if (valid) return valid;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isFinite(parsed.getTime())) {
+      const y = parsed.getFullYear();
+      const m = String(parsed.getMonth() + 1).padStart(2, '0');
+      const d = String(parsed.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+  }
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeSnapshotSource(raw: unknown): InvestmentSnapshotSource {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'initial' || s === 'update' || s === 'buy' || s === 'sell' || s === 'fx_refresh') {
+    return s;
+  }
+  return 'update';
+}
+
+function roundSnapshotUnitPrice(raw: number): number {
+  if (!Number.isFinite(raw) || raw <= 0 || raw > 1e14) return 0;
+  return Math.round(raw * 1e6) / 1e6;
+}
+
+function computeSnapshotUnitPrice(
+  type: InvestmentAssetType,
+  value: number,
+  quantity: number,
+  explicitFxRate?: number
+): number {
+  if (type === 'deposit') return 0;
+  if (type === 'fx') {
+    if (explicitFxRate && Number.isFinite(explicitFxRate) && explicitFxRate > 0) {
+      return roundSnapshotUnitPrice(explicitFxRate);
+    }
+    if (quantity > 0 && value > 0) {
+      return roundSnapshotUnitPrice(value / quantity);
+    }
+    return 0;
+  }
+  if (quantity > 0 && value > 0) {
+    return roundSnapshotUnitPrice(value / quantity);
+  }
+  return 0;
+}
+
+async function upsertInvestmentSnapshotRow(
+  db: SQLite.SQLiteDatabase,
+  params: {
+    assetId: string;
+    snapshotDate: string;
+    recordedAt: string;
+    value: number;
+    unitPrice: number;
+    quantity: number;
+    source: InvestmentSnapshotSource;
+  }
+): Promise<void> {
+  const safeDate = sanitizeDepositIsoDate(params.snapshotDate);
+  if (!params.assetId || !safeDate) return;
+  const safeVal = Number.isFinite(params.value) && params.value >= 0 ? params.value : 0;
+  const safeUnit = roundSnapshotUnitPrice(params.unitPrice);
+  const safeQty =
+    Number.isFinite(params.quantity) && params.quantity > 0
+      ? Math.round(params.quantity * 1e6) / 1e6
+      : 0;
+  const snapId = `snap_${params.assetId}_${safeDate}`.slice(0, 140);
+  await db.runAsync(
+    `INSERT INTO investment_snapshots
+       (id, asset_id, snapshot_date, recorded_at, value, unit_price, quantity, source)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(asset_id, snapshot_date) DO UPDATE SET
+       recorded_at = excluded.recorded_at,
+       value = excluded.value,
+       unit_price = excluded.unit_price,
+       quantity = excluded.quantity,
+       source = excluded.source`,
+    snapId,
+    params.assetId,
+    safeDate,
+    params.recordedAt,
+    safeVal,
+    safeUnit,
+    safeQty,
+    params.source
+  );
+}
+
+export async function getInvestmentSnapshots(): Promise<InvestmentSnapshot[]> {
+  const db = await getDatabase();
+  const [assets, existingRows] = await Promise.all([
+    getInvestmentAssets(),
+    db.getAllAsync<any>(
+      'SELECT * FROM investment_snapshots ORDER BY asset_id ASC, snapshot_date ASC'
+    ),
+  ]);
+
+  const snappedAssetIds = new Set<string>(existingRows.map((r) => String(r.asset_id || '')));
+  const unseededAssets = assets.filter(
+    (a) => a.type !== 'deposit' && !snappedAssetIds.has(a.id) && (a.currentValue > 0 || (a.quantity ?? 0) > 0)
+  );
+
+  if (unseededAssets.length > 0) {
+    await runSerializedWrite(async () => {
+      for (const a of unseededAssets) {
+        const earliestTx = await db.getFirstAsync<{
+          timestamp: string;
+          amount: number;
+          exchange_rate?: number;
+        }>(
+          `SELECT timestamp, amount, exchange_rate
+           FROM transactions
+           WHERE investment_asset_id = ?
+           ORDER BY timestamp ASC
+           LIMIT 1`,
+          a.id
+        );
+        const qty = a.quantity ?? 0;
+        const currDate = getLocalIsoDateFromTimestamp(a.updatedAt);
+        const currIso = a.updatedAt || new Date().toISOString();
+        const currUnit = computeSnapshotUnitPrice(a.type, a.currentValue, qty);
+
+        if (earliestTx?.timestamp && a.costBasis > 0) {
+          const txDate = getLocalIsoDateFromTimestamp(earliestTx.timestamp);
+          if (txDate < currDate) {
+            const initRate =
+              a.type === 'fx' &&
+              Number.isFinite(Number(earliestTx.exchange_rate)) &&
+              Number(earliestTx.exchange_rate) > 0
+                ? Number(earliestTx.exchange_rate)
+                : undefined;
+            const initUnit = computeSnapshotUnitPrice(a.type, a.costBasis, qty, initRate);
+            await upsertInvestmentSnapshotRow(db, {
+              assetId: a.id,
+              snapshotDate: txDate,
+              recordedAt: earliestTx.timestamp,
+              value: a.costBasis,
+              unitPrice: initUnit,
+              quantity: qty,
+              source: 'initial',
+            });
+            await upsertInvestmentSnapshotRow(db, {
+              assetId: a.id,
+              snapshotDate: currDate,
+              recordedAt: currIso,
+              value: a.currentValue,
+              unitPrice: currUnit,
+              quantity: qty,
+              source: 'update',
+            });
+            continue;
+          }
+        }
+
+        await upsertInvestmentSnapshotRow(db, {
+          assetId: a.id,
+          snapshotDate: currDate,
+          recordedAt: currIso,
+          value: a.currentValue,
+          unitPrice: currUnit,
+          quantity: qty,
+          source: 'initial',
+        });
+      }
+    });
+  }
+
+  const finalRows =
+    unseededAssets.length > 0
+      ? await db.getAllAsync<any>(
+          'SELECT * FROM investment_snapshots ORDER BY asset_id ASC, snapshot_date ASC'
+        )
+      : existingRows;
+
+  return finalRows
+    .map((r) => {
+      const safeDate = sanitizeDepositIsoDate(r.snapshot_date);
+      if (!r.asset_id || !safeDate) return null;
+      const val = Number(r.value);
+      const unitP = Number(r.unit_price);
+      const qty = Number(r.quantity);
+      return {
+        id: String(r.id || `snap_${r.asset_id}_${safeDate}`),
+        assetId: String(r.asset_id),
+        snapshotDate: safeDate,
+        recordedAt: String(r.recorded_at || `${safeDate}T00:00:00.000Z`),
+        value: Number.isFinite(val) && val >= 0 ? val : 0,
+        unitPrice: Number.isFinite(unitP) && unitP >= 0 ? unitP : 0,
+        quantity: Number.isFinite(qty) && qty >= 0 ? qty : 0,
+        source: normalizeSnapshotSource(r.source),
+      } as InvestmentSnapshot;
+    })
+    .filter((item): item is InvestmentSnapshot => item !== null);
+}
+
+/**
+ * Quick 1-tap valuation update for non-deposit, non-FX holdings (e.g. Gold, RDPU, Stocks).
+ * Always upserts today's daily snapshot so flat days and price changes both plot accurately.
+ */
+export async function updateInvestmentAssetValue(
+  assetId: string,
+  newCurrentValue: number
+): Promise<void> {
+  const cleanId = (assetId || '').trim();
+  if (!cleanId) {
+    throw new Error('Asset identifier is required.');
+  }
+  const rawVal = Number(newCurrentValue);
+  if (!Number.isFinite(rawVal) || rawVal < 0 || rawVal > 1e14) {
+    throw new Error('Current value must be a valid non-negative number.');
+  }
+  const db = await getDatabase();
+  await withSerializedTransaction(db, async () => {
+    const existing = await db.getFirstAsync<{
+      id: string;
+      type: string;
+      currency: CurrencyType;
+      quantity: number;
+    }>('SELECT id, type, currency, quantity FROM investment_assets WHERE id = ?', cleanId);
+
+    if (!existing) {
+      throw new Error('Selected investment asset was not found.');
+    }
+    const assetType = normalizeInvestmentType(existing.type);
+    if (assetType === 'deposit' || assetType === 'fx') {
+      throw new Error('Quick value updates are only supported for manually valued investments.');
+    }
+
+    const curr: CurrencyType = existing.currency === 'USD' ? 'USD' : 'IDR';
+    const safeVal = roundForCurrency(rawVal, curr);
+    const safeQty = Number.isFinite(Number(existing.quantity))
+      ? Math.max(0, Number(existing.quantity))
+      : 0;
+    const updatedAt = new Date().toISOString();
+    const snapshotDate = getLocalIsoDateFromTimestamp(updatedAt);
+    const unitPrice = computeSnapshotUnitPrice(assetType, safeVal, safeQty);
+
+    await db.runAsync(
+      'UPDATE investment_assets SET current_value = ?, updated_at = ? WHERE id = ?',
+      safeVal,
+      updatedAt,
+      cleanId
+    );
+
+    await upsertInvestmentSnapshotRow(db, {
+      assetId: cleanId,
+      snapshotDate,
+      recordedAt: updatedAt,
+      value: safeVal,
+      unitPrice,
+      quantity: safeQty,
+      source: 'update',
+    });
+  });
+}
+
+/**
+ * Records today's live FX rate into `investment_snapshots` for all foreign currency holdings.
+ * Only writes when today's snapshot is missing or the rate/quantity changed.
+ */
+export async function syncFxInvestmentSnapshots(
+  fxRatesToIdr: Record<string, number>,
+  snapshotDateOverride?: string
+): Promise<boolean> {
+  if (!fxRatesToIdr || typeof fxRatesToIdr !== 'object') return false;
+  const db = await getDatabase();
+  const fxAssets = await db.getAllAsync<{
+    id: string;
+    unit_label: string;
+    currency: string;
+    quantity: number;
+    current_value: number;
+  }>("SELECT id, unit_label, currency, quantity, current_value FROM investment_assets WHERE type = 'fx'");
+
+  if (fxAssets.length === 0) return false;
+
+  const nowIso = new Date().toISOString();
+  const todayDate = sanitizeDepositIsoDate(snapshotDateOverride) || getLocalIsoDateFromTimestamp(nowIso);
+  let didChange = false;
+
+  await runSerializedWrite(async () => {
+    for (const a of fxAssets) {
+      const code = String(a.unit_label || a.currency || 'USD').trim().toUpperCase();
+      const rawRate = Number(fxRatesToIdr[code]);
+      if (!Number.isFinite(rawRate) || rawRate <= 0 || rawRate >= 1e8) continue;
+      const qty = Number.isFinite(Number(a.quantity)) ? Math.max(0, Number(a.quantity)) : 0;
+      const currVal = Number.isFinite(Number(a.current_value))
+        ? Math.max(0, Number(a.current_value))
+        : 0;
+      if (qty <= 0 && currVal <= 0) continue;
+
+      const unitPrice = roundSnapshotUnitPrice(rawRate);
+      const valueIdr = qty > 0 ? roundForCurrency(qty * unitPrice, 'IDR') : roundForCurrency(currVal, 'IDR');
+
+      const todayRow = await db.getFirstAsync<{
+        unit_price: number;
+        quantity: number;
+      }>(
+        'SELECT unit_price, quantity FROM investment_snapshots WHERE asset_id = ? AND snapshot_date = ?',
+        a.id,
+        todayDate
+      );
+
+      if (
+        todayRow &&
+        Math.abs(Number(todayRow.unit_price) - unitPrice) < 1e-4 &&
+        Math.abs(Number(todayRow.quantity) - qty) < 1e-6
+      ) {
+        continue;
+      }
+
+      await upsertInvestmentSnapshotRow(db, {
+        assetId: a.id,
+        snapshotDate: todayDate,
+        recordedAt: nowIso,
+        value: valueIdr,
+        unitPrice,
+        quantity: qty,
+        source: 'fx_refresh',
+      });
+      didChange = true;
+    }
+  });
+
+  return didChange;
+}
+
 export async function getInvestmentAssets(): Promise<InvestmentAsset[]> {
   const db = await getDatabase();
   const rows = await db.getAllAsync<any>(
@@ -4168,6 +4533,12 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
 
   const db = await getDatabase();
   await runSerializedWrite(async () => {
+    const existingRow = await db.getFirstAsync<{
+      current_value: number;
+      quantity: number;
+      type: string;
+    }>('SELECT current_value, quantity, type FROM investment_assets WHERE id = ?', id);
+
     await db.runAsync(
       `INSERT INTO investment_assets
          (id, name, type, platform, currency, quantity, unit_label, cost_basis, current_value, linked_wallet_id, notes, updated_at, interest_rate, tax_rate, start_date, maturity_date, tenor_days, rollover_mode)
@@ -4209,6 +4580,34 @@ export async function saveInvestmentAsset(input: SaveInvestmentAssetInput): Prom
       safeTenorDays,
       safeRolloverMode
     );
+
+    if (safeType !== 'deposit') {
+      const eps = currency === 'USD' ? 0.005 : 0.5;
+      const isNewAsset = !existingRow;
+      const valueChanged =
+        existingRow && Math.abs(Number(existingRow.current_value) - safeCurrent) > eps;
+      const qtyChanged =
+        existingRow && Math.abs(Number(existingRow.quantity) - safeQty) > 1e-7;
+      const switchedFromDeposit =
+        existingRow && normalizeInvestmentType(existingRow.type) === 'deposit';
+
+      if (
+        (isNewAsset || valueChanged || qtyChanged || switchedFromDeposit) &&
+        (safeCurrent > 0 || safeQty > 0)
+      ) {
+        const snapDate = getLocalIsoDateFromTimestamp(updatedAt);
+        const unitPrice = computeSnapshotUnitPrice(safeType, safeCurrent, safeQty);
+        await upsertInvestmentSnapshotRow(db, {
+          assetId: id,
+          snapshotDate: snapDate,
+          recordedAt: updatedAt,
+          value: safeCurrent,
+          unitPrice,
+          quantity: safeQty,
+          source: isNewAsset ? 'initial' : 'update',
+        });
+      }
+    }
   });
   return id;
 }
@@ -4404,6 +4803,38 @@ export async function executeInvestmentTrade(
       updatedAt,
       asset.id
     );
+
+    const normalizedTradeAssetType = normalizeInvestmentType(asset.type);
+    if (normalizedTradeAssetType !== 'deposit') {
+      const snapDate = getLocalIsoDateFromTimestamp(updatedAt);
+      const isFullSell = params.action === 'sell' && newQty <= 0 && newCurrent <= 0;
+      const realizedUnitPrice =
+        isFxAsset && safeRate > 0
+          ? roundSnapshotUnitPrice(safeRate)
+          : safeQty > 0 && assetAmount > 0
+            ? roundSnapshotUnitPrice(assetAmount / safeQty)
+            : 0;
+      const postTradeUnitPrice = isFullSell
+        ? realizedUnitPrice
+        : computeSnapshotUnitPrice(
+            normalizedTradeAssetType,
+            newCurrent,
+            newQty,
+            isFxAsset && safeRate > 0 ? safeRate : undefined
+          );
+      // On full sell without unit price, avoid logging a synthetic 0 crash point
+      if (!isFullSell || postTradeUnitPrice > 0) {
+        await upsertInvestmentSnapshotRow(db, {
+          assetId: asset.id,
+          snapshotDate: snapDate,
+          recordedAt: updatedAt,
+          value: isFullSell ? assetAmount : newCurrent,
+          unitPrice: postTradeUnitPrice,
+          quantity: newQty,
+          source: params.action,
+        });
+      }
+    }
 
     const txId = `tx_inv_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const txType: TransactionType = params.action === 'buy' ? 'expense' : 'income';
@@ -4624,6 +5055,25 @@ export async function createAndBuyInvestmentAsset(
       safeTenorDays,
       safeRolloverMode
     );
+
+    if (!isDepositAsset) {
+      const snapDate = getLocalIsoDateFromTimestamp(updatedAt);
+      const initUnitPrice = computeSnapshotUnitPrice(
+        safeType,
+        assetAmount,
+        safeQty,
+        isFxAsset && safeRate > 0 ? safeRate : undefined
+      );
+      await upsertInvestmentSnapshotRow(db, {
+        assetId,
+        snapshotDate: snapDate,
+        recordedAt: updatedAt,
+        value: assetAmount,
+        unitPrice: initUnitPrice,
+        quantity: safeQty,
+        source: 'initial',
+      });
+    }
 
     await applyBalanceDeltasBatch(
       db,
@@ -5087,6 +5537,7 @@ export async function deleteInvestmentAsset(
       }
     }
 
+    await db.runAsync('DELETE FROM investment_snapshots WHERE asset_id = ?', cleanId);
     await db.runAsync('DELETE FROM investment_assets WHERE id = ?', cleanId);
   });
 
@@ -5105,6 +5556,7 @@ export interface AppExportData {
   transactions: Transaction[];
   transactionItems: TransactionItem[];
   investmentAssets?: InvestmentAsset[];
+  investmentSnapshots?: InvestmentSnapshot[];
 }
 
 // Export unified database snapshot into clean portable JSON
@@ -5115,6 +5567,7 @@ export async function exportAllData(): Promise<string> {
   const categories = await getCategories();
   const transactions = await getTransactions();
   const investmentAssets = await getInvestmentAssets();
+  const investmentSnapshots = await getInvestmentSnapshots();
   const settingRows = await db.getAllAsync<{ key: string; value: string }>(
     'SELECT key, value FROM app_settings'
   );
@@ -5144,6 +5597,7 @@ export async function exportAllData(): Promise<string> {
       category: it.category || '',
     })),
     investmentAssets,
+    investmentSnapshots,
   };
 
   return JSON.stringify(exportPayload, null, 2);
@@ -5570,6 +6024,7 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
       await db.runAsync('DELETE FROM transactions');
       await db.runAsync('DELETE FROM pockets');
       await db.runAsync('DELETE FROM wallets');
+      await db.runAsync('DELETE FROM investment_snapshots');
       await db.runAsync('DELETE FROM investment_assets');
       await db.runAsync(
         "DELETE FROM app_settings WHERE key NOT LIKE 'app_lock_%' AND key NOT LIKE 'auto_backup_%' AND key != 'ai_disclosure_accepted'"
@@ -5776,6 +6231,34 @@ function sanitizeImportNonNegative(val: unknown, currency: CurrencyType): number
         );
       }
 
+      if (Array.isArray(data.investmentSnapshots)) {
+        for (const snap of data.investmentSnapshots.slice(0, 20000)) {
+          if (!snap || typeof snap !== 'object') continue;
+          const cleanAssetId = clampImportStr(snap.assetId, 120);
+          if (!cleanAssetId || !investmentIds.has(cleanAssetId)) continue;
+          const safeDate = sanitizeDepositIsoDate(snap.snapshotDate);
+          if (!safeDate) continue;
+          const rawVal = Number(snap.value);
+          const safeVal = Number.isFinite(rawVal) && rawVal >= 0 && rawVal <= 1e14 ? rawVal : 0;
+          const rawUnit = Number(snap.unitPrice);
+          const safeUnit = roundSnapshotUnitPrice(rawUnit);
+          const rawQty = Number(snap.quantity);
+          const safeQty =
+            Number.isFinite(rawQty) && rawQty >= 0 && rawQty <= 1e12
+              ? Math.round(rawQty * 1e6) / 1e6
+              : 0;
+          await upsertInvestmentSnapshotRow(db, {
+            assetId: cleanAssetId,
+            snapshotDate: safeDate,
+            recordedAt: clampImportStr(snap.recordedAt || `${safeDate}T00:00:00.000Z`, 64, `${safeDate}T00:00:00.000Z`),
+            value: safeVal,
+            unitPrice: safeUnit,
+            quantity: safeQty,
+            source: normalizeSnapshotSource(snap.source),
+          });
+        }
+      }
+
       await migrateCategoriesV2(db);
       await migrateCategoryIcons(db);
 
@@ -5844,6 +6327,7 @@ export async function wipeAllData(): Promise<void> {
     await db.runAsync('DELETE FROM pockets');
     await db.runAsync('DELETE FROM wallets');
     await db.runAsync('DELETE FROM categories');
+    await db.runAsync('DELETE FROM investment_snapshots');
     await db.runAsync('DELETE FROM investment_assets');
     await db.runAsync(
       "DELETE FROM app_settings WHERE key != 'ai_disclosure_accepted' AND key NOT LIKE 'auto_backup_%'"

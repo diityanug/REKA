@@ -17,6 +17,7 @@ import {
   ChevronUp,
   Edit3,
   RefreshCw,
+  TrendingUp,
 } from 'lucide-react-native';
 import {
   formatForeignAmount,
@@ -35,6 +36,7 @@ import {
   CategoryIconContext,
   InvestmentAsset,
   InvestmentAssetType,
+  InvestmentSnapshot,
   Transaction,
   Wallet,
 } from '../../types';
@@ -42,12 +44,20 @@ import {
   computeDepositMetrics,
   getDepositRolloverLabel,
 } from '../../utils/deposits';
-import { formatCurrency, formatDate, roundCurrencyAmount } from '../../utils/formatters';
+import {
+  formatCurrency,
+  formatCurrencyNumberForInput,
+  formatDate,
+  parseAmount,
+  roundCurrencyAmount,
+} from '../../utils/formatters';
 import { AppHaptics } from '../../utils/haptics';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { CurrencyFlagIcon } from '../CurrencyFlagIcon';
+import { InvestmentTrendChart } from '../InvestmentTrendChart';
 import { AnimatedProgressBar, ScalePressable } from '../MotionPrimitives';
 import { TransactionItemRow } from '../TransactionItemRow';
+import { AmountInputModal } from './AmountInputModal';
 
 function renderInvestmentIcon(type: InvestmentAssetType, size: number, color: string) {
   const { Icon } = getInvestmentTypeMeta(type);
@@ -72,6 +82,7 @@ interface DetailRowItem {
 interface InvestmentDetailModalProps {
   asset: InvestmentAsset | null;
   allAssets: InvestmentAsset[];
+  investmentSnapshots?: InvestmentSnapshot[];
   transactions: Transaction[];
   wallets: Wallet[];
   exchangeRate: number;
@@ -85,6 +96,7 @@ interface InvestmentDetailModalProps {
   ) => string;
   onOpenTrade: (asset: InvestmentAsset, action: 'buy' | 'sell') => void;
   onOpenDepositAction?: (asset: InvestmentAsset, mode: 'disburse' | 'rollover') => void;
+  onQuickUpdateValue?: (assetId: string, newCurrentValue: number) => Promise<boolean>;
   onEdit: (asset: InvestmentAsset) => void;
   onSelectTransaction: (tx: Transaction) => void;
   onRefreshExchangeRate?: () => Promise<ExchangeRateResult | null>;
@@ -93,6 +105,7 @@ interface InvestmentDetailModalProps {
 
 export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
   asset: propAsset,
+  investmentSnapshots = [],
   transactions,
   wallets,
   exchangeRate,
@@ -101,6 +114,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
   getCategoryIconName,
   onOpenTrade,
   onOpenDepositAction,
+  onQuickUpdateValue,
   onEdit,
   onSelectTransaction,
   onRefreshExchangeRate,
@@ -111,9 +125,14 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
   const asset = useLastDefined(propAsset);
   const [refreshingRates, setRefreshingRates] = useState(false);
   const [visibleActivityCount, setVisibleActivityCount] = useState(15);
+  const [isScrubbingChart, setIsScrubbingChart] = useState(false);
+  const [updateValueModalVisible, setUpdateValueModalVisible] = useState(false);
+  const [updatingValue, setUpdatingValue] = useState(false);
 
   useSyncOnChange([propAsset?.id], () => {
     setVisibleActivityCount(15);
+    setIsScrubbingChart(false);
+    setUpdateValueModalVisible(false);
   });
 
   const usdToIdr = getFxRateToIdr('USD', fxRatesToIdr, exchangeRate);
@@ -234,6 +253,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
           : Palette.muted;
 
   const canSell = valueIdr > 0 || qty > 0;
+  const canQuickUpdate = Boolean(!isDeposit && !isFx && onQuickUpdateValue);
   const showLiveRateRefresh = Boolean((isFx || isUsd) && onRefreshExchangeRate);
   const accentColor = isFx ? fxMeta?.color || Palette.accentTeal : typeMeta.color;
 
@@ -428,6 +448,7 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
 
       <ScrollView
         style={styles.scrollView}
+        scrollEnabled={!isScrubbingChart}
         contentContainerStyle={[
           styles.scrollContent,
           { paddingBottom: Math.max(insets.bottom, 20) + 32 },
@@ -529,10 +550,22 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
               ) : null}
             </View>
           )}
+
+          {!isDeposit ? (
+            <InvestmentTrendChart
+              asset={asset}
+              snapshots={investmentSnapshots}
+              todayStr={todayStr}
+              liveFxRate={isFx ? liveRate : undefined}
+              fxCode={isFx ? fxCode : undefined}
+              privacyMode={privacyMode}
+              onScrubStateChange={setIsScrubbingChart}
+            />
+          ) : null}
         </View>
 
-        {/* 2. Symmetrical 3-Circle Quick Actions Bar (Deposit: Disburse/Rollover/Edit | Other: Buy/Sell/Edit) */}
-        <View style={styles.quickActionBar}>
+        {/* 2. Symmetrical Quick Actions Bar (Deposit: Disburse/Rollover/Edit | Investment: Buy/Sell/Update/Edit | FX: Buy/Sell/Edit) */}
+        <View style={[styles.quickActionBar, !isDeposit && styles.quickActionBarWithChart]}>
           {isDeposit && onOpenDepositAction ? (
             <>
               <ScalePressable
@@ -614,6 +647,35 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
                   Sell
                 </Text>
               </ScalePressable>
+
+              {canQuickUpdate ? (
+                <ScalePressable
+                  style={styles.quickActionCol}
+                  contentStyle={[
+                    styles.quickActionInner,
+                    updatingValue && styles.quickActionDisabled,
+                  ]}
+                  scaleTo={0.92}
+                  disabled={updatingValue}
+                  onPress={() => {
+                    AppHaptics.light();
+                    setUpdateValueModalVisible(true);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Update current value for ${displayTitle}`}
+                >
+                  <View style={styles.quickCircleNeutral}>
+                    {updatingValue ? (
+                      <ActivityIndicator size="small" color={Palette.primary} />
+                    ) : (
+                      <TrendingUp size={18} color={Palette.ink} strokeWidth={2} />
+                    )}
+                  </View>
+                  <Text style={styles.quickActionLabel} numberOfLines={1}>
+                    Update
+                  </Text>
+                </ScalePressable>
+              ) : null}
             </>
           )}
 
@@ -749,6 +811,39 @@ export const InvestmentDetailModal: React.FC<InvestmentDetailModalProps> = ({
           )}
         </View>
       </ScrollView>
+
+      {canQuickUpdate ? (
+        <AmountInputModal
+          visible={updateValueModalVisible}
+          title={displayTitle}
+          subtitle={
+            qty > 0
+              ? `Current Total Value (${asset.currency})`
+              : `Current Value (${asset.currency})`
+          }
+          initialAmount={formatCurrencyNumberForInput(
+            asset.currentValue,
+            asset.currency,
+            asset.currency === 'IDR' ? 13 : 9
+          )}
+          privacyMode={privacyMode}
+          currency={asset.currency}
+          maxDigits={asset.currency === 'IDR' ? 13 : 9}
+          onConfirm={async (formattedStr) => {
+            setUpdateValueModalVisible(false);
+            if (!onQuickUpdateValue || updatingValue) return;
+            const parsed = parseAmount(formattedStr, asset.currency);
+            if (!Number.isFinite(parsed) || parsed < 0) return;
+            setUpdatingValue(true);
+            try {
+              await onQuickUpdateValue(asset.id, parsed);
+            } finally {
+              setUpdatingValue(false);
+            }
+          }}
+          onClose={() => setUpdateValueModalVisible(false)}
+        />
+      ) : null}
     </BottomSheetModal>
   );
 };
@@ -866,6 +961,10 @@ const styles = StyleSheet.create({
     marginTop: 24,
     marginBottom: 26,
     paddingHorizontal: 16,
+  },
+  quickActionBarWithChart: {
+    marginTop: 18,
+    paddingHorizontal: 8,
   },
   quickActionCol: {
     flex: 1,
