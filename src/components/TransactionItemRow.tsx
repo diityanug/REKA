@@ -117,9 +117,11 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
       )}`;
   const ledgerAmountColor = privacyMode
     ? Palette.ink
-    : effectiveFlow === 'in'
-      ? Palette.accentTeal
-      : Palette.ink;
+    : isTransfer
+      ? Palette.ink
+      : isExpense
+        ? Palette.error
+        : Palette.success;
   const depositTx = classifyDepositTransaction(tx);
   const ledgerCategoryLabel = depositTx
     ? depositTx.kind === 'interest'
@@ -182,8 +184,8 @@ export const TransactionItemRow = React.memo<TransactionItemRowProps>(({
                 isTransfer
                   ? Palette.muted
                   : isExpense
-                    ? Palette.primary
-                    : Palette.accentTeal
+                    ? Palette.error
+                    : Palette.success
               }
             />
           </View>

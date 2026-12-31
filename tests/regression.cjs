@@ -3365,6 +3365,98 @@ async function main() {
     assert(settingsSrc.includes('Optional daily auto-backup') && settingsSrc.includes('NFC e-money check (read-only)'), 'Privacy sheet must reflect local auto-backup & read-only NFC');
   });
 
+  await test('AllocationPlanModal: drag-to-reorder rows & order preservation end-to-end', () => {
+    const planMod = loadTsModule('src/components/modals/AllocationPlanModal.tsx', {
+      react: {
+        memo: (c) => c,
+        useState: () => ['', () => {}],
+        useMemo: (fn) => fn(),
+        useRef: () => ({ current: null }),
+        useEffect: () => {},
+        useCallback: (fn) => fn,
+      },
+      'react-native': { StyleSheet: { create: (s) => s, hairlineWidth: 1 } },
+      'react-native-safe-area-context': { useSafeAreaInsets: () => ({ bottom: 0 }) },
+      'lucide-react-native': {},
+      '../StableTextInput': { StableTextInput: () => null },
+      '../../theme/tokens': {
+        Palette: {
+          canvas: '#fff',
+          ink: '#000',
+          primary: '#c65',
+          primaryDisabled: '#ccc',
+          muted: '#666',
+          mutedSoft: '#999',
+          error: '#e00',
+          surfaceSoft: '#eee',
+          bodyStrong: '#222',
+          hairline: '#ddd',
+          white: '#fff',
+        },
+        Typography: { body: {}, caption: {}, mono: {} },
+      },
+      '../../hooks/useSyncOnChange': { useSyncOnChange: () => {} },
+      '../../hooks/useLastDefined': { useLastDefined: (v) => v },
+      '../../hooks/useLocalAlert': { useLocalAlert: () => ({ alertConfig: {}, showAlert: () => {}, hideAlert: () => {} }) },
+      '../../hooks/useKeyboardHeight': { useKeyboardHeight: () => 0 },
+      '../../utils/formatters': {},
+      '../../utils/haptics': { AppHaptics: {} },
+      '../ModalHeader': { ModalHeader: () => null },
+      '../KeyboardSafeContainer': { KeyboardSafeContainer: () => null },
+      './AmountInputModal': { AmountInputModal: () => null },
+      '../BottomSheetModal': { BottomSheetModal: () => null },
+      '../CustomAlertModal': { CustomAlertModal: () => null },
+    });
+
+    const base = ['Needs', 'Wants', 'Emergency', 'Investments', 'Rent'];
+    const snapshot = [...base];
+
+    // Move last item (#5) to position #1
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 4, 0), [
+      'Rent',
+      'Needs',
+      'Wants',
+      'Emergency',
+      'Investments',
+    ]);
+    // Move first item (#1) to position #4
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 0, 3), [
+      'Wants',
+      'Emergency',
+      'Investments',
+      'Needs',
+      'Rent',
+    ]);
+    // Move middle item (#2) to position #5
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 1, 4), [
+      'Needs',
+      'Emergency',
+      'Investments',
+      'Rent',
+      'Wants',
+    ]);
+    // Same position & invalid indices safely return unchanged copy
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 2, 2), base);
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, -1, 2), base);
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 1, 99), base);
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 1, Number.NaN), base);
+    assert.deepStrictEqual(planMod.moveAllocationRow(base, 1.5, 2), base);
+    // Input array was never mutated
+    assert.deepStrictEqual(base, snapshot);
+
+    // Structural drag-to-reorder & downstream order preservation checks
+    const modalSrc = readRepo('src/components/modals/AllocationPlanModal.tsx');
+    assert(modalSrc.includes('PanResponder.create'), 'AllocationPlanModal must use PanResponder for drag-to-reorder');
+    assert(modalSrc.includes('GripVertical'), 'AllocationPlanModal must render GripVertical drag handle');
+    assert(modalSrc.includes('scrollEnabled={activeDragId === null}'), 'AllocationPlanModal must lock scroll while dragging');
+    const kbContainerSrc = readRepo('src/components/KeyboardSafeContainer.tsx');
+    assert(kbContainerSrc.includes('scrollEnabled={scrollEnabled}'), 'KeyboardSafeContainer must forward scrollEnabled to ScrollView');
+    const detailSrc = readRepo('src/components/modals/AllocationPlanDetailModal.tsx');
+    assert(!detailSrc.includes('.sort('), 'AllocationPlanDetailModal must preserve manual item order without sorting');
+    const applySrc = readRepo('src/components/modals/ApplyAllocationPlanModal.tsx');
+    assert(!applySrc.includes('.sort('), 'ApplyAllocationPlanModal must preserve manual item order without sorting');
+  });
+
   console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
   process.exit(failed > 0 ? 1 : 0);
 }

@@ -1,5 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
+  Animated,
+  Easing,
+  PanResponder,
   View,
   Text,
   TouchableOpacity,
@@ -9,7 +12,7 @@ import {
 } from 'react-native';
 import { StableTextInput } from '../StableTextInput';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Trash2, Check, X, Copy } from 'lucide-react-native';
+import { Trash2, Check, X, Copy, GripVertical } from 'lucide-react-native';
 import { Palette, Typography } from '../../theme/tokens';
 import { useSyncOnChange } from '../../hooks/useSyncOnChange';
 import { useLastDefined } from '../../hooks/useLastDefined';
@@ -29,6 +32,11 @@ import { AmountInputModal } from './AmountInputModal';
 import { BottomSheetModal } from '../BottomSheetModal';
 import { CustomAlertModal } from '../CustomAlertModal';
 
+const ROW_HEIGHT = 52;
+const ROW_STRIDE = ROW_HEIGHT;
+const SHIFT_DURATION = 180;
+const SETTLE_DURATION = 180;
+
 interface AllocationPlanModalProps {
   visible: boolean;
   activeCurrency: CurrencyType;
@@ -44,6 +52,45 @@ interface DraftRow {
   id: string;
   label: string;
   amountStr: string;
+}
+
+export function moveAllocationRow<T>(
+  list: readonly T[],
+  fromIndex: number,
+  toIndex: number
+): T[] {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex < 0 ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return [...list];
+  }
+  const next = [...list];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+function createPositionMap(ids: readonly string[]): Record<string, Animated.Value> {
+  const map: Record<string, Animated.Value> = {};
+  ids.forEach((id, idx) => {
+    map[id] = new Animated.Value(idx * ROW_STRIDE);
+  });
+  return map;
+}
+
+function animateTo(value: Animated.Value, toValue: number, duration: number) {
+  return Animated.timing(value, {
+    toValue,
+    duration,
+    easing: Easing.out(Easing.cubic),
+    useNativeDriver: true,
+  });
 }
 
 const TEMPLATE_50_30_20 = {
@@ -65,6 +112,152 @@ const TEMPLATE_4_BUCKETS = {
   ],
 };
 
+interface DraggableAllocationRowProps {
+  row: DraftRow;
+  slotIndex: number;
+  totalCount: number;
+  planCurrency: CurrencyType;
+  privacyMode: boolean;
+  isActive: boolean;
+  isDraggingAny: boolean;
+  positionY: Animated.Value;
+  dragScale: Animated.Value;
+  onUpdateLabel: (id: string, text: string) => void;
+  onPressAmount: (id: string) => void;
+  onRemove: (id: string) => void;
+  onDragStart: (id: string) => void;
+  onDragMove: (id: string, dy: number) => void;
+  onDragRelease: (id: string) => void;
+}
+
+/**
+ * Absolutely positioned row driven only by its own native `positionY`.
+ * Keeping React render order stable during and after drags eliminates post-drop flicker.
+ */
+const DraggableAllocationRow: React.FC<DraggableAllocationRowProps> = React.memo(({
+  row,
+  slotIndex,
+  totalCount,
+  planCurrency,
+  privacyMode,
+  isActive,
+  isDraggingAny,
+  positionY,
+  dragScale,
+  onUpdateLabel,
+  onPressAmount,
+  onRemove,
+  onDragStart,
+  onDragMove,
+  onDragRelease,
+}) => {
+  const canReorder = totalCount > 1;
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => canReorder,
+        onMoveShouldSetPanResponder: () => canReorder,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => onDragStart(row.id),
+        onPanResponderMove: (_, g) => onDragMove(row.id, g.dy),
+        onPanResponderRelease: () => onDragRelease(row.id),
+        onPanResponderTerminate: () => onDragRelease(row.id),
+      }),
+    [canReorder, row.id, onDragStart, onDragMove, onDragRelease]
+  );
+
+  const isLast = slotIndex === totalCount - 1;
+
+  return (
+    <Animated.View
+      style={[
+        styles.allocationRow,
+        isActive && styles.allocationRowDragging,
+        {
+          zIndex: isActive ? 999 : 1,
+          elevation: isActive ? 8 : 0,
+          transform: [
+            { translateY: positionY },
+            { scale: isActive ? dragScale : 1 },
+          ],
+        },
+      ]}
+    >
+      {canReorder ? (
+        <View
+          {...panResponder.panHandlers}
+          style={[styles.dragHandleBox, isActive && styles.dragHandleBoxActive]}
+          hitSlop={{ top: 10, bottom: 10, left: 16, right: 12 }}
+          accessibilityRole="adjustable"
+          accessibilityLabel={`Reorder ${row.label.trim() || `item ${slotIndex + 1}`}, position ${slotIndex + 1} of ${totalCount}`}
+          accessibilityHint="Press and hold, then drag up or down to reorder"
+        >
+          <GripVertical
+            size={16}
+            color={isActive ? Palette.white : Palette.mutedSoft}
+            strokeWidth={2}
+          />
+        </View>
+      ) : null}
+
+      <StableTextInput
+        style={styles.rowLabelInput}
+        value={row.label}
+        onChangeText={(txt) => onUpdateLabel(row.id, txt)}
+        placeholder={`Item ${slotIndex + 1}`}
+        placeholderTextColor={Palette.mutedSoft}
+        maxLength={40}
+        editable={!isDraggingAny}
+        returnKeyType="done"
+        onSubmitEditing={Keyboard.dismiss}
+      />
+
+      <TouchableOpacity
+        style={styles.rowAmountTap}
+        onPress={() => onPressAmount(row.id)}
+        disabled={isDraggingAny}
+        activeOpacity={0.72}
+        hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
+        accessibilityRole="button"
+        accessibilityLabel={`Set amount for ${row.label.trim() || `item ${slotIndex + 1}`}`}
+      >
+        <Text
+          style={[
+            styles.rowAmountText,
+            !row.amountStr && styles.rowAmountPlaceholder,
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.72}
+        >
+          {privacyMode && row.amountStr
+            ? '••••••'
+            : row.amountStr
+              ? `${planCurrency === 'IDR' ? 'Rp ' : '$ '}${row.amountStr}`
+              : `${planCurrency === 'IDR' ? 'Rp ' : '$ '}0`}
+        </Text>
+      </TouchableOpacity>
+
+      {canReorder ? (
+        <TouchableOpacity
+          style={styles.removeRowBtn}
+          onPress={() => onRemove(row.id)}
+          disabled={isDraggingAny}
+          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${row.label.trim() || `item ${slotIndex + 1}`}`}
+        >
+          <X size={14} color={Palette.mutedSoft} />
+        </TouchableOpacity>
+      ) : null}
+
+      {!isActive && !isLast ? <View style={styles.rowDivider} /> : null}
+    </Animated.View>
+  );
+});
+DraggableAllocationRow.displayName = 'DraggableAllocationRow';
+
 export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   visible,
   activeCurrency,
@@ -82,70 +275,254 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
   const [rows, setRows] = useState<DraftRow[]>([
     { id: '1', label: '', amountStr: '' },
   ]);
+  const [renderIds, setRenderIds] = useState<string[]>(['1']);
+  const [positions, setPositions] = useState<Record<string, Animated.Value>>(() =>
+    createPositionMap(['1'])
+  );
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [dragScale] = useState(() => new Animated.Value(1));
   const [activeAmountRowId, setActiveAmountRowId] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [duplicating, setDuplicating] = useState<boolean>(false);
   const { alertConfig, showAlert, hideAlert } = useLocalAlert();
 
+  const orderRef = useRef<string[]>(['1']);
+  const positionsRef = useRef<Record<string, Animated.Value>>({});
+  const dragRef = useRef<{ id: string; startSlot: number; hoverSlot: number } | null>(null);
+  const settlingRef = useRef<boolean>(false);
+
   const activeRow = useMemo(() => {
     return rows.find((r) => r.id === activeAmountRowId) || null;
   }, [rows, activeAmountRowId]);
   const lastActiveRow = useLastDefined(activeRow);
 
+  const rowById = useMemo(() => {
+    const map: Record<string, DraftRow> = {};
+    rows.forEach((r) => {
+      map[r.id] = r;
+    });
+    return map;
+  }, [rows]);
+
+  const slotOf = useMemo(() => {
+    const map: Record<string, number> = {};
+    rows.forEach((r, idx) => {
+      map[r.id] = idx;
+    });
+    return map;
+  }, [rows]);
+
   useSyncOnChange([visible], () => {
     if (visible) {
       setActiveAmountRowId(null);
+      setActiveDragId(null);
       if (plan) {
         const initCurr: CurrencyType = plan.currency || activeCurrency;
         const initMaxDigits = initCurr === 'IDR' ? 13 : 9;
         setTitle(plan.title);
         setPlanCurrency(initCurr);
         if (plan.items && plan.items.length > 0) {
-          setRows(
-            plan.items.map((it) => ({
-              id: it.id,
+          const seenIds = new Set<string>();
+          const initRows = plan.items.map((it, idx) => {
+            let safeId = it.id || `item_${idx + 1}`;
+            if (seenIds.has(safeId)) {
+              safeId = `${safeId}_${idx + 1}`;
+            }
+            seenIds.add(safeId);
+            return {
+              id: safeId,
               label: it.label,
-              amountStr: it.amount > 0 ? formatCurrencyNumberForInput(it.amount, initCurr, initMaxDigits) : '',
-            }))
-          );
+              amountStr:
+                it.amount > 0
+                  ? formatCurrencyNumberForInput(it.amount, initCurr, initMaxDigits)
+                  : '',
+            };
+          });
+          const initIds = initRows.map((r) => r.id);
+          setRows(initRows);
+          setRenderIds(initIds);
+          setPositions(createPositionMap(initIds));
         } else {
-          setRows([{ id: '1', label: '', amountStr: '' }]);
+          const fallbackRows = [{ id: '1', label: '', amountStr: '' }];
+          setRows(fallbackRows);
+          setRenderIds(['1']);
+          setPositions(createPositionMap(['1']));
         }
       } else {
         setTitle('');
         setPlanCurrency(activeCurrency || 'IDR');
-        setRows([
+        const blankRows = [
           { id: '1', label: '', amountStr: '' },
           { id: '2', label: '', amountStr: '' },
-        ]);
+        ];
+        setRows(blankRows);
+        setRenderIds(['1', '2']);
+        setPositions(createPositionMap(['1', '2']));
       }
     }
   });
 
+  useEffect(() => {
+    positionsRef.current = positions;
+  }, [positions]);
+
+  useEffect(() => {
+    if (!dragRef.current && !settlingRef.current) {
+      orderRef.current = rows.map((r) => r.id);
+    }
+  }, [rows]);
+
+  useEffect(() => {
+    if (!visible) {
+      dragRef.current = null;
+      settlingRef.current = false;
+      dragScale.stopAnimation();
+      dragScale.setValue(1);
+    }
+  }, [visible, dragScale]);
+
   const planMaxDigits = planCurrency === 'IDR' ? 13 : 9;
 
   const handleAddRow = () => {
+    if (dragRef.current || settlingRef.current) return;
     AppHaptics.selection();
-    setRows((prev) => [
-      ...prev,
-      { id: Date.now().toString() + Math.random().toString(36).slice(2, 6), label: '', amountStr: '' },
-    ]);
+    const nextId = Date.now().toString() + Math.random().toString(36).slice(2, 6);
+    const nextIndex = orderRef.current.length;
+    const nextPos = new Animated.Value(nextIndex * ROW_STRIDE);
+    orderRef.current = [...orderRef.current, nextId];
+    positionsRef.current = { ...positionsRef.current, [nextId]: nextPos };
+    setPositions((prev) => ({ ...prev, [nextId]: nextPos }));
+    setRenderIds((prev) => [...prev, nextId]);
+    setRows((prev) => [...prev, { id: nextId, label: '', amountStr: '' }]);
   };
 
-  const handleRemoveRow = (id: string) => {
+  const handleRemoveRow = useCallback((id: string) => {
+    if (dragRef.current || settlingRef.current) return;
+    if (orderRef.current.length <= 1) return;
     AppHaptics.light();
-    setRows((prev) => {
-      if (prev.length <= 1) return prev;
-      return prev.filter((r) => r.id !== id);
-    });
-  };
+    setActiveAmountRowId((curr) => (curr === id ? null : curr));
 
-  const handleUpdateRowLabel = (id: string, text: string) => {
+    const nextOrder = orderRef.current.filter((rid) => rid !== id);
+    orderRef.current = nextOrder;
+    const nextPosMap = { ...positionsRef.current };
+    delete nextPosMap[id];
+    positionsRef.current = nextPosMap;
+
+    nextOrder.forEach((rid, slot) => {
+      const v = nextPosMap[rid];
+      if (v) animateTo(v, slot * ROW_STRIDE, SHIFT_DURATION).start();
+    });
+
+    setPositions(nextPosMap);
+    setRenderIds((prev) => prev.filter((rid) => rid !== id));
+    setRows((prev) => prev.filter((r) => r.id !== id));
+  }, []);
+
+  const handleDragStart = useCallback(
+    (id: string) => {
+      if (settlingRef.current || orderRef.current.length <= 1) return;
+      const startSlot = orderRef.current.indexOf(id);
+      if (startSlot < 0) return;
+      Keyboard.dismiss();
+      dragRef.current = { id, startSlot, hoverSlot: startSlot };
+      AppHaptics.medium();
+      setActiveDragId(id);
+      Animated.spring(dragScale, {
+        toValue: 1.02,
+        friction: 7,
+        tension: 220,
+        useNativeDriver: true,
+      }).start();
+    },
+    [dragScale]
+  );
+
+  const handleDragMove = useCallback((id: string, dy: number) => {
+    const drag = dragRef.current;
+    if (!drag || drag.id !== id) return;
+    const order = orderRef.current;
+    const pos = positionsRef.current;
+    const maxSlot = order.length - 1;
+
+    const minY = 0;
+    const maxY = maxSlot * ROW_STRIDE;
+    const rawY = drag.startSlot * ROW_STRIDE + dy;
+    const y = Math.max(minY - 16, Math.min(maxY + 16, rawY));
+    pos[id]?.setValue(y);
+
+    const hover = Math.max(0, Math.min(maxSlot, Math.round(y / ROW_STRIDE)));
+    if (hover === drag.hoverSlot) return;
+    drag.hoverSlot = hover;
+    AppHaptics.selection();
+
+    const tentative = moveAllocationRow(order, drag.startSlot, hover);
+    tentative.forEach((otherId, slot) => {
+      if (otherId === id) return;
+      const v = pos[otherId];
+      if (v) animateTo(v, slot * ROW_STRIDE, SHIFT_DURATION).start();
+    });
+  }, []);
+
+  const handleDragRelease = useCallback(
+    (id: string) => {
+      const drag = dragRef.current;
+      if (!drag || drag.id !== id) return;
+      dragRef.current = null;
+      settlingRef.current = true;
+
+      const { startSlot, hoverSlot } = drag;
+      const finalOrder = moveAllocationRow(orderRef.current, startSlot, hoverSlot);
+      orderRef.current = finalOrder;
+      const pos = positionsRef.current;
+
+      if (startSlot !== hoverSlot) {
+        setRows((prev) => {
+          const byId = new Map(prev.map((r) => [r.id, r]));
+          const reordered = finalOrder
+            .map((rid) => byId.get(rid))
+            .filter((r): r is DraftRow => Boolean(r));
+          return reordered.length === prev.length ? reordered : prev;
+        });
+      }
+
+      finalOrder.forEach((otherId, slot) => {
+        if (otherId === id) return;
+        const v = pos[otherId];
+        if (v) animateTo(v, slot * ROW_STRIDE, SHIFT_DURATION).start();
+      });
+
+      const activePos = pos[id];
+      const settleAnims: Animated.CompositeAnimation[] = [
+        animateTo(dragScale, 1, SETTLE_DURATION),
+      ];
+      if (activePos) {
+        settleAnims.unshift(animateTo(activePos, hoverSlot * ROW_STRIDE, SETTLE_DURATION));
+      }
+
+      Animated.parallel(settleAnims).start(() => {
+        settlingRef.current = false;
+        setActiveDragId(null);
+        if (startSlot !== hoverSlot) {
+          AppHaptics.selection();
+        }
+      });
+    },
+    [dragScale]
+  );
+
+  const handleUpdateRowLabel = useCallback((id: string, text: string) => {
     setRows((prev) =>
       prev.map((r) => (r.id === id ? { ...r, label: text } : r))
     );
-  };
+  }, []);
+
+  const handleOpenRowAmount = useCallback((id: string) => {
+    if (dragRef.current || settlingRef.current) return;
+    AppHaptics.light();
+    Keyboard.dismiss();
+    setActiveAmountRowId(id);
+  }, []);
 
   const handleUpdateRowAmount = (id: string, text: string) => {
     const integerDigits =
@@ -174,25 +551,32 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
     defaultTitle: string,
     items: readonly { label: string; pct: number }[]
   ) => {
+    if (dragRef.current || settlingRef.current) return;
     AppHaptics.selection();
     if (!title.trim()) setTitle(defaultTitle);
     const base = totalAllocated;
-    setRows(
-      items.map((it, idx) => ({
-        id: String(idx + 1),
-        label: it.label,
-        amountStr:
-          base > 0
-            ? formatCurrencyNumberForInput(
-                planCurrency === 'USD'
-                  ? Math.round(base * it.pct) / 100
-                  : Math.round((base * it.pct) / 100),
-                planCurrency,
-                planMaxDigits
-              )
-            : '',
-      }))
-    );
+    const stamp = Date.now().toString(36);
+    const nextRows: DraftRow[] = items.map((it, idx) => ({
+      id: `tpl_${stamp}_${idx + 1}`,
+      label: it.label,
+      amountStr:
+        base > 0
+          ? formatCurrencyNumberForInput(
+              planCurrency === 'USD'
+                ? Math.round(base * it.pct) / 100
+                : Math.round((base * it.pct) / 100),
+              planCurrency,
+              planMaxDigits
+            )
+          : '',
+    }));
+    const nextIds = nextRows.map((r) => r.id);
+    const nextPosMap = createPositionMap(nextIds);
+    orderRef.current = nextIds;
+    positionsRef.current = nextPosMap;
+    setPositions(nextPosMap);
+    setRenderIds(nextIds);
+    setRows(nextRows);
   };
 
   const filledRows = rows.filter(
@@ -340,6 +724,7 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
 
       <KeyboardSafeContainer
         extraBottomSpace={16}
+        scrollEnabled={activeDragId === null}
         contentContainerStyle={styles.scrollContent}
       >
         {/* Frameless Plan Name directly on canvas */}
@@ -380,13 +765,14 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
           </View>
         ) : null}
 
-        {/* Open Frameless Allocation Rows (zero box-inside-box clutter) */}
+        {/* Open Frameless Allocation Rows with Drag-to-Reorder */}
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionTitle}>
             Allocations{rows.length > 0 ? ` (${rows.length})` : ''}
           </Text>
           <TouchableOpacity
             onPress={handleAddRow}
+            disabled={activeDragId !== null}
             activeOpacity={0.7}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}
             accessibilityRole="button"
@@ -396,67 +782,30 @@ export const AllocationPlanModal: React.FC<AllocationPlanModalProps> = ({
           </TouchableOpacity>
         </View>
 
-        <View style={styles.rowsList}>
-          {rows.map((row, idx) => {
-            const isLast = idx === rows.length - 1;
-
+        <View style={[styles.rowsList, { height: rows.length * ROW_STRIDE }]}>
+          {renderIds.map((id) => {
+            const row = rowById[id];
+            const posY = positions[id];
+            if (!row || !posY) return null;
             return (
-              <View key={row.id}>
-                <View style={styles.allocationRow}>
-                  <StableTextInput
-                    style={styles.rowLabelInput}
-                    value={row.label}
-                    onChangeText={(txt) => handleUpdateRowLabel(row.id, txt)}
-                    placeholder={`Item ${idx + 1}`}
-                    placeholderTextColor={Palette.mutedSoft}
-                    maxLength={40}
-                    returnKeyType="done"
-                    onSubmitEditing={Keyboard.dismiss}
-                  />
-
-                  <TouchableOpacity
-                    style={styles.rowAmountTap}
-                    onPress={() => {
-                      AppHaptics.light();
-                      Keyboard.dismiss();
-                      setActiveAmountRowId(row.id);
-                    }}
-                    activeOpacity={0.72}
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 4 }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Set amount for ${row.label.trim() || `item ${idx + 1}`}`}
-                  >
-                    <Text
-                      style={[
-                        styles.rowAmountText,
-                        !row.amountStr && styles.rowAmountPlaceholder,
-                      ]}
-                      numberOfLines={1}
-                      adjustsFontSizeToFit
-                      minimumFontScale={0.72}
-                    >
-                      {privacyMode && row.amountStr
-                        ? '••••••'
-                        : row.amountStr
-                          ? `${planCurrency === 'IDR' ? 'Rp ' : '$ '}${row.amountStr}`
-                          : `${planCurrency === 'IDR' ? 'Rp ' : '$ '}0`}
-                    </Text>
-                  </TouchableOpacity>
-
-                  {rows.length > 1 ? (
-                    <TouchableOpacity
-                      style={styles.removeRowBtn}
-                      onPress={() => handleRemoveRow(row.id)}
-                      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove ${row.label.trim() || `item ${idx + 1}`}`}
-                    >
-                      <X size={14} color={Palette.mutedSoft} />
-                    </TouchableOpacity>
-                  ) : null}
-                </View>
-                {!isLast ? <View style={styles.rowDivider} /> : null}
-              </View>
+              <DraggableAllocationRow
+                key={id}
+                row={row}
+                slotIndex={slotOf[id] ?? 0}
+                totalCount={rows.length}
+                planCurrency={planCurrency}
+                privacyMode={privacyMode}
+                isActive={activeDragId === id}
+                isDraggingAny={activeDragId !== null}
+                positionY={posY}
+                dragScale={dragScale}
+                onUpdateLabel={handleUpdateRowLabel}
+                onPressAmount={handleOpenRowAmount}
+                onRemove={handleRemoveRow}
+                onDragStart={handleDragStart}
+                onDragMove={handleDragMove}
+                onDragRelease={handleDragRelease}
+              />
             );
           })}
         </View>
@@ -598,7 +947,7 @@ const styles = StyleSheet.create({
     color: Palette.bodyStrong,
   },
 
-  /* ── Open Allocation Rows ──────────────────────────────────────────── */
+  /* ── Open Allocation Rows (Drag-to-Reorder) ────────────────────────── */
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -618,14 +967,43 @@ const styles = StyleSheet.create({
     color: Palette.primary,
   },
   rowsList: {
+    position: 'relative',
     marginBottom: 12,
   },
   allocationRow: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: ROW_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 48,
-    paddingVertical: 8,
-    gap: 10,
+    gap: 8,
+    backgroundColor: Palette.canvas,
+  },
+  allocationRowDragging: {
+    left: -8,
+    right: -8,
+    paddingHorizontal: 8,
+    backgroundColor: Palette.white,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: Palette.primary,
+    shadowColor: Palette.ink,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+  },
+  dragHandleBox: {
+    width: 28,
+    height: 34,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  dragHandleBoxActive: {
+    backgroundColor: Palette.primary,
   },
   rowLabelInput: {
     flex: 1,
@@ -640,8 +1018,8 @@ const styles = StyleSheet.create({
   rowAmountTap: {
     alignItems: 'flex-end',
     justifyContent: 'center',
-    minWidth: 84,
-    maxWidth: '42%',
+    minWidth: 80,
+    maxWidth: '40%',
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: 9,
@@ -668,6 +1046,10 @@ const styles = StyleSheet.create({
     flexShrink: 0,
   },
   rowDivider: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
     height: StyleSheet.hairlineWidth,
     backgroundColor: Palette.hairline,
   },

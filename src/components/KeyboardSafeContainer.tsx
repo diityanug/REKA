@@ -17,6 +17,8 @@ interface KeyboardSafeContainerProps {
   keyboardDismissMode?: 'none' | 'on-drag' | 'interactive';
   /** When true (inside an auto-height bottom sheet), hugs content up to parent maxHeight instead of forcing flex: 1 */
   adaptive?: boolean;
+  /** Allows callers with drag-to-reorder gestures to temporarily lock scrolling. */
+  scrollEnabled?: boolean;
 }
 
 // Scrollable container protecting fields from keyboard obstruction across iOS and Android
@@ -28,6 +30,7 @@ export const KeyboardSafeContainer: React.FC<KeyboardSafeContainerProps> = ({
   extraBottomSpace = 40,
   keyboardDismissMode = 'none',
   adaptive = false,
+  scrollEnabled = true,
 }) => {
   const keyboardHeight = useUncompensatedKeyboardHeight();
 
@@ -57,6 +60,7 @@ export const KeyboardSafeContainer: React.FC<KeyboardSafeContainerProps> = ({
         ]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={keyboardDismissMode}
+        scrollEnabled={scrollEnabled}
         showsVerticalScrollIndicator={false}
         automaticallyAdjustKeyboardInsets={false}
       >

@@ -923,7 +923,7 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
 
     let primaryTotalLabel = '';
     let secondaryTotalLabel = '';
-    let primaryNetPositive = false;
+    let primaryNetSign: 'positive' | 'negative' | 'neutral' = 'neutral';
     if (section.hasOnlyTransfers) {
       primaryTotalLabel = 'Transfers';
     } else if (privacyMode) {
@@ -931,13 +931,13 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
     } else if (hasIdrFlow && hasUsdFlow) {
       primaryTotalLabel = formatSignedNet(idrNet, 'IDR');
       secondaryTotalLabel = formatSignedNet(usdNet, 'USD');
-      primaryNetPositive = idrNet > 0;
+      primaryNetSign = idrNet > 0.5 ? 'positive' : idrNet < -0.5 ? 'negative' : 'neutral';
     } else if (hasUsdFlow) {
       primaryTotalLabel = formatSignedNet(usdNet, 'USD');
-      primaryNetPositive = usdNet > 0;
+      primaryNetSign = usdNet > 0.005 ? 'positive' : usdNet < -0.005 ? 'negative' : 'neutral';
     } else {
       primaryTotalLabel = formatSignedNet(idrNet, 'IDR');
-      primaryNetPositive = idrNet > 0;
+      primaryNetSign = idrNet > 0.5 ? 'positive' : idrNet < -0.5 ? 'negative' : 'neutral';
     }
 
     return (
@@ -950,7 +950,8 @@ export const HistoryTab = React.memo<HistoryTabProps>(({
             <Text
               style={[
                 styles.monthHeaderBandMeta,
-                primaryNetPositive && { color: Palette.accentTeal },
+                primaryNetSign === 'positive' && { color: Palette.success },
+                primaryNetSign === 'negative' && { color: Palette.error },
               ]}
               numberOfLines={1}
               adjustsFontSizeToFit
